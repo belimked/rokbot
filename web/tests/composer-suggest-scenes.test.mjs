@@ -262,7 +262,7 @@ test('(a) 1.3.0 rows: the signature follows the messages, not the activity or th
   const a = assist.inspectTranscript(doc(transcript(base)), 'demo');
   assert.equal(a.hasHistory, true);
   assert.equal(a.lastEntryId, 'demo-1@1');
-  assert.equal(a.signature, 'rows:1:demo-1@1');
+  assert.equal(a.signature, 'rows:demo-1@1');
   // Activity: a running row, a spinner in the last row, a new timestamp separator — same state.
   const running = [separator('demo-1@1:timestamp'), msgRow('demo-1@1', 'assistant', 'Here is the screenshot.'),
     msgRow('demo-1@1:run-1', '', '正在执行命令') , separator('run-1:ts')];
@@ -270,11 +270,75 @@ test('(a) 1.3.0 rows: the signature follows the messages, not the activity or th
   // The Bot's reply arrives as a new row: a new state.
   const replied = [...base, separator('demo-1@1:reply-ts'), msgRow('demo-1@1:run-1:reply', 'assistant', '修好了')];
   const b = assist.inspectTranscript(doc(transcript(replied)), 'demo');
-  assert.equal(b.signature, 'rows:2:demo-1@1:run-1:reply');
+  assert.equal(b.signature, 'rows:demo-1@1:run-1:reply');
   assert.notEqual(b.signature, a.signature);
+  // The list is virtualised: rows above the viewport mount / unmount as it scrolls or as the strip
+  // above the composer appears. Same last message -> same state, however many rows are mounted.
+  const fewer = assist.inspectTranscript(doc(transcript([msgRow('demo-1@1:run-1:reply', 'assistant', '修好了')])), 'demo');
+  assert.equal(fewer.signature, b.signature);
   // The visible messages are the rows, without the author name decoration (data-find-skip) and
   // without a reply quote inside a sent message.
   assert.deepEqual(a.recentMessages.map(m => [m.role, m.id]), [['assistant', 'demo-1@1']]);
   assert.match(fs.readFileSync(path.join(REPO, 'mac/clients/desktop/composer-assist.cjs'), 'utf8'),
-    /signature: `rows:\$\{entries\.length\}:\$\{last\.id \|\| last\.role\}`/);
+    /signature: last\.id \? `rows:\$\{last\.id\}` : `rows:\$\{entries\.length\}:\$\{last\.role\}`/);
+});
+
+test('flicker: a busy / failed state waits longer each time, and is asked again without placeholders', () => {
+  const c = clock();
+  const busy = assist.createRetryBackoff({ baseMs: 5_200, maxMs: 60_000, now: c.now });
+  assert.equal(busy.waitMs('k'), 0);
+  assert.deepEqual([1, 2, 3, 4, 5, 6].map(() => busy.note('k')), [5_200, 10_400, 20_800, 41_600, 60_000, 60_000]);
+  assert.equal(busy.count('k'), 6);
+  assert.equal(busy.waitMs('k'), 60_000);
+  c.advance(59_000);
+  assert.equal(busy.waitMs('k'), 1_000);
+  assert.equal(busy.waitMs('other'), 0, 'per state');
+  busy.clear('k');
+  assert.equal(busy.has('k'), false);
+
+  const source = fs.readFileSync(path.join(REPO, 'mac/clients/desktop/composer-assist.cjs'), 'utf8');
+  const body = name => source.slice(source.indexOf(`function ${name}(`), source.indexOf('\n    }\n', source.indexOf(`function ${name}(`)));
+  // A Host "busy" answer neither flags the strip busy nor re-renders it (that blinked it every ~4 s).
+  const onHostBusy = body('onHostBusy');
+  assert.doesNotMatch(onHostBusy, /busyNow = true|renderBar\(\)|markBusy/);
+  assert.match(onHostBusy, /busyBackoff\.note\(key\)/);
+  // Every path that generates asks generationWanted, which honours the retry wait.
+  assert.match(body('generationWanted'), /Math\.max\(busyBackoff\.waitMs\(key\), failBackoff\.waitMs\(key\)\)/);
+  // A retry of such a state shows no placeholders: it goes through the quiet background path.
+  assert.match(body('fetchSuggestions'), /if \(busyBackoff\.has\(key\) \|\| failBackoff\.has\(key\)\) \{ schedulePrefetch\(\); return; \}[\s\S]*loading\.begin\(\)/);
+  assert.match(body('fetchSuggestions'), /onGenerationFailed\(key\)/);
+});
+
+test('flicker: the observers ignore what the strip, the ghost text and the settings page render', () => {
+  const el = (cls, parent = null) => ({ nodeType: 1, cls, parent, closest(sel) {
+    for (let n = this; n; n = n.parent) if (sel.split(',').some(s => s.trim() === `.${n.cls}`)) return n;
+    return null;
+  } });
+  const dock = el('sand-dock');
+  const bar = el('rokbot-suggestions', dock);
+  const chip = el('rokbot-suggestions__chip', bar);
+  const ghost = el('rokbot-ghost');
+  const text = { nodeType: 3 };
+  const own = assist.isOwnMutation;
+  assert.equal(own({ type: 'childList', target: bar, addedNodes: [chip], removedNodes: [] }), true, 'inside the strip');
+  assert.equal(own({ type: 'attributes', target: chip }), true);
+  assert.equal(own({ type: 'childList', target: dock, addedNodes: [bar], removedNodes: [] }), true, 'the strip inserted above the composer');
+  assert.equal(own({ type: 'childList', target: el('body'), addedNodes: [ghost], removedNodes: [] }), true, 'the ghost text appended');
+  assert.equal(own({ type: 'childList', target: dock, addedNodes: [], removedNodes: [bar] }), true, 'the strip removed');
+  assert.equal(own({ type: 'childList', target: dock, addedNodes: [bar, el('sand-row')], removedNodes: [] }), false, 'with a row of the page');
+  assert.equal(own({ type: 'childList', target: dock, addedNodes: [text], removedNodes: [] }), false);
+  assert.equal(own({ type: 'attributes', target: dock }), false);
+  const source = fs.readFileSync(path.join(REPO, 'mac/clients/desktop/composer-assist.cjs'), 'utf8');
+  assert.equal(source.match(/if \(mutations\.every\(isOwnMutation\)\) return;/g)?.length, 2, 'both observers');
+});
+
+test('flicker: the same items are never rebuilt or animated again', () => {
+  const source = fs.readFileSync(path.join(REPO, 'mac/clients/desktop/composer-assist.cjs'), 'utf8');
+  const render = source.slice(source.indexOf('function renderBar()'), source.indexOf('const scroller = doc.createElement'));
+  // A strip fading out whose items come back is kept as it is (no rebuild, no enter animation).
+  assert.match(render, /if \(signature === barSignature && !el\.hidden && leaving\) \{[\s\S]*?classList\.remove\('rokbot-suggestions--leaving'\);[\s\S]*?return;/);
+  assert.match(render, /if \(!wasHidden && signature === barSignature\) \{ revealOnNextRender = false; return; \}/);
+  // The early returns come before anything is rebuilt or animated.
+  assert.ok(render.indexOf('signature === barSignature') < render.indexOf("el.textContent = ''"));
+  assert.ok(render.indexOf('signature === barSignature') < render.indexOf('rokbot-suggestions--enter'));
 });

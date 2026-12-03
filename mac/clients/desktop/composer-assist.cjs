@@ -57,6 +57,12 @@
   const REGENERATE_MIN_INTERVAL_MS = 4_000;
   // What the user just sent (a tapped suggestion) is not suggested again for a while.
   const RECENT_SENT_TTL_MS = 10 * 60_000;
+  // A state the Host answered "busy" for (its turn still runs there) or that failed is not asked
+  // again at once: the wait doubles with every such answer, up to the cap.
+  const BUSY_BACKOFF_BASE_MS = IDLE_SETTLE_MS + REGENERATE_MIN_INTERVAL_MS;
+  const BUSY_BACKOFF_MAX_MS = 60_000;
+  const FAILURE_BACKOFF_BASE_MS = 30_000;
+  const FAILURE_BACKOFF_MAX_MS = 5 * 60_000;
   const MAX_QUOTES = 3;
   const MAX_QUOTE_CHARS = 500;
 
@@ -494,6 +500,28 @@
       /** A failed / busy answer may be asked again for the same state. */
       forget(key) { done.delete(key); },
       clear() { done.clear(); lastAt.clear(); },
+    };
+  }
+
+  /**
+   * Per-state retry wait after a "busy" or failed answer: note(key) doubles it (baseMs, 2×, 4×…
+   * up to maxMs) and returns it; waitMs(key) is what is left; clear(key) after a good answer.
+   */
+  function createRetryBackoff({ baseMs, maxMs, now = () => Date.now(), maxKeys = MAX_CLIENT_CACHE } = {}) {
+    const entries = new Map();   // key -> { count, until }
+    return {
+      note(key) {
+        const count = (entries.get(key)?.count ?? 0) + 1;
+        const delay = Math.min(maxMs, baseMs * 2 ** Math.min(count - 1, 20));
+        entries.delete(key);
+        entries.set(key, { count, until: now() + delay });
+        while (entries.size > maxKeys) entries.delete(entries.keys().next().value);
+        return delay;
+      },
+      waitMs(key) { const entry = entries.get(key); return entry ? Math.max(0, entry.until - now()) : 0; },
+      has(key) { return entries.has(key); },
+      count(key) { return entries.get(key)?.count ?? 0; },
+      clear(key) { entries.delete(key); },
     };
   }
 
@@ -993,7 +1021,10 @@
       if (!last) return { hasHistory: false, signature: 'rows:0', lastEntryId: '', streaming, recentMessages: [] };
       return {
         hasHistory: true,
-        signature: `rows:${entries.length}:${last.id || last.role}`,
+        // The last message row's key is the state. How many rows the virtualised list has mounted
+        // is not: it changes with the viewport (a scroll, or the strip itself appearing above the
+        // composer), and a key that follows it flips the strip between two states in a loop.
+        signature: last.id ? `rows:${last.id}` : `rows:${entries.length}:${last.role}`,
         lastEntryId: last.id,
         streaming,
         recentMessages: extractVisibleMessages(doc),
@@ -1083,6 +1114,17 @@
 
   // ---- composer strip + ghost text ------------------------------------------------------------
 
+  // Nodes this file renders. A mutation of (or inside) them, or one that only adds / removes them
+  // (the strip inserted above the composer, the ghost text appended to the body), is our own render.
+  const OWN_NODES_SELECTOR = '.rokbot-suggestions, .rokbot-ghost, [data-rokbot-suggestions-page], [data-rokbot-suggestions-nav], .rokbot-settings-nav-host';
+  const isOwnNode = node => Boolean(node && node.nodeType === 1 && typeof node.closest === 'function' && node.closest(OWN_NODES_SELECTOR));
+  function isOwnMutation(m) {
+    if (isOwnNode(m?.target)) return true;
+    if (m?.type !== 'childList') return false;
+    const nodes = [...(m.addedNodes ?? []), ...(m.removedNodes ?? [])];
+    return nodes.length > 0 && nodes.every(isOwnNode);
+  }
+
   function installComposerSuggestions({
     request,
     locale = '',
@@ -1126,7 +1168,9 @@
     let busyNow = false;
     let settleTimer = 0;
     let currentQuotes = [];
-    const busyRetries = new Map();
+    // Per state: a Host "busy" answer / a failed generation waits before it is asked again.
+    const busyBackoff = createRetryBackoff({ baseMs: BUSY_BACKOFF_BASE_MS, maxMs: BUSY_BACKOFF_MAX_MS });
+    const failBackoff = createRetryBackoff({ baseMs: FAILURE_BACKOFF_BASE_MS, maxMs: FAILURE_BACKOFF_MAX_MS });
 
     const loading = createLoadingMachine({
       onChange: ({ phase }) => {
@@ -1274,8 +1318,16 @@
         return;
       }
       const signature = `${showSkeleton ? 'S' : ''}${items.map(item => `${item.type}=${item.text}`).join('\u001f')}`;
-      const wasHidden = el.hidden || el.classList.contains('rokbot-suggestions--leaving');
-      if (!wasHidden && signature === barSignature) return;   // nothing changed: no re-render, no motion
+      const leaving = el.classList.contains('rokbot-suggestions--leaving');
+      if (signature === barSignature && !el.hidden && leaving) {
+        // Fading out and the same items are back (a one-frame flip): keep it, no rebuild, no motion.
+        clearTimeout(barLeavingTimer);
+        el.classList.remove('rokbot-suggestions--leaving');
+        revealOnNextRender = false;
+        return;
+      }
+      const wasHidden = el.hidden || leaving;
+      if (!wasHidden && signature === barSignature) { revealOnNextRender = false; return; }   // nothing changed: no re-render, no motion
       const zh = zhNow();
       // The strip takes room above the composer: keep the last message in view when it appears.
       const pin = el.hidden ? transcriptBottomPin(doc) : null;
@@ -1382,9 +1434,9 @@
     // The Host still saw the turn running: look again later, a bounded number of times per state.
     const MAX_BUSY_RETRIES = 30;
 
-    const recheckSoon = ms => {
+    const recheckSoon = (ms, prefetch = false) => {
       clearTimeout(recheckTimer);
-      recheckTimer = setTimeout(() => triggerIfFocused(), Math.max(50, ms));
+      recheckTimer = setTimeout(() => { triggerIfFocused(); if (prefetch) schedulePrefetch(); }, Math.max(50, ms));
     };
 
     function requestAi(agentId, state, key, quotes = []) {
@@ -1440,7 +1492,7 @@
               localCompletionEnabled: res.localCompletionEnabled ?? settingsState.localCompletionEnabled });
           }
           const ok = res?.source === 'model' && items.length > 0;
-          if (ok) setCachedAi(key, items);
+          if (ok) { setCachedAi(key, items); busyBackoff.clear(key); failBackoff.clear(key); }
           return { ok, items, res };
         } catch {
           return { ok: false, res: null };
@@ -1453,25 +1505,30 @@
       return task;
     }
 
-    /** The Host said the Bot is still working: forget the attempt and look again after the turn. */
+    /**
+     * The Host said the Bot is still working although the screen looks idle: forget the attempt and
+     * ask again later, waiting longer after each such answer. What the strip shows stays as it is —
+     * no busy flag, no re-render — so a turn the screen does not show never blinks the strip.
+     */
     function onHostBusy(key) {
       generations.forget(key);
-      turnGate.markBusy();
-      // Busy until the recheck: the strip keeps the quick phrases only, and the recheck counts as a
-      // turn ending (it prepares the answer again even while the composer is not focused).
-      busyNow = true;
-      renderBar();
-      const count = (busyRetries.get(key) ?? 0) + 1;
-      busyRetries.delete(key);
-      busyRetries.set(key, count);
-      while (busyRetries.size > MAX_CLIENT_CACHE) busyRetries.delete(busyRetries.keys().next().value);
-      if (count <= MAX_BUSY_RETRIES) recheckSoon(IDLE_SETTLE_MS + REGENERATE_MIN_INTERVAL_MS);
+      const delay = busyBackoff.note(key);
+      // The recheck prepares the answer again even while the composer is not focused.
+      if (busyBackoff.count(key) <= MAX_BUSY_RETRIES) recheckSoon(delay, true);
     }
 
-    /** Whether this state may be generated now: { wanted, waitMs } (waitMs: the per-Bot interval). */
+    /** A generation failed (model error, timeout): not asked again before the wait is over. */
+    function onGenerationFailed(key) {
+      generations.forget(key);
+      failBackoff.note(key);
+    }
+
+    /** Whether this state may be generated now: { wanted, waitMs } (waitMs: the per-Bot interval or the retry wait). */
     function generationWanted(agentId, state, key) {
       if (busyNow || !settingsState.enabled || !settingsState.aiEnabled || !state.hasHistory) return { wanted: false, waitMs: 0 };
-      if (aiCache.has(key) || pendingAi.has(key) || (busyRetries.get(key) ?? 0) > MAX_BUSY_RETRIES) return { wanted: false, waitMs: 0 };
+      if (aiCache.has(key) || pendingAi.has(key) || busyBackoff.count(key) > MAX_BUSY_RETRIES) return { wanted: false, waitMs: 0 };
+      const backoff = Math.max(busyBackoff.waitMs(key), failBackoff.waitMs(key));
+      if (backoff > 0) return { wanted: false, waitMs: backoff };
       const verdict = generations.check(agentId, key);
       return { wanted: verdict.allowed, waitMs: verdict.waitMs };
     }
@@ -1531,7 +1588,7 @@
         void requestAi(agentId, state, key, quotes).then(result => {
           if (result.busy) { onHostBusy(key); return; }
           if (!result.ok) {
-            generations.forget(key);
+            onGenerationFailed(key);
             prefetchFailed.add(key);
             if (prefetchFailed.size > MAX_CLIENT_CACHE) prefetchFailed.delete(prefetchFailed.values().next().value);
           }
@@ -1553,6 +1610,9 @@
       const cached = aiCache.get(key);
       if (cached) { activeAiSuggestions = cached; loading.reset(); renderBar(); return; }
       if (loading.phase === 'loading') return;
+      // A state the Host answered busy / failed for is asked again quietly (the background path):
+      // placeholders that appear and vanish on every attempt are the flicker this avoids.
+      if (busyBackoff.has(key) || failBackoff.has(key)) { schedulePrefetch(); return; }
       const token = loading.begin();
       const seq = ++foregroundSeq;
       const result = await requestAi(agentId, state, key, quotes);
@@ -1571,7 +1631,7 @@
         // Nothing usable: the placeholders fade away silently; quick phrases stay.
         activeAiSuggestions = [];
         failedKey = key;
-        generations.forget(key);
+        onGenerationFailed(key);
         loading.fail(token);
       }
     }
@@ -1872,7 +1932,8 @@
     void syncSettings(true).then(() => schedulePrefetch());
 
     const observer = new MutationObserver(mutations => {
-      if (mutations.every(m => m.target instanceof Element && (m.target.closest('.rokbot-suggestions') || m.target.closest('.rokbot-ghost') || m.target.closest('[data-rokbot-suggestions-page]') || m.target.closest('[data-rokbot-suggestions-nav]') || m.target.closest('.rokbot-settings-nav-host')))) return;
+      // The strip, the ghost text and the settings page change the DOM themselves: never a reason to look again.
+      if (mutations.every(isOwnMutation)) return;
       // A page at the bottom keeps its last message in view while the input area changes height.
       // (The strip's own changes are handled in renderBar; this covers the transcript's re-pin.)
       claimTranscriptBottom(doc);
@@ -2383,7 +2444,7 @@
     doc.addEventListener('click', onNavClick, true);
 
     const observer = new MutationObserver(mutations => {
-      if (mutations.every(m => m.target instanceof Element && (m.target.closest('[data-rokbot-suggestions-page]') || m.target.closest('[data-rokbot-suggestions-nav]') || m.target.closest('.rokbot-settings-nav-host')))) return;
+      if (mutations.every(isOwnMutation)) return;
       ensureMounted();
     });
     observer.observe(doc.documentElement, { childList: true, subtree: true });
@@ -2425,6 +2486,8 @@
     createTurnGate,
     createGenerationLimiter,
     createRecentSent,
+    createRetryBackoff,
+    isOwnMutation,
     quoteKeyOf,
     suggestionStateKey,
     readComposerQuotes,

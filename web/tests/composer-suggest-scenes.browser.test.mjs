@@ -269,3 +269,103 @@ test('composer assist in a browser: a quote while focused and empty is asked for
   assert.equal((await generations()).length, 3);
   assert.ok((await aiChips()).length > 0);
 });
+
+// The strip flickered (desktop on a live Host): a Host that keeps answering "busy" while the
+// screen looks idle re-showed the placeholders every ~4 s, and a virtualised transcript that
+// mounts one more row when the strip appears flipped the state key, hiding and re-animating the
+// same chips in a loop. Every visible change of the strip is recorded here.
+function watchStrip() {
+  window.stripEvents = [];
+  const t0 = performance.now();
+  const watch = () => {
+    const bar = document.querySelector('.rokbot-suggestions');
+    if (!bar) { setTimeout(watch, 20); return; }
+    new MutationObserver(ms => {
+      for (const m of ms) {
+        const at = Math.round(performance.now() - t0);
+        if (m.type === 'attributes' && m.attributeName === 'hidden') window.stripEvents.push({ at, ev: bar.hidden ? 'hide' : 'show' });
+        if (m.type === 'childList' && m.target === bar && m.addedNodes.length) {
+          window.stripEvents.push({ at, ev: 'rebuild', skeleton: bar.querySelectorAll('.rokbot-suggestions__skeleton').length });
+        }
+      }
+    }).observe(bar, { attributes: true, childList: true });
+  };
+  watch();
+}
+
+async function flickerPage(t, answer) {
+  const { chromium } = createRequire(import.meta.url)(PW);
+  const browser = await chromium.launch(process.env.ROKBOT_TEST_CHROMIUM ? { executablePath: process.env.ROKBOT_TEST_CHROMIUM } : {});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent(PAGE_130);
+  await page.addScriptTag({ content: fs.readFileSync(path.join(REPO, 'mac/clients/desktop/composer-assist.cjs'), 'utf8') });
+  await page.evaluate(answer => {
+    window.requests = [];
+    window.RokBotComposerAssist.installComposerSuggestions({
+      installSettings: false,
+      getViewingAgentId: () => 'demo',
+      request: async (path, body) => {
+        window.requests.push({ path });
+        if (path === '/local/suggestions/settings') return { enabled: true, aiEnabled: true, completionEnabled: false, quickPhrases: [] };
+        if (path !== '/local/suggestions') return {};
+        await new Promise(resolve => setTimeout(resolve, 300));
+        const base = { enabled: true, aiEnabled: true, agentId: body.agentId, requestId: body.requestId, quickPhrases: [] };
+        if (answer === 'busy') return { ...base, source: 'busy', aiSuggestions: [] };
+        if (answer === 'error') return { ...base, source: 'model-error', aiSuggestions: [] };
+        return { ...base, source: 'model', aiSuggestions: ['短信那个ctv_value是1才发？', 'Redis那个key怎么删', '新增学校为啥是ct_id=110'] };
+      },
+    });
+  }, answer);
+  await page.evaluate(watchStrip);
+  // Unrelated page activity (a ticking timestamp) keeps the mutation observer busy.
+  await page.evaluate(() => { let i = 0; setInterval(() => { document.title = `t${++i}`; document.body.dataset.tick = String(i); }, 700); });
+  await page.waitForTimeout(800);
+  await page.focus('#input');
+  const posts = () => page.evaluate(() => window.requests.filter(r => r.path === '/local/suggestions').length);
+  const events = () => page.evaluate(() => window.stripEvents);
+  return { page, posts, events };
+}
+
+test('composer assist in a browser: a Host that stays busy is asked less and less often, the strip does not blink', { skip: !PW && 'set ROKBOT_TEST_PLAYWRIGHT_CORE' }, async t => {
+  const { page, posts, events } = await flickerPage(t, 'busy');
+  await page.waitForTimeout(20_000);
+  // Before: a request and a placeholder blink every ~4 s (6 in 20 s). Now 0.35 s, +5.6 s, +11 s.
+  assert.ok(await posts() <= 3, `requests: ${await posts()}`);
+  const shown = (await events()).filter(e => e.ev === 'show').length;
+  assert.ok(shown <= 1, `the strip appeared ${shown} times`);
+});
+
+test('composer assist in a browser: a failed generation is not retried at once', { skip: !PW && 'set ROKBOT_TEST_PLAYWRIGHT_CORE' }, async t => {
+  const { page, posts, events } = await flickerPage(t, 'error');
+  await page.waitForTimeout(12_000);
+  assert.equal(await posts(), 1, 'one attempt; the next one waits for the retry interval');
+  assert.equal((await events()).filter(e => e.ev === 'show').length, 0, 'no placeholders after the background attempt failed');
+});
+
+test('composer assist in a browser: rows mounted by the virtual list as the strip appears do not flip the chips', { skip: !PW && 'set ROKBOT_TEST_PLAYWRIGHT_CORE' }, async t => {
+  const { page, posts, events } = await flickerPage(t, 'model');
+  // The virtual transcript mounts an older row above when the strip takes room, and drops it again.
+  await page.evaluate(() => {
+    const transcript = document.querySelector('.sand-virtual-transcript');
+    const bar = () => document.querySelector('.rokbot-suggestions');
+    let mounted = false;
+    setInterval(() => {
+      const visible = Boolean(bar() && !bar().hidden);
+      if (visible === mounted) return;
+      mounted = visible;
+      if (mounted) {
+        transcript.insertAdjacentHTML('afterbegin', '<div class="sand-virtual-transcript__row sand-transcript-row" data-row-key="demo-0@1" data-index="0" role="article">'
+          + '<div class="sand-row-content"><div class="sand-message-block"><div class="sand-message" data-role="user">更早的一条</div></div></div></div>');
+      } else {
+        transcript.querySelector('[data-row-key="demo-0@1"]')?.remove();
+      }
+    }, 50);
+  });
+  await page.waitForTimeout(8_000);
+  const log = await events();
+  assert.equal(log.filter(e => e.ev === 'show').length, 1, 'shown once');
+  assert.equal(log.filter(e => e.ev === 'hide').length, 0, 'never hidden');
+  assert.equal(await posts(), 1);
+  assert.equal(await page.evaluate(() => document.querySelectorAll('.rokbot-suggestions:not([hidden]) .rokbot-suggestions__chip--ai').length), 3);
+});
