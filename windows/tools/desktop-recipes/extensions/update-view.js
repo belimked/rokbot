@@ -47,8 +47,18 @@ function GrokLocalUpdateStatus({ status, onCheck, onInstall }) {
     children: button,
   });
 }
+function rokLocalVersionText(status) {
+  const version = status?.currentVersion;
+  return typeof version === 'string' ? version.trim() : '';
+}
+// The running build's version: the desktop main process reports app.getVersion() as the update
+// status' currentVersion (also when in-app updates are off). `c` is the module's update hook.
+function GrokLocalVersionNumber() {
+  return c().inline({ loading: '', empty: '', unavailable: '', value: status => rokLocalVersionText(status) });
+}
 function GrokLocalVersion(props) {
   const inlineStatus = props?.status ?? null;
+  const knownVersion = rokLocalVersionText(inlineStatus);
   return (0, x.jsxs)(h, { anchorId: 'rokbot-updates', children: [
     (0, x.jsxs)('div', { style: {
       display: 'flex', alignItems: 'center', gap: 16, padding: '22px 20px', minWidth: 0,
@@ -61,7 +71,7 @@ function GrokLocalVersion(props) {
       }),
       (0, x.jsxs)('div', { style: { display: 'grid', gap: 5, flex: 1, minWidth: 0 }, children: [
         (0, x.jsx)('strong', { style: { fontWeight: 550, fontSize: 16 }, children: 'RokBot' }),
-        (0, x.jsx)('span', { style: { opacity: .55, fontSize: 13 }, children: '1.3.0' }),
+        (0, x.jsx)('span', { style: { opacity: .55, fontSize: 13 }, children: knownVersion || (0, x.jsx)(GrokLocalVersionNumber, {}) }),
       ] }),
       (0, x.jsx)('span', { style: { fontSize: 12, opacity: .55, whiteSpace: 'nowrap' }, children: grokText('本地版', 'Local') }),
     ] }),

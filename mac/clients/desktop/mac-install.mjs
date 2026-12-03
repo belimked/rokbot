@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { readAsarHeaderInfo } from '../shared/delta.mjs';
+import { access as rawAccess, rm as rawRm } from '../shared/raw-fs.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -201,7 +202,8 @@ export async function verifyMacAppBundle(appPath, { expectedBundleId, requireAsa
     let hdr;
     let asarFileMissing = false;
     try {
-      await access(asarPath, constants.R_OK);
+      // Electron's asar-aware fs treats `.../app.asar` as an archive directory; check the file itself.
+      await rawAccess(asarPath, constants.R_OK);
     } catch (err) {
       asarFileMissing = err?.code === 'ENOENT';
       if (!asarFileMissing) {
@@ -471,7 +473,8 @@ export async function installMacAppUpdateAndRestart(opts = {}) {
           await execFileAsync('/usr/bin/hdiutil', ['detach', mountDir, '-force', '-quiet'], { timeout: 30000 }).catch(() => {});
         }
       }
-      await rm(extractRoot, { recursive: true, force: true }).catch(() => {});
+      // The extracted bundle contains app.asar: remove it with the asar-unaware fs.
+      await rawRm(extractRoot, { recursive: true, force: true }).catch(() => {});
     }
 
     await stripQuarantineAttr(stagedApp);
@@ -490,7 +493,7 @@ export async function installMacAppUpdateAndRestart(opts = {}) {
     });
     await writeFile(swapScript, sh, { mode: 0o755 });
   } catch (err) {
-    await rm(stageRoot, { recursive: true, force: true }).catch(() => {});
+    await rawRm(stageRoot, { recursive: true, force: true }).catch(() => {});
     throw err;
   }
 

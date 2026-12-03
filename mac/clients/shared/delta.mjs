@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { mkdir, open, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
+// Delta bases/targets are usually app.asar files: use the asar-unaware fs inside Electron.
+import { createReadStream, mkdir, open, readFile, rename, rm, stat, writeFile } from './raw-fs.mjs';
 import { createGunzip, gunzipSync, gzipSync } from 'node:zlib';
 
 export const DELTA_SCHEMA = 'rokbot-delta/v1';
@@ -260,7 +260,6 @@ export function applyDeltaBuffer(source, compressedDelta) {
 }
 
 export async function createDeltaFile(sourcePath, targetPath, deltaPath) {
-  const { readFile, writeFile } = await import('node:fs/promises');
   const [sourceBuf, targetBuf] = await Promise.all([readFile(sourcePath), readFile(targetPath)]);
   const compressed = createDeltaBuffer(sourceBuf, targetBuf);
   const roundTrip = applyDeltaBuffer(sourceBuf, compressed);

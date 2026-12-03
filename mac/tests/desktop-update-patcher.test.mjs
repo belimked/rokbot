@@ -367,7 +367,7 @@ test('macOS 1.3.0 supported.json & recipes/manifest.json match verified digests 
   assert.ok(entry012);
   assert.equal(entry012.path, 'dist/renderer/assets/chunk-view-vZqeG1gy.js');
   const recipe012 = JSON.parse(gunzipSync(await readFile(path.join(recipesDir, '012.gbp.gz'))).toString('utf8'));
-  assert.equal(recipe012.targetSha256, '9101ae2562f95eefc473a8caaca15d6ac2c11d1e0a6253cffeae1469264d4e39');
+  assert.equal(recipe012.targetSha256, 'c8f77ee2018c6892d05f869666aaa0dc2a8b410a44d72aaefc080b06f5cf9821');
 
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'rokbot-recipe-guard-'));
   t.after(() => rm(tmp, { recursive: true, force: true }));

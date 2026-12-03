@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { gunzipSync } from 'node:zlib';
 import { applyByteRecipe } from '../../mac/patchers/desktop/release-recipes.mjs';
+import vm from 'node:vm';
 import { buildRecipe } from '../tools/desktop-recipes/build.mjs';
 import { SPEC } from '../tools/desktop-recipes/spec.mjs';
 
@@ -42,7 +43,8 @@ test('the committed Windows recipes are the spec entries in path order', async (
   assert.match(general, /RokModelSettings/);
   assert.match(general, /RokModelConfigModal/);
   assert.match(updateView, /GrokLocalVersion/);
-  assert.match(updateView, /'1\.3\.0'/);
+  assert.doesNotMatch(updateView, /'1\.3\.0'/);
+  assert.match(updateView, /currentVersion/);
 });
 
 test('every extension source is carried verbatim by a recipe', async () => {
@@ -73,4 +75,29 @@ test('a missing or repeated anchor and overlapping edits are refused', () => {
   assert.throws(() => buildRecipe({ path: 'x', edits: [{ insertBefore: 'zzz', text: '' }] }, source), /not found/);
   assert.throws(() => buildRecipe({ path: 'x', edits: [{ replace: 'efg', text: '1' }, { replace: 'fgh', text: '2' }] }, source),
     /overlapping/);
+});
+
+test('the About page shows the running version, not a hard-coded 1.3.0', async () => {
+  const source = await readFile(new URL('update-view.js', extensions), 'utf8');
+  assert.doesNotMatch(source, /['"`]1\.3\.\d+['"`]/);
+  // Evaluate the extension against stand-ins for the chunk's JSX runtime and update hook.
+  const render = node => {
+    if (node == null || typeof node !== 'object') return node == null ? '' : String(node);
+    if (typeof node.type === 'function') return render(node.type(node.props));
+    const kids = node.props?.children;
+    return (Array.isArray(kids) ? kids : [kids]).map(render).join('');
+  };
+  const run = hookStatus => {
+    const jsx = (type, props) => ({ type, props });
+    const ctx = vm.createContext({
+      URL, grokText: (zh, en) => en,
+      x: { jsx, jsxs: jsx }, h: 'section', oe: 'row', te: 'button', t: 'text', re: { sm: {} },
+      c: () => ({ inline: ({ value, loading }) => (hookStatus === undefined ? loading : value(hookStatus)) }),
+    });
+    vm.runInContext(`${source.replace(/import\.meta\.url/g, '"file:///app/dist/renderer/assets/chunk.js"')}\nglobalThis.GrokLocalVersion = GrokLocalVersion;`, ctx);
+    return props => render(ctx.GrokLocalVersion(props));
+  };
+  assert.match(run({ currentVersion: '1.3.2' })({}), /RokBot1\.3\.2Local/);
+  assert.match(run({ currentVersion: '9.9.9' })({ status: { currentVersion: '1.3.2', state: { type: 'idle' } } }), /RokBot1\.3\.2Local/);
+  assert.match(run(undefined)({}), /RokBotLocal/);
 });

@@ -205,6 +205,7 @@ test('Windows 1.3.0 pins, notification-policy.json, and desktop local-client bun
     'mac/clients/desktop/main.mjs',
     'mac/clients/desktop/preload.cjs',
     'mac/clients/shared/delta.mjs',
+    'mac/clients/shared/raw-fs.mjs',
   ]) {
     assert.equal(existsSync(path.join(repoRoot, rel)), true, `Missing desktop client file: ${rel}`);
   }

@@ -87,9 +87,9 @@
       "source": "dist/renderer/assets/chunk-view-BwAtZhGc.js",
       "newFile": false,
       "recipe": "009.gbp.gz",
-      "sha256": "26639f36244d1e4cd70ac23ad40afe7b30ed0423abd98046dc26a9b2de5cb7e2",
-      "targetBytes": 13220,
-      "addedBytes": 3974
+      "sha256": "caf1ba7dd37231c0ba13d2ef229bfa7643d9fa87905804222e2cf75684d28908",
+      "targetBytes": 13809,
+      "addedBytes": 4563
     },
     {
       "path": "dist/renderer/assets/chunk-view-Ck6m2dRl.js",

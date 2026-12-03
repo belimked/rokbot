@@ -114,9 +114,9 @@
       "source": "dist/renderer/assets/chunk-view-vZqeG1gy.js",
       "newFile": false,
       "recipe": "012.gbp.gz",
-      "sha256": "409094feb662c28735eae2fca42e41f08858bc4fc6df66720e249175fec370f3",
-      "targetBytes": 13220,
-      "addedBytes": 3974
+      "sha256": "36640e4921f0a3c1e29964125a0fec4ba0295a8065f3619e0cfcef3cd31127ca",
+      "targetBytes": 13809,
+      "addedBytes": 4563
     },
     {
       "path": "dist/renderer/assets/grok-local-i18n.js",

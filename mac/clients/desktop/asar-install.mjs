@@ -1,7 +1,9 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, copyFile, lstat, mkdir, readFile, readlink, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, readFile, readlink, realpath, stat, writeFile } from 'node:fs/promises';
+// app.asar files (and stage dirs holding them) need the asar-unaware fs inside Electron.
+import { access as rawAccess, copyFile, rm, stat as rawStat } from '../shared/raw-fs.mjs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import {
@@ -266,9 +268,9 @@ export async function canApplyAsarUpdate(opts = {}) {
       const realExecPath = await realpath(trimmedExecPath);
       if (!(await stat(realExecPath)).isFile()) return false;
       const appAsar = path.join(realResourcesDir, 'app.asar');
-      if (!(await stat(appAsar)).isFile()) return false;
+      if (!(await rawStat(appAsar)).isFile()) return false;
       await access(realResourcesDir, constants.W_OK);
-      await access(appAsar, constants.W_OK);
+      await rawAccess(appAsar, constants.W_OK);
       return true;
     } catch {
       return false;
@@ -327,7 +329,7 @@ export async function applyAsarUpdateAndRestart(opts = {}) {
     trimmedResourcesDir = resourcesDir.trim();
   }
 
-  const asarInfo = await stat(trimmedAsarFile);
+  const asarInfo = await rawStat(trimmedAsarFile);
   if (!asarInfo.isFile()) {
     throw new Error('Missing asarFile for ASAR update');
   }

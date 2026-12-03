@@ -1,0 +1,5 @@
+{
+  "name": "rokbot-asar-fs-probe",
+  "private": true,
+  "main": "main.cjs"
+}

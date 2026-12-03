@@ -9,6 +9,16 @@ import {
   sha256File,
 } from '../shared/delta.mjs';
 import { MAC_INSTALL_ERROR_FILENAME } from './mac-install.mjs';
+// Inside Electron, plain fs treats any `.asar` path as an archive directory (stat says directory,
+// open/read fail with "ENOENT,  not found in …app.asar"). Everything touching app.asar files —
+// the running one, staged delta targets — goes through the asar-unaware fs.
+import {
+  readFileSync as rawReadFileSync,
+  rm as rawRm,
+  rmSync as rawRmSync,
+  stat as rawStat,
+  statSync as rawStatSync,
+} from '../shared/raw-fs.mjs';
 
 export const DESKTOP_UPDATE_SCHEMA = 'rokbot-desktop-update/v1';
 const SUPPORTED_DESKTOP_UPDATE_SCHEMAS = new Set([DESKTOP_UPDATE_SCHEMA, 'grokbot-desktop-update/v1']);
@@ -278,7 +288,7 @@ export async function resolveDesktopUpdateSource({
 }
 
 function sha256FileSync(filePath) {
-  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+  return createHash('sha256').update(rawReadFileSync(filePath)).digest('hex');
 }
 
 function parseContentRangeStart(header) {
@@ -669,7 +679,7 @@ export function createDesktopUpdater({
     if (installFailed || compareVersions(saved.version, appVersion) <= 0) {
       // Upgraded or superseded: drop stale pending metadata and staged files.
       if (saved.kind === 'asar' && saved.asarInfo?.asarFile) {
-        try { rmSync(saved.asarInfo.asarFile, { force: true }); } catch {}
+        try { rawRmSync(saved.asarInfo.asarFile, { force: true }); } catch {}
       }
       if (saved.file) {
         try { rmSync(saved.file, { force: true }); } catch {}
@@ -683,7 +693,7 @@ export function createDesktopUpdater({
         verifyDesktopManifest(saved.rawManifest, key);
       }
       if (saved.kind === 'asar' && saved.asarInfo?.asarFile) {
-        const st = statSync(saved.asarInfo.asarFile);
+        const st = rawStatSync(saved.asarInfo.asarFile);
         if (!st.isFile() || st.size !== saved.asarInfo.size) throw new Error('Staged ASAR size mismatch');
         if (sha256FileSync(saved.asarInfo.asarFile) !== String(saved.asarInfo.sha256 || '').toLowerCase()) {
           throw new Error('Staged ASAR checksum mismatch');
@@ -714,7 +724,7 @@ export function createDesktopUpdater({
       return true;
     } catch {
       if (saved.kind === 'asar' && saved.asarInfo?.asarFile) {
-        try { rmSync(saved.asarInfo.asarFile, { force: true }); } catch {}
+        try { rawRmSync(saved.asarInfo.asarFile, { force: true }); } catch {}
       }
       if (saved.file) {
         try { rmSync(saved.file, { force: true }); } catch {}
@@ -758,7 +768,7 @@ export function createDesktopUpdater({
     const asarMetaPath = path.join(updatesDir, `ready-asar-${activeTrack}-${manifest.version}.json`);
     try {
       const existing = JSON.parse(await readFile(asarMetaPath, 'utf8'));
-      const info = await stat(existing.asarFile);
+      const info = await rawStat(existing.asarFile);
       if (info.isFile() && info.size === existing.size &&
           (await sha256File(existing.asarFile)) === existing.sha256.toLowerCase()) {
         const hdr = await readAsarHeaderInfo(existing.asarFile);
@@ -769,7 +779,7 @@ export function createDesktopUpdater({
     } catch {}
 
     const currentAsar = path.join(resourcesDir, 'app.asar');
-    const asarStat = await stat(currentAsar).catch(() => null);
+    const asarStat = await rawStat(currentAsar).catch(() => null);
     if (!asarStat?.isFile()) return null;
     const candidates = manifest.asarDeltas.filter(a => a.baseSize === asarStat.size);
     if (candidates.length === 0) return null;
@@ -832,7 +842,7 @@ export function createDesktopUpdater({
       await rename(metaTmp, asarMetaPath);
       return meta;
     } catch (err) {
-      await rm(targetAsar, { force: true }).catch(() => {});
+      await rawRm(targetAsar, { force: true }).catch(() => {});
       throw err;
     } finally {
       await rm(tmpDelta, { force: true }).catch(() => {});
@@ -1107,7 +1117,7 @@ export function createDesktopUpdater({
         if (stagedAsarInfo) {
           const actualSha = await sha256File(stagedAsarInfo.asarFile).catch(() => '');
           if (actualSha !== String(stagedAsarInfo.sha256 || '').toLowerCase()) {
-            await rm(stagedAsarInfo.asarFile, { force: true }).catch(() => {});
+            await rawRm(stagedAsarInfo.asarFile, { force: true }).catch(() => {});
             clearPendingPersistence(track);
             stagedAsarInfo = null;
             stagedVersion = null;
