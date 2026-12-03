@@ -12,6 +12,10 @@ on:
         type: choice
         options: ['1.3.0', '1.2.3']
         default: '1.3.0'
+      app_version:
+        description: 'RokBot 桌面对外版本号 x.y.z（可选，留空 = 官方版本；用于让已装客户端把重建版当成更新）'
+        type: string
+        default: ''
       android_build:
         description: 'Android RokBot 构建号 1-99（versionCode = 官方 build*100+n，升级时递增）'
         type: string
@@ -54,15 +58,22 @@ jobs:
         working-directory: mac
         env:
           VERSION_INPUT: ${{ inputs.desktop_version }}
+          APP_VERSION_INPUT: ${{ inputs.app_version }}
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/out"; mkdir -p "$out"
-          node patchers/desktop/patch.mjs --version "$VERSION_INPUT" \
+          extra=(); name_version="$VERSION_INPUT"
+          if [ -n "$APP_VERSION_INPUT" ]; then
+            [[ "$APP_VERSION_INPUT" =~ ^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$ ]] || { echo "::error::app_version 必须是 x.y.z"; exit 1; }
+            extra=(--app-version "$APP_VERSION_INPUT"); name_version="$APP_VERSION_INPUT"
+          fi
+          node patchers/desktop/patch.mjs --version "$VERSION_INPUT" ${extra[@]+"${extra[@]}"} \
             --output "$RUNNER_TEMP/build/RokBot.app" \
             --backup "$RUNNER_TEMP/backup/RokBot.app"
           codesign --verify --deep --strict "$RUNNER_TEMP/build/RokBot.app"
+          plutil -extract CFBundleShortVersionString raw "$RUNNER_TEMP/build/RokBot.app/Contents/Info.plist"
           ditto -c -k --sequesterRsrc --keepParent \
-            "$RUNNER_TEMP/build/RokBot.app" "$out/RokBot-$VERSION_INPUT-macos-arm64.zip"
+            "$RUNNER_TEMP/build/RokBot.app" "$out/RokBot-$name_version-macos-arm64.zip"
           ls -la "$out"
       - uses: actions/upload-artifact@v4
         with:
@@ -125,16 +136,23 @@ jobs:
           '
       - name: Patch official 1.3.0 (Intel)
         working-directory: mac
+        env:
+          APP_VERSION_INPUT: ${{ inputs.app_version }}
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/out"; mkdir -p "$out"
-          node patchers/desktop/patch.mjs --source "$DMG" \
+          extra=(); name_version=1.3.0
+          if [ -n "$APP_VERSION_INPUT" ]; then
+            [[ "$APP_VERSION_INPUT" =~ ^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$ ]] || { echo "::error::app_version 必须是 x.y.z"; exit 1; }
+            extra=(--app-version "$APP_VERSION_INPUT"); name_version="$APP_VERSION_INPUT"
+          fi
+          node patchers/desktop/patch.mjs --source "$DMG" ${extra[@]+"${extra[@]}"} \
             --output "$RUNNER_TEMP/build/RokBot.app" \
             --backup "$RUNNER_TEMP/backup/RokBot.app"
           codesign --verify --deep --strict "$RUNNER_TEMP/build/RokBot.app"
           lipo -archs "$RUNNER_TEMP/build/RokBot.app/Contents/MacOS/"* || true
           ditto -c -k --sequesterRsrc --keepParent \
-            "$RUNNER_TEMP/build/RokBot.app" "$out/RokBot-1.3.0-macos-intel.zip"
+            "$RUNNER_TEMP/build/RokBot.app" "$out/RokBot-$name_version-macos-intel.zip"
           ls -la "$out"
       - uses: actions/upload-artifact@v4
         with:
@@ -159,9 +177,16 @@ jobs:
         shell: bash
         env:
           VERSION_INPUT: ${{ inputs.desktop_version }}
+          APP_VERSION_INPUT: ${{ inputs.app_version }}
         run: |
           set -euo pipefail
-          node windows/patchers/desktop/patch.mjs --version "$VERSION_INPUT"
+          extra=()
+          if [ -n "$APP_VERSION_INPUT" ]; then
+            [[ "$APP_VERSION_INPUT" =~ ^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$ ]] || { echo "::error::app_version 必须是 x.y.z"; exit 1; }
+            extra=(--app-version "$APP_VERSION_INPUT")
+          fi
+          # 文件名（RokBotLocal-<版本>-x64-*）和 Grok Bot.exe 的 PE 版本资源都跟随对外版本号
+          node windows/patchers/desktop/patch.mjs --version "$VERSION_INPUT" ${extra[@]+"${extra[@]}"}
           mkdir -p "$RUNNER_TEMP/out"
           cp windows/output/*-Setup.exe windows/output/*-portable.zip "$RUNNER_TEMP/out/"
           ls -la "$RUNNER_TEMP/out"
