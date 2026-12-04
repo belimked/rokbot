@@ -39,9 +39,18 @@ import javax.net.ssl.SSLSocketFactory;
 
 public class HostApiClient {
     public static final int CHUNK_BYTES = 4 * 1024 * 1024;
-    public static final long REGULAR_FILE_LIMIT = 25L * 1024 * 1024;
+    // Chunked uploads are sent with storeSized=true, so the original Host applies the limits the
+    // interface shows: images 25 MiB, other files 250 MiB. Video stays at 200 MiB (the Host would
+    // take 1 GiB). Kinds follow the Host's extension tables; see mac/clients/desktop/attachment-limits.mjs.
+    public static final long IMAGE_FILE_LIMIT = 25L * 1024 * 1024;
+    public static final long REGULAR_FILE_LIMIT = 250L * 1024 * 1024;
     public static final long VIDEO_FILE_LIMIT = 200L * 1024 * 1024;
+    public static final long MAX_ATTACHMENT_BYTES = REGULAR_FILE_LIMIT;
+    /** readAttachmentAll() keeps a whole attachment in memory; it stays capped at 25 MiB. */
+    public static final long READ_ALL_LIMIT = 25L * 1024 * 1024;
     public static final long LIBRARY_FILE_LIMIT = 20L * 1024 * 1024;
+    /** A failed chunk is sent again (same bytes, same offset) after each of these waits. */
+    public static final long[] CHUNK_RETRY_DELAYS_MS = {1000L, 2000L, 4000L};
 
     public static class ApiException extends IOException {
         public final int statusCode;
@@ -610,13 +619,60 @@ public class HostApiClient {
         }
     }
 
+    private static String attachmentExtension(String filename) {
+        if (filename == null) return "";
+        String base = filename.substring(Math.max(filename.lastIndexOf('/'), filename.lastIndexOf('\\')) + 1);
+        int dot = base.lastIndexOf('.');
+        return dot <= 0 ? "" : base.substring(dot).toLowerCase(Locale.US);
+    }
+
+    private static final java.util.Set<String> IMAGE_EXTENSIONS = new java.util.HashSet<>(java.util.Arrays.asList(
+            ".avif", ".bmp", ".gif", ".ico", ".jpeg", ".jpg", ".png", ".svg", ".webp", ".heic", ".heif"));
+    private static final java.util.Set<String> VIDEO_EXTENSIONS = new java.util.HashSet<>(java.util.Arrays.asList(
+            ".m4v", ".mov", ".mp4", ".ogv", ".webm"));
+
+    /** Per-file upload limit by extension: image 25 MiB, video 200 MiB, anything else 250 MiB. */
+    public static long attachmentByteLimit(String filename) {
+        String ext = attachmentExtension(filename);
+        if (VIDEO_EXTENSIONS.contains(ext)) return VIDEO_FILE_LIMIT;
+        if (IMAGE_EXTENSIONS.contains(ext)) return IMAGE_FILE_LIMIT;
+        return REGULAR_FILE_LIMIT;
+    }
+
+    /** Network failures, timeouts and 5xx are retried; 4xx and the Host's attachment refusals are not. */
+    public static boolean isRetryableChunkError(Throwable error) {
+        if (error instanceof ApiException) {
+            int code = ((ApiException) error).statusCode;
+            if (code < 500 || code > 599) return false;
+            String message = error.getMessage() != null ? error.getMessage() : "";
+            // The original Host reports its own attachment refusals (too large, empty, malformed
+            // upload) as HTTP 500; sending the same chunk again cannot change the answer.
+            return !message.matches("(?is).*(\\battachment\\b|not open on this host|\\bENOENT\\b).*");
+        }
+        if (error instanceof java.io.InterruptedIOException && !(error instanceof java.net.SocketTimeoutException)) return false;
+        return error instanceof IOException;
+    }
+
+    /** Sends one chunk and resends it after each delay while the failure is retryable. */
+    static JSONObject postChunkWithRetry(ChunkSender sender, long[] delaysMs) throws Exception {
+        for (int retry = 0; ; retry++) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException("Upload cancelled");
+            try {
+                return sender.send();
+            } catch (Exception e) {
+                if (retry >= delaysMs.length || !isRetryableChunkError(e)) throw e;
+                Thread.sleep(delaysMs[retry]);
+            }
+        }
+    }
+
+    interface ChunkSender {
+        JSONObject send() throws Exception;
+    }
+
     public static String uploadAttachmentChunked(Context context, String agentId, String filename,
                                                InputStream in, long totalSize, ProgressListener progress) throws Exception {
-        String lower = filename != null ? filename.toLowerCase(Locale.US) : "";
-        boolean isVideo = lower.endsWith(".mp4") || lower.endsWith(".mov") || lower.endsWith(".webm")
-            || lower.endsWith(".mkv") || lower.endsWith(".avi") || lower.endsWith(".m4v")
-            || lower.endsWith(".mpeg") || lower.endsWith(".mpg") || lower.endsWith(".ogv");
-        long maxSize = isVideo ? VIDEO_FILE_LIMIT : REGULAR_FILE_LIMIT;
+        long maxSize = attachmentByteLimit(filename);
         if (totalSize <= 0 || totalSize > maxSize) {
             throw new ApiException(413, "Attachment is empty or exceeds limit (" + (maxSize / (1024 * 1024)) + " MB)");
         }
@@ -640,9 +696,11 @@ public class HostApiClient {
             chunk.put("filename", filename);
             chunk.put("offset", offset);
             chunk.put("totalSize", totalSize);
+            chunk.put("storeSized", true);
             chunk.put("bytesBase64", b64);
-            HttpResult res = authedPost(context, "/api/uploadAttachmentChunk", chunk, 120000);
-            JSONObject reply = requireJsonObject(res);
+            JSONObject reply = postChunkWithRetry(
+                    () -> requireJsonObject(authedPost(context, "/api/uploadAttachmentChunk", chunk, 120000)),
+                    CHUNK_RETRY_DELAYS_MS);
             offset += readTotal;
             if (progress != null) progress.onProgress(offset, totalSize);
             if (reply.has("committedPath") && !reply.isNull("committedPath")) {
@@ -866,7 +924,7 @@ public class HostApiClient {
         long offset = 0;
         String mime = "application/octet-stream";
         long totalSize = -1;
-        while (offset < REGULAR_FILE_LIMIT) {
+        while (offset < READ_ALL_LIMIT) {
             JSONObject chunk = readAttachmentChunk(context, agentId, path, offset, CHUNK_BYTES);
             if (chunk.has("mime") && !chunk.optString("mime", "").isEmpty()) {
                 mime = chunk.optString("mime");

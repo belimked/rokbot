@@ -126,7 +126,7 @@ test('the bundle carries the interface, the shared bridge and the browser layer,
     icon, icon512, build });
   for (const name of ['renderer/index.html', 'renderer/assets/index-Demo.js', 'client/bridge.js', 'client/gateway.js', 'client/vnc-bridge.js',
     'client/android.css', 'client/boot-data.js', 'client/web-shell.js', 'client/web.css', 'client/desktop/workspace.css',
-    'client/desktop/workspace-keys.js', 'client/desktop/sand-machines.mjs', 'client/desktop/model-bridge.mjs',
+    'client/desktop/workspace-keys.js', 'client/desktop/sand-machines.mjs', 'client/desktop/model-bridge.mjs', 'client/desktop/attachment-limits.mjs',
     'client/official-preload.js', 'client/vnc-preload.js', 'client/icon.png', 'client/icon-512.png', 'client/build.json'])
     assert.ok(files.has(name), name);
   // The Android shell's own pages stay out; the browser's native layer replaces the shell's.

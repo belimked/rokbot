@@ -730,7 +730,7 @@ export async function runTier2Tests(host) {
   });
 
   // ==========================================
-  // F14: Chat Multimodal Attachments Upload Boundaries (5 tests)
+  // F14: Chat Multimodal Attachments Upload Boundaries (7 tests)
   // ==========================================
   test('F14.B1: Standard file exceeding 25 MB limit rejected with 413 Payload Too Large', async () => {
     const device = await pairTestDevice('F14B-Device-1');
@@ -809,6 +809,25 @@ export async function runTier2Tests(host) {
       body: JSON.stringify({ filename: 'test.png' })
     });
     assert.equal(res.status, 400);
+  });
+
+  const storeChunk = (device, filename, totalSize) => fetch(`${BASE_URL}/api/uploadAttachmentChunk`, {
+    method: 'POST',
+    headers: { 'Authorization': `Bearer ${device.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ agentId: 'agent-default', uploadId: crypto.randomUUID(), filename, offset: 0, totalSize,
+      storeSized: true, bytesBase64: 'AA==' })
+  });
+
+  test('F14.B6: storeSized uploads accept a 30 MB document and reject one over 250 MB', async () => {
+    const device = await pairTestDevice('F14B-Device-6');
+    assert.equal((await storeChunk(device, 'report.pdf', 30 * 1024 * 1024)).status, 200);
+    assert.equal((await storeChunk(device, 'archive.zip', 250 * 1024 * 1024 + 1)).status, 413);
+  });
+
+  test('F14.B7: storeSized uploads keep images at 25 MB', async () => {
+    const device = await pairTestDevice('F14B-Device-7');
+    assert.equal((await storeChunk(device, 'photo.heic', 25 * 1024 * 1024)).status, 200);
+    assert.equal((await storeChunk(device, 'photo.png', 25 * 1024 * 1024 + 1)).status, 413);
   });
 
   // ==========================================

@@ -241,7 +241,8 @@ public class ShareTargetActivity extends Activity {
                         File tmp = File.createTempFile("share_upload_", ".bin", getCacheDir());
                         try {
                             long total = 0L;
-                            long maxBytes = 128L * 1024L * 1024L;
+                            // Unknown size: spool to cache, but never past what the Host accepts for this kind.
+                            long maxBytes = HostApiClient.attachmentByteLimit(fname);
                             try (InputStream is = getContentResolver().openInputStream(uri);
                                  FileOutputStream fos = new FileOutputStream(tmp)) {
                                 if (is == null) throw new IllegalStateException("Cannot open shared URI");
@@ -250,7 +251,7 @@ public class ShareTargetActivity extends Activity {
                                 while ((n = is.read(buf)) != -1) {
                                     total += n;
                                     if (total > maxBytes) {
-                                        throw new IllegalStateException("Shared file exceeds 128 MB limit");
+                                        throw new IllegalStateException("Shared file exceeds " + (maxBytes / (1024L * 1024L)) + " MB limit");
                                     }
                                     fos.write(buf, 0, n);
                                 }

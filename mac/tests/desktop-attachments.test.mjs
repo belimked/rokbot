@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createAttachmentUploads } from '../clients/desktop/attachment-uploads.mjs';
+import { CHUNK_RETRY_DELAYS_MS, attachmentByteLimit, attachmentKind, retryableChunkError, withChunkRetry } from '../clients/desktop/attachment-limits.mjs';
 import { createAttachmentHandlers, createAttachmentMediaResolver } from '../clients/desktop/attachments.mjs';
 import { setLocaleSource } from '../clients/desktop/i18n.mjs';
 
@@ -12,10 +13,10 @@ setLocaleSource(() => 'en');
 const chunk = 4 * 1024 * 1024;
 const unexpected = () => { throw new Error('Unexpected Host request for a local draft'); };
 
-async function fixture(t, command = unexpected, onProgress) {
+async function fixture(t, command = unexpected, onProgress, retryDelays) {
   const profile = await mkdtemp(path.join(tmpdir(), 'rokbot-attachment-'));
   t.after(() => rm(profile, { recursive: true, force: true }));
-  const uploads = createAttachmentUploads({ profile, command, onProgress });
+  const uploads = createAttachmentUploads({ profile, command, onProgress, ...(retryDelays ? { retryDelays } : {}) });
   const staging = path.join(profile, 'attachment-staging');
   const destination = path.join(profile, 'saved.txt');
   const errors = [];
@@ -54,8 +55,33 @@ test('staging errors do not create a draft or change the picked file', async t =
   assert.deepEqual(await f.stageAttachmentBytes({ filename, bytes: Buffer.alloc(0) }), { ok: false, reason: 'empty' });
   assert.deepEqual(await f.stageAttachmentPath({ filename, sourcePath }), { ok: false, reason: 'empty' });
   assert.deepEqual(await f.stageAttachmentPath({ filename, sourcePath: path.join(f.profile, 'missing') }), { ok: false, reason: 'failed' });
-  assert.deepEqual(await f.stageAttachmentBytes({ filename, bytes: Buffer.alloc(25 * 1024 * 1024 + 1) }), { ok: false, reason: 'too-large' });
+  assert.deepEqual(await f.stageAttachmentBytes({ filename: 'photo.png', bytes: Buffer.alloc(25 * 1024 * 1024 + 1) }), { ok: false, reason: 'too-large' });
   assert.deepEqual(await readdir(f.profile), [filename]);
+});
+
+async function sparse(dir, name, size) {
+  const filename = path.join(dir, name);
+  await writeFile(filename, '');
+  await truncate(filename, size);
+  return filename;
+}
+
+test('limits follow the Host store-sized rules: images 25 MiB, video 200 MiB, other files 250 MiB', async t => {
+  const MiB = 1024 * 1024;
+  for (const [name, kind, limit] of [['a.PNG', 'image', 25], ['a.heic', 'image', 25], ['a.svg', 'image', 25],
+    ['a.mp4', 'video', 200], ['a.MOV', 'video', 200], ['a.webm', 'video', 200], ['a.ogv', 'video', 200],
+    ['a.pdf', 'file', 250], ['a.zip', 'file', 250], ['a.mkv', 'file', 250], ['a.avi', 'file', 250], ['noext', 'file', 250], ['.png', 'file', 250]]) {
+    assert.equal(attachmentKind(name), kind, name);
+    assert.equal(attachmentByteLimit(name), limit * MiB, name);
+  }
+  const f = await fixture(t);
+  const sources = await mkdtemp(path.join(tmpdir(), 'rokbot-attachment-src-'));
+  t.after(() => rm(sources, { recursive: true, force: true }));
+  for (const [name, size, reason] of [['big.pdf', 250 * MiB + 1, 'too-large'], ['clip.mp4', 200 * MiB + 1, 'too-large'], ['shot.jpg', 25 * MiB + 1, 'too-large']])
+    assert.deepEqual(await f.stageAttachmentPath({ filename: name, sourcePath: await sparse(sources, name, size) }), { ok: false, reason }, name);
+  const accepted = await f.stageAttachmentPath({ filename: 'doc.pdf', sourcePath: await sparse(sources, 'doc.pdf', 30 * MiB) });
+  assert.equal(accepted.ok, true, 'a 30 MiB document is no longer refused at 25 MiB');
+  await f.discardStagedAttachment({ path: accepted.path });
 });
 
 test('staged preview reads only its displayed prefix and never allocates oversized video bytes', async () => {
@@ -146,6 +172,86 @@ test('an unacknowledged final chunk never reports completion and a retry keeps t
   assert.notEqual(received[0].id, received[2].id);
   await f.discardStagedAttachment({ path: staged.path });
   assert.deepEqual(await readdir(f.staging), []);
+});
+
+const httpError = (status, message = `HTTP ${status}`) => Object.assign(new Error(message), { httpStatus: status });
+const NO_WAIT = [0, 0, 0];
+
+async function stagedUpload(t, command, bytes = Buffer.alloc(chunk + 23, 7), filename = 'report.pdf') {
+  const f = await fixture(t, command, undefined, NO_WAIT);
+  const staged = await f.stageAttachmentBytes({ filename, bytes });
+  t.after(() => f.discardStagedAttachment({ path: staged.path }));
+  return { f, bytes, args: { agentId: 'agent-a', paths: [staged.path], filenames: [filename] } };
+}
+
+test('every chunk asks the Host for store-sized limits', async t => {
+  const seen = [];
+  const { f, args } = await stagedUpload(t, async (_method, request) => {
+    seen.push(request);
+    return request.offset + Buffer.from(request.bytesBase64, 'base64').length === request.totalSize ? { committedPath: '/fixture/doc' } : {};
+  });
+  assert.deepEqual(await f.commitStagedAttachments(args), ['/fixture/doc']);
+  assert.equal(seen.length, 2);
+  assert.ok(seen.every(request => request.storeSized === true), 'storeSized: true on every chunk');
+});
+
+test('a chunk that fails on the network, a timeout or a 5xx is sent again with the same bytes and offset', async t => {
+  const failures = [new TypeError('fetch failed'), new DOMException('Timed out', 'TimeoutError'), httpError(503), httpError(502, 'Host 响应中断')];
+  const received = [];
+  const { f, bytes, args } = await stagedUpload(t, async (_method, request) => {
+    const part = Buffer.from(request.bytesBase64, 'base64');
+    received.push({ id: request.uploadId, offset: request.offset, part });
+    if (request.offset === chunk && failures.length > 0) throw failures.shift();
+    if (request.offset === 0 && received.length === 1) throw failures.shift();
+    return request.offset + part.length === request.totalSize ? { committedPath: '/fixture/retried' } : {};
+  });
+  assert.deepEqual(await f.commitStagedAttachments(args), ['/fixture/retried']);
+  assert.deepEqual(received.map(({ offset }) => offset), [0, 0, chunk, chunk, chunk, chunk]);
+  assert.equal(new Set(received.map(({ id }) => id)).size, 1, 'retries stay in one upload');
+  for (const { offset, part } of received) assert.deepEqual(part, bytes.subarray(offset, offset + part.length));
+});
+
+test('a chunk is retried at most three times before the upload fails', async t => {
+  let calls = 0;
+  const { f, args } = await stagedUpload(t, async () => { calls++; throw httpError(502); });
+  await assert.rejects(f.commitStagedAttachments(args), { httpStatus: 502 });
+  assert.equal(calls, 4, 'one attempt and three retries');
+});
+
+test('4xx answers and the Host\'s attachment refusals are not retried', async t => {
+  for (const error of [httpError(400), httpError(401, 'unauthorized'), httpError(413), httpError(409),
+    httpError(500, 'Attachment exceeds 262144000 bytes.'), httpError(500, 'Attachment chunk lies outside the upload.')]) {
+    let calls = 0;
+    const { f, args } = await stagedUpload(t, async () => { calls++; throw error; });
+    await assert.rejects(f.commitStagedAttachments(args), error);
+    assert.equal(calls, 1, error.message);
+  }
+});
+
+test('retries wait 1 s, 2 s, then 4 s, and cancellation stops them at once', async t => {
+  assert.deepEqual(CHUNK_RETRY_DELAYS_MS, [1000, 2000, 4000]);
+  const waits = [];
+  let attempts = 0;
+  await assert.rejects(withChunkRetry(async () => { attempts++; throw new TypeError('fetch failed'); },
+    { wait: async ms => { waits.push(ms); } }), TypeError);
+  assert.deepEqual(waits, [1000, 2000, 4000]);
+  assert.equal(attempts, 4);
+  assert.equal(retryableChunkError(Object.assign(new Error('socket'), { code: 'ECONNRESET' })), true);
+  assert.equal(retryableChunkError(new DOMException('cancelled', 'AbortError')), false);
+
+  // Discarding the draft during a long backoff ends the commit without another attempt.
+  let calls = 0;
+  const failed = Promise.withResolvers();
+  const f = await fixture(t, async () => { calls++; failed.resolve(); throw httpError(503); }, undefined, [60000, 60000, 60000]);
+  const staged = await f.stageAttachmentBytes({ filename: 'slow.pdf', bytes: Buffer.from('slow') });
+  const commit = f.commitStagedAttachments({ agentId: 'agent-a', paths: [staged.path], filenames: ['slow.pdf'] });
+  const outcome = commit.then(() => 'committed', error => error.name);
+  await failed.promise;
+  const started = Date.now();
+  await f.discardStagedAttachment({ path: staged.path });
+  assert.equal(await outcome, 'AbortError');
+  assert.ok(Date.now() - started < 5000, 'no wait for the backoff');
+  assert.equal(calls, 1);
 });
 
 test('discard cancels an in-flight commit before removing its file, including repeated discard', async t => {

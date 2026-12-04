@@ -245,8 +245,9 @@ const electron = {
   ipcRenderer,
   contextBridge: { exposeInMainWorld: (name, api) => Object.defineProperty(window, name, { value: api, configurable: true }) },
   webFrame: { getZoomFactor: () => 1 },
-  // Files picked on Android have no path; the preload then stages their bytes.
-  webUtils: { getPathForFile: () => '' },
+  // Browsers have no file paths. A placeholder lets the official preload stage a picked file by
+  // "path" (services.js stageAttachmentPath), so it is read in slices instead of all at once.
+  webUtils: { getPathForFile: file => staging.pathForFile(file) },
 };
 const preloadProcess = { platform: 'android', type: 'renderer', argv: [], env: {}, versions: {}, getSystemVersion: () => '' };
 
