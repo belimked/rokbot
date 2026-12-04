@@ -193,7 +193,9 @@ def daemon_resources():
 def backup(args, home, image, *, stopped=False):
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     dest = home / 'backups' / f'{args.project}-{stamp}'
-    volume_backup.backup(args.project, dest, image, stopped=stopped)
+    # Upgrade snapshots are always complete; only an explicit backup may skip older client packages.
+    updates = 'all' if stopped else getattr(args, 'updates', 'all')
+    volume_backup.backup(args.project, dest, image, stopped=stopped, updates=updates)
     return dest
 
 
@@ -670,6 +672,11 @@ def main(argv=None):
                            ('backup', 'Back up all project volumes'), ('status', 'Show container status'),
                            ('logs', 'Show recent Host logs'), ('setup-key', 'Show the private, first-use setup key')]:
         command = sub.add_parser(cmd, help=help_text)
+        if cmd == 'backup':
+            command.add_argument('--updates', choices=volume_backup.UPDATES_MODES, default='all',
+                                 help='Client update packages to keep: all (default), or latest: only the newest release of '
+                                      'each update feed with its deltas, stored as files that later backups hard-link; '
+                                      'recover restores them')
         if cmd in ('up', 'update'):
             command.add_argument('--host-archive', type=Path, help='Use a previously downloaded pinned Host archive')
             command.add_argument('--box-archive', type=Path, help='Use a previously saved pinned desktop image')

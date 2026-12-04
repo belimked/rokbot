@@ -50,6 +50,7 @@ python3 deploy.py backup < /dev/null
 - 同机部署备份 `host-data`、`box-home`、`box-workspace`；独立 Host 只有 `host-data`，执行节点要单独备份 `gateway-data` 和两个桌面卷。
 - 备份目录只含卷归档和校验清单，**不含镜像、实例目录的 `.env` 和宿主机系统**。卷里有配对身份、模型 Key、对话和工作区文件，备份不要公开。
 - 备份会暂停正在运行的容器，结束后恢复。`update` 先构建候选，再停止旧服务并备份。分机部署不是跨主机原子快照，要协调两端停止写入。
+- **定时备份只留最新客户端包**：`python3 deploy.py backup --updates latest < /dev/null`。`host-data` 归档不再包含 `updates/artifacts/` 和 `updates/deltas/` 下的文件；每个更新通道（平台 + 架构 + 通道）最新一版的安装包、ASAR 和到它的增量，以单独文件存在备份目录的 `updates-latest/` 里，`updates.json` 和清单签名密钥仍在卷归档里。和上一份备份相同（大小、修改时间、清单里的 sha256 都一致）的文件直接硬链接，不再复制；用 `rsync --link-dest` 拉到异地时同样不重复占空间。旧版本的全量包不备份，恢复后不能再从它们生成增量。读不了更新清单时自动退回完整备份。这类备份的清单是 `rokbot-volumes/v2`，旧版 `deploy.py` 会拒绝恢复；`recover` 和 `release/backup.py restore` 解包卷后把 `updates-latest/` 校验后写回 `updates/`。默认（`--updates all`）和 `update` 前的备份仍然完整。
 
 **恢复成一个新实例**：分开保管卷备份、原 `.env`、对应代码版本和镜像；清单的 `serviceImages` 记录完整镜像 ID，目标 Docker 必须已有这些镜像。先确认原实例及其他机器上的同一身份都已停机，不要对原项目运行 `down -v`。以下是回环地址的同机示例，目录和项目名按实际替换；要让原有配对继续可用，用 `init` 的 `--listen`、`--port`、`--public-url` 重现原地址。独立 Host 在 `init` 前加 `--host-only`。
 

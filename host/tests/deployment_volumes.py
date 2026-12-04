@@ -159,12 +159,15 @@ class Engine:
                                      uid=os.getuid() if os.name == 'posix' else data_init.UID,
                                      gid=os.getgid() if os.name == 'posix' else data_init.GID)
                 return ''
-            if entrypoint != 'tar':
+            if entrypoint not in ('tar', 'find', 'cat'):
                 raise AssertionError(cmd)
-            flags = cmd.index('-czf' if '-czf' in cmd else '-xzf')
-            tar_args = cmd[flags:]
-            tar_args[tar_args.index('-C')+1] = str(directory)
-            subprocess.run([self.tar, *tar_args], check=True, stdin=kw.get('stdin'), stdout=kw.get('stdout'))
+            target = mount.get('dst') or mount.get('target')
+            local = lambda arg: str(directory) + arg[len(target):] if arg == target or arg.startswith(target + '/') else arg
+            helper_args = [local(arg) for arg in cmd[cmd.index('--mount')+3:]]
+            if entrypoint != 'tar':
+                return subprocess.run([shutil.which(entrypoint), *helper_args], check=True, stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.PIPE, text=True).stdout.strip()
+            subprocess.run([self.tar, *helper_args], check=True, stdin=kw.get('stdin'), stdout=kw.get('stdout'))
             return ''
         if cmd[:2] == ['image', 'ls']:
             return self.images.get(cmd[-1], '')

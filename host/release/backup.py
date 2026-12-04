@@ -10,6 +10,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import threading
 import time
 from uuid import uuid4
 
@@ -28,6 +30,19 @@ DATA_TREES = ('agents', 'user-memory', 'workflows', 'plugins', 'managed-skills')
 DATA_SOURCE_ROOT = PurePosixPath('runtime/host-data')
 BOX_DATA_ROOTS = (PurePosixPath('/data/runtime/host-data'),)
 BOX_DATA_TARGETS = {str(root / tree): tree for root in BOX_DATA_ROOTS for tree in DATA_TREES}
+# `--updates latest`: client update packages (Host /data/updates) are kept only for the newest release of
+# every update feed, as plain files beside the volume archives, so unchanged packages can be hard-linked
+# between backups instead of being archived again every time.
+UPDATES_MODES = ('all', 'latest')
+UPDATES_SUFFIX = 'host-data'
+UPDATES_SNAPSHOT = 'updates-latest'
+UPDATE_PLATFORMS = ('android', 'ios', 'macos', 'windows', 'linux')
+UPDATE_NAME = re.compile(r'(?!\.)(?!.*\.\.)[A-Za-z0-9._-]{1,180}')
+UPDATE_PATH = re.compile(r'(?:artifacts/(?:%s)|deltas)/[^/]+' % '|'.join(UPDATE_PLATFORMS))
+UPDATES_EXCLUDES = ('--anchored', '--wildcards', '--wildcards-match-slash',
+                    '--exclude=./updates/artifacts/*/*', '--exclude=./updates/deltas/*')
+SCHEMA = 'rokbot-volumes/v1'
+SCHEMA_UPDATES = 'rokbot-volumes/v2'  # Older tools must refuse these: they would restore no update packages.
 
 
 def run(*args, **kwargs):
@@ -355,7 +370,241 @@ def sha(path):
     return result.hexdigest()
 
 
-def backup(project, destination, image, *, stopped=False):
+def latest_update_files(state):
+    """Map each file the newest release of every update feed serves (relative to updates/) to its recorded sha256.
+
+    Mirrors the Host update service: releases are stored newest first; a feed serves the first release of a
+    platform and track, and a per-architecture feed the first one for that target. Their installers, ASARs
+    and the deltas from older versions to them stay restorable; full packages of older releases do not.
+    Returns (files, invalid names).
+    """
+    releases = state.get('releases') if isinstance(state, dict) else None
+    if not isinstance(releases, list):
+        raise ValueError('The update catalogue has no release list.')
+    seen, files, invalid = set(), {}, []
+
+    def add(directory, name, digest):
+        if not isinstance(name, str) or not UPDATE_NAME.fullmatch(name):
+            invalid.append(str(name)[:200])
+            return
+        files.setdefault(f'{directory}/{name}', digest.lower() if isinstance(digest, str) else None)
+
+    for release in releases:
+        if not isinstance(release, dict) or release.get('platform') not in UPDATE_PLATFORMS:
+            continue
+        platform, track = release['platform'], release.get('track') or 'stable'
+        feeds = {('platform', platform, track), ('target', platform, release.get('targetPlatform'), track)}
+        if feeds <= seen:
+            continue
+        seen |= feeds
+        for name, digest in ((release.get('filename'), release.get('sha256')),
+                             (release.get('asarFilename'), release.get('asarSha256'))):
+            if name is not None:
+                add('artifacts/'+platform, name, digest)
+        for delta in [*(release.get('deltas') or []), *(release.get('asarDeltas') or [])]:
+            if isinstance(delta, dict) and delta.get('filename') is not None:
+                add('deltas', delta['filename'], delta.get('sha256'))
+    return files, invalid
+
+
+def _helper(volume, image, entrypoint, *args):
+    return ('run', '--rm', '--pull=never', '--network', 'none', '--read-only', '--user', '0:0', '--entrypoint', entrypoint,
+            '--mount', f'type=volume,src={volume},dst=/backup,readonly,volume-nocopy', image, *args)
+
+
+def _excluded(path):
+    """Whether UPDATES_EXCLUDES drop this path (relative to updates/) from the volume archive."""
+    parts = path.split('/')
+    return (parts[0] == 'artifacts' and len(parts) >= 3) or (parts[0] == 'deltas' and len(parts) >= 2)
+
+
+def _previous_updates(destination, project):
+    """The newest earlier backup of this project with an update snapshot, as {path: (record, file)}."""
+    found = {}
+    try:
+        siblings = sorted(p for p in destination.parent.iterdir()
+                          if p.name.startswith(project+'-') and p.name < destination.name and p.is_dir())
+    except OSError:
+        return found
+    for candidate in siblings:
+        try:
+            manifest = read_manifest(candidate)
+            files = manifest['updates']['files'] if manifest['project'] == project else None
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if isinstance(files, list):
+            found = {r['path']: (r, candidate/UPDATES_SNAPSHOT/r['path']) for r in files
+                     if isinstance(r, dict) and isinstance(r.get('path'), str) and UPDATE_PATH.fullmatch(r['path'])
+                     and UPDATE_NAME.fullmatch(r['path'].rsplit('/', 1)[1])}
+    return found
+
+
+def _write_private(path, source, size):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    digest = hashlib.sha256()
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'wb') as target:
+        remaining = size
+        while remaining:
+            block = source.read(min(remaining, 1024*1024))
+            if not block:
+                raise ValueError('Truncated update package in archive: '+path.name)
+            digest.update(block)
+            target.write(block)
+            remaining -= len(block)
+        target.flush()
+        os.fsync(target.fileno())
+    return digest.hexdigest()
+
+
+def snapshot_updates(volume, destination, image, project):
+    """Copy the newest release's update files out of a Host volume into destination/updates-latest.
+
+    Runs while the Host is paused. Files whose size, mtime and catalogue checksum match the previous backup are
+    hard-linked from it rather than read again. Returns the manifest record, or None (with a warning) when the
+    update catalogue cannot be read safely; the caller then archives /data/updates in full.
+    """
+    snapshot = destination/UPDATES_SNAPSHOT
+    archive = destination/'.updates-latest.tar'
+    try:
+        listing = output(*_helper(volume, image, 'find', '/backup/updates', '-mindepth', '1', '-printf', '%y %s %T@ %P\\0'))
+        present, omitted = {}, [0, 0]
+        for entry in listing.split('\0'):
+            entry = entry.strip('\n')
+            if not entry:
+                continue
+            kind, size, mtime, path = entry.split(' ', 3)
+            if kind == 'f':
+                present[path] = (int(size), int(float(mtime)))
+        if 'updates.json' not in present:
+            raise ValueError('no update catalogue')
+        wanted, invalid = latest_update_files(json.loads(output(*_helper(volume, image, 'cat', '/backup/updates/updates.json'))))
+        for path, (size, _) in present.items():
+            if _excluded(path) and path not in wanted:
+                omitted[0] += 1; omitted[1] += size
+        missing = sorted([p for p in wanted if p not in present] + invalid)
+        previous = _previous_updates(destination, project)
+        records, copy, linked = {}, [], 0
+        snapshot.mkdir(mode=0o700)
+        for path in sorted(p for p in wanted if p in present):
+            size, mtime = present[path]
+            record, old = previous.get(path, (None, None))
+            if (record and record.get('bytes') == size and record.get('mtime') == mtime and
+                    re.fullmatch(r'[0-9a-f]{64}', str(record.get('sha256'))) and wanted[path] in (None, record['sha256'])):
+                try:
+                    info = old.lstat()
+                    if not old.is_symlink() and old.is_file() and info.st_size == size:
+                        (snapshot/path).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                        os.link(old, snapshot/path)
+                        records[path] = {'path': path, 'bytes': size, 'mtime': mtime, 'sha256': record['sha256']}
+                        linked += 1
+                        continue
+                except OSError:
+                    pass
+            copy.append(path)
+        mismatched = []
+        if copy:
+            with archive.open('xb') as target:
+                run(*_helper(volume, image, 'tar', '-cf', '-', '-C', '/backup/updates', '--', *copy), stdout=target)
+            with tarfile.open(archive, 'r:') as source:
+                for member in source:
+                    path = member.name
+                    if not member.isreg() or path not in copy or path in records or member.size != present[path][0]:
+                        raise ValueError('Unexpected entry in update package archive: '+path[:200])
+                    digest = _write_private(snapshot/path, source.extractfile(member), member.size)
+                    os.utime(snapshot/path, (member.mtime, member.mtime))
+                    records[path] = {'path': path, 'bytes': member.size, 'mtime': int(member.mtime), 'sha256': digest}
+                    if wanted[path] not in (None, digest):
+                        mismatched.append(path)
+            archive.unlink()
+            if set(copy) - set(records):
+                raise ValueError('Update package archive is incomplete.')
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, tarfile.TarError) as error:
+        shutil.rmtree(snapshot, ignore_errors=True)
+        try:
+            archive.unlink()
+        except FileNotFoundError:
+            pass
+        print(f'Update packages will be archived in full: {str(error)[:300]}', file=sys.stderr, flush=True)
+        return None
+    return {'mode': 'latest', 'volume': UPDATES_SUFFIX, 'directory': UPDATES_SNAPSHOT, 'excluded': list(UPDATES_EXCLUDES),
+            'files': [records[p] for p in sorted(records)], 'missing': missing, 'checksumMismatch': mismatched,
+            'omittedFiles': omitted[0], 'omittedBytes': omitted[1], 'linkedFiles': linked, 'copiedFiles': len(copy)}
+
+
+def updates_snapshot(source, manifest, suffixes):
+    """Validate a backup's update snapshot before any restore target exists. Returns [(path, file, bytes)] or None."""
+    updates = manifest.get('updates')
+    if manifest.get('schema') != SCHEMA_UPDATES:
+        if updates is not None:
+            raise ValueError('Invalid backup manifest')
+        return None
+    if (not isinstance(updates, dict) or updates.get('mode') != 'latest' or updates.get('volume') != UPDATES_SUFFIX or
+            UPDATES_SUFFIX not in suffixes or updates.get('directory') != UPDATES_SNAPSHOT or
+            not isinstance(updates.get('files'), list)):
+        raise ValueError('Invalid update package snapshot in backup manifest')
+    prepared, seen = [], set()
+    for record in updates['files']:
+        path = record.get('path') if isinstance(record, dict) else None
+        if (not isinstance(path, str) or not UPDATE_PATH.fullmatch(path) or not UPDATE_NAME.fullmatch(path.rsplit('/', 1)[1])
+                or path in seen or not isinstance(record.get('mtime'), int) or not isinstance(record.get('bytes'), int)):
+            raise ValueError('Invalid or duplicate update package in backup manifest')
+        seen.add(path)
+        file = source/UPDATES_SNAPSHOT/path
+        if not file.is_file() or file.is_symlink() or file.stat().st_size != record['bytes'] or sha(file) != record.get('sha256'):
+            raise ValueError('Backup checksum mismatch: '+UPDATES_SNAPSHOT+'/'+path)
+        prepared.append((path, file, record))
+    return prepared
+
+
+class _HashingReader:
+    def __init__(self, source):
+        self.source, self.digest = source, hashlib.sha256()
+
+    def read(self, size=-1):
+        block = self.source.read(size)
+        self.digest.update(block)
+        return block
+
+
+def _restore_updates(name, image, files):
+    """Stream the verified update snapshot into a restored Host volume's updates/ directory (root-owned, 0600)."""
+    errors = []
+    read_fd, write_fd = os.pipe()
+
+    def feed():
+        try:
+            with os.fdopen(write_fd, 'wb') as pipe, tarfile.open(fileobj=pipe, mode='w|', format=tarfile.GNU_FORMAT) as tar:
+                directories = sorted({str(PurePosixPath(p).parent) for p, _, _ in files} | {'artifacts', 'deltas'})
+                for directory in directories:
+                    info = tarfile.TarInfo('updates/'+directory); info.type = tarfile.DIRTYPE; info.mode = 0o700
+                    info.mtime = int(time.time()); tar.addfile(info)
+                for path, file, record in files:
+                    info = tarfile.TarInfo('updates/'+path); info.size = record['bytes']; info.mode = 0o600; info.mtime = record['mtime']
+                    with file.open('rb') as data:
+                        reader = _HashingReader(data)
+                        tar.addfile(info, reader)
+                    if reader.digest.hexdigest() != record['sha256']:
+                        raise ValueError('Update package changed during restore: '+path)
+        except BaseException as error:  # Reported by the restoring thread.
+            errors.append(error)
+
+    writer = threading.Thread(target=feed, daemon=True)
+    writer.start()
+    try:
+        with os.fdopen(read_fd, 'rb') as pipe:
+            run('run', '--rm', '-i', '--pull=never', '--network', 'none', '--read-only', '--user', '0:0', '--entrypoint', 'tar',
+                '--mount', f'type=volume,src={name},dst=/restore,volume-nocopy', image,
+                '-xf', '-', '-C', '/restore', stdin=pipe)
+    finally:
+        writer.join()
+    if errors:
+        raise ValueError(f'Could not restore update packages: {errors[0]}')
+
+
+def backup(project, destination, image, *, stopped=False, updates='all'):
+    if updates not in UPDATES_MODES:
+        raise ValueError('Unknown update package backup mode')
     if destination.exists():
         raise ValueError('Backup destination exists')
     volumes = project_volumes(project)
@@ -370,17 +619,22 @@ def backup(project, destination, image, *, stopped=False):
     destination.mkdir(parents=True, mode=0o700)
     paused = []
     records = []
+    split = None
     try:
         for c in containers.values():
             if c['State']['Status'] == 'running':
                 paused.append(c['Id'])  # A failed CLI response does not prove the daemon did not pause it.
                 run('pause', c['Id'], stdout=subprocess.DEVNULL)
+        host_volume = project+'_'+UPDATES_SUFFIX
+        if updates == 'latest' and host_volume in volumes:
+            split = snapshot_updates(host_volume, destination, image, project)
         for volume in sorted(volumes):
             path = destination / (volume+'.tar.gz')
+            excludes = UPDATES_EXCLUDES if split and volume == host_volume else ()
             with path.open('wb') as target:
                 run('run', '--rm', '--pull=never', '--network', 'none', '--read-only', '--user', '0:0', '--entrypoint', 'tar',
                     '--mount', f'type=volume,src={volume},dst=/backup,readonly,volume-nocopy', image,
-                    '-czf', '-', '-C', '/backup', '.', stdout=target)
+                    '-czf', '-', '-C', '/backup', *excludes, '.', stdout=target)
                 os.fsync(target.fileno())
             path.chmod(0o600)
             records.append({'name': volume, 'suffix': volume[len(project)+1:], 'file': path.name, 'sha256': sha(path), 'bytes': path.stat().st_size})
@@ -402,10 +656,12 @@ def backup(project, destination, image, *, stopped=False):
                 failed.append(container)
         if failed:
             raise RuntimeError('Could not resume these containers; check docker ps and unpause them: ' + ', '.join(failed))
-    manifest = {'schema':'rokbot-volumes/v1', 'project':project, 'image':image,
+    manifest = {'schema': SCHEMA_UPDATES if split else SCHEMA, 'project':project, 'image':image,
                 'lineageRoot': root,
                 'serviceImages': {s: c['Image'] for s, c in containers.items()},
                 'at':time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'volumes':records}
+    if split:
+        manifest['updates'] = split
     tmp = destination/'manifest.tmp'
     with tmp.open('x', encoding='utf-8') as target:
         target.write(json.dumps(manifest, indent=2)+'\n')
@@ -419,12 +675,18 @@ def backup(project, destination, image, *, stopped=False):
             os.fsync(fd)
         finally:
             os.close(fd)
-    print(json.dumps({'backup':str(destination), 'volumes':len(records), 'containersResumed':len(paused)}))
+    summary = {'backup':str(destination), 'volumes':len(records), 'containersResumed':len(paused)}
+    if split:
+        summary['updates'] = {k: split[k] for k in ('mode', 'linkedFiles', 'copiedFiles', 'omittedFiles', 'omittedBytes',
+                                                    'missing', 'checksumMismatch')}
+        summary['updates']['files'] = len(split['files'])
+        summary['updates']['bytes'] = sum(r['bytes'] for r in split['files'])
+    print(json.dumps(summary))
 
 
 def read_manifest(source):
     manifest = json.loads((source/'manifest.json').read_text(encoding='utf-8'))
-    if not isinstance(manifest, dict) or manifest.get('schema') not in ('rokbot-volumes/v1', 'grokbot-volumes/v1'):
+    if not isinstance(manifest, dict) or manifest.get('schema') not in (SCHEMA, SCHEMA_UPDATES, 'grokbot-volumes/v1'):
         raise ValueError('Unsupported backup format')
     origin = manifest.get('project')
     if not isinstance(origin, str) or not PROJECT_NAME.fullmatch(origin) or not isinstance(manifest.get('volumes'), list):
@@ -453,6 +715,7 @@ def restore(source, project, image, *, manifest=None):
             raise ValueError('Backup checksum mismatch: '+record['file'])
         prepared.append((path, name, suffix))
     topology(origin, {origin+'_'+s for s in suffixes})
+    update_files = updates_snapshot(source, manifest, suffixes)
     targets = {n for _, n, _ in prepared}
     if project_ids(project) or project_volumes(project) or targets.intersection(output('volume', 'ls', '-q').splitlines()):
         raise ValueError('Restore target already exists; choose a new project.')
@@ -476,13 +739,15 @@ def restore(source, project, image, *, manifest=None):
         reserve(guard, 'restore-in-progress')
         for _, name, suffix in prepared:
             reserve(name, suffix)
-        for path, name, _ in prepared:
+        for path, name, suffix in prepared:
             if volume_labels(name).get(RESTORE_LABEL) != claim or project_ids(project):
                 raise ValueError('Restore target changed; refusing to write to '+name)
             verify_users([name], {})
             with path.open('rb') as source_file:
                 run('run', '--rm', '-i', '--pull=never', '--network', 'none', '--read-only', '--user', '0:0', '--entrypoint', 'tar',
                     '--mount', f'type=volume,src={name},dst=/restore,volume-nocopy', image, '-xzf', '-', '-C', '/restore', stdin=source_file)
+            if update_files is not None and suffix == UPDATES_SUFFIX:
+                _restore_updates(name, image, update_files)
         if project_ids(project) or project_volumes(project) != (targets | {guard}):
             raise ValueError('Restore target changed during extraction.')
         verify_users(targets, {})
@@ -503,7 +768,9 @@ def restore(source, project, image, *, manifest=None):
         if failed:
             raise RuntimeError('Could not verify or clean partial restore volumes; do not start this project: '+', '.join(failed))
         raise
-    print(json.dumps({'restoredProject':project,'volumes':len(prepared),'servicesStarted':False}))
+    print(json.dumps({'restoredProject':project,'volumes':len(prepared),
+                      **({'updatePackages': len(update_files)} if update_files is not None else {}),
+                      'servicesStarted':False}))
 
 
 def main():
@@ -512,12 +779,14 @@ def main():
     parser.add_argument('--project',required=True)
     parser.add_argument('--directory',required=True,type=Path)
     parser.add_argument('--image',default='rokbot-host:local')
+    parser.add_argument('--updates',choices=UPDATES_MODES,default='all',
+                        help='backup: archive all client update packages, or only those of the newest release per feed')
     args=parser.parse_args()
     if not PROJECT_NAME.fullmatch(args.project):
         parser.error('Invalid Compose project name')
     with project_lock(args.project):
         if args.operation=='backup':
-            backup(args.project,args.directory,args.image)
+            backup(args.project,args.directory,args.image,updates=args.updates)
         else:
             restore(args.directory,args.project,args.image)
 
