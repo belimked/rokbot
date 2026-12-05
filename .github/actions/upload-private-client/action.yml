@@ -1,0 +1,43 @@
+name: Upload private client build
+description: Stage client packages in R2 without publishing binaries as GitHub artifacts
+inputs:
+  directory:
+    description: Directory containing built client packages
+    required: true
+  cloudflare-token:
+    description: Cloudflare R2 upload token
+    required: true
+  cloudflare-account:
+    description: Cloudflare R2 account ID
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        CLIENT_DIR: ${{ inputs.directory }}
+        CLOUDFLARE_API_TOKEN: ${{ inputs.cloudflare-token }}
+        CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare-account }}
+      run: |
+        set -euo pipefail
+        shopt -s nullglob
+        files=("$CLIENT_DIR"/*)
+        [ "${#files[@]}" -gt 0 ] || { echo 'No client packages to upload' >&2; exit 1; }
+        # A public workflow run ID must not make the staging prefix guessable.
+        token=$(node -e 'process.stdout.write(require("node:crypto").createHmac("sha256", process.env.CLOUDFLARE_API_TOKEN).update(`rokbot/clients/${process.env.GITHUB_RUN_ID}/${process.env.GITHUB_RUN_ATTEMPT}`).digest("hex").slice(0, 32))')
+        echo "::add-mask::$token"
+        : > "$CLIENT_DIR.files"
+        for f in "${files[@]}"; do
+          name="$(basename "$f")"
+          [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]]
+          case "$name" in
+            *.apk) type=application/vnd.android.package-archive ;;
+            *.exe) type=application/vnd.microsoft.portable-executable ;;
+            *.zip) type=application/zip ;;
+            *) echo 'Unexpected client package type' >&2; exit 1 ;;
+          esac
+          npx --yes wrangler@4 r2 object put "$R2_BUCKET/rokbot/$token/$name" --file "$f" \
+            --content-type "$type" --remote >/dev/null 2>&1 \
+            || { echo "R2 upload failed for $name" >&2; exit 1; }
+          node -e 'const fs = require("node:fs"), [file, name] = process.argv.slice(1), hash = require("node:crypto").createHash("sha256"); fs.createReadStream(file).on("data", chunk => hash.update(chunk)).on("end", () => console.log(`${name}\t${fs.statSync(file).size}\t${hash.digest("hex")}`));' "$f" "$name" >> "$CLIENT_DIR.files"
+        done

@@ -2,7 +2,7 @@ name: Build clients
 
 # 手动触发。用官方原版打补丁，生成 macOS（Apple 芯片 / Intel）、Windows、Android 客户端，
 # 直接上传到 Cloudflare R2 桶 prokbot-dl 的随机路径 rokbot/<token>/（路径不写入公开日志），
-# 桶的生命周期规则 7 天后自动删除。同时保留 1 天 GitHub 产物备用。
+# 桶的生命周期规则 7 天后自动删除。GitHub 产物只含文件名、大小和摘要，不含客户端。
 # 产物含官方程序，只给自己的设备用，不要公开分发。
 on:
   workflow_dispatch:
@@ -53,6 +53,7 @@ jobs:
           sparse-checkout: |
             mac
             assets/logo
+            .github/actions/upload-private-client
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -77,12 +78,16 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent \
             "$RUNNER_TEMP/build/RokBot.app" "$out/RokBot-$name_version-macos-arm64.zip"
           ls -la "$out"
+      - uses: ./.github/actions/upload-private-client
+        with:
+          directory: ${{ runner.temp }}/out
+          cloudflare-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - uses: actions/upload-artifact@v4
         with:
-          name: client-mac
-          path: ${{ runner.temp }}/out/*
+          name: client-files-mac
+          path: ${{ runner.temp }}/out.files
           retention-days: 1
-          compression-level: 0
           if-no-files-found: error
 
   # Intel Mac：官方另有 darwin-x64 安装包。app.asar 与 Apple 芯片版相同时，沿用同一套补丁；
@@ -103,6 +108,7 @@ jobs:
           sparse-checkout: |
             mac
             assets/logo
+            .github/actions/upload-private-client
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -156,12 +162,16 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent \
             "$RUNNER_TEMP/build/RokBot.app" "$out/RokBot-$name_version-macos-intel.zip"
           ls -la "$out"
+      - uses: ./.github/actions/upload-private-client
+        with:
+          directory: ${{ runner.temp }}/out
+          cloudflare-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - uses: actions/upload-artifact@v4
         with:
-          name: client-mac-intel
-          path: ${{ runner.temp }}/out/*
+          name: client-files-mac-intel
+          path: ${{ runner.temp }}/out.files
           retention-days: 1
-          compression-level: 0
           if-no-files-found: error
 
   windows:
@@ -192,12 +202,16 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out"
           cp windows/output/*-Setup.exe windows/output/*-portable.zip "$RUNNER_TEMP/out/"
           ls -la "$RUNNER_TEMP/out"
+      - uses: ./.github/actions/upload-private-client
+        with:
+          directory: ${{ runner.temp }}/out
+          cloudflare-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - uses: actions/upload-artifact@v4
         with:
-          name: client-windows
-          path: ${{ runner.temp }}/out/*
+          name: client-files-windows
+          path: ${{ runner.temp }}/out.files
           retention-days: 1
-          compression-level: 0
           if-no-files-found: error
 
   android:
@@ -247,12 +261,16 @@ jobs:
              .versionCode == (328300 + ($build | tonumber))' "$RUNNER_TEMP/android-report.json" > /dev/null
           cp "$RUNNER_TEMP/build/rokbot.apk" "$out/RokBot-1.27.0-b$BUILD_INPUT-android-arm64.apk"
           ls -la "$out"
+      - uses: ./.github/actions/upload-private-client
+        with:
+          directory: ${{ runner.temp }}/out
+          cloudflare-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - uses: actions/upload-artifact@v4
         with:
-          name: client-android
-          path: ${{ runner.temp }}/out/*
+          name: client-files-android
+          path: ${{ runner.temp }}/out.files
           retention-days: 1
-          compression-level: 0
           if-no-files-found: error
 
   publish:
@@ -263,10 +281,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: client-*
+          pattern: client-files-*
           path: ${{ runner.temp }}/files
-          merge-multiple: true
-      - name: Upload to Cloudflare R2
+      - name: Verify staged packages and publish a private index
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -274,9 +291,9 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          files=("$RUNNER_TEMP"/files/*)
-          [ "${#files[@]}" -gt 0 ] || { echo "::error::没有可上传的产物（$RESULTS）"; exit 1; }
-          token="$(openssl rand -hex 16)"
+          files=("$RUNNER_TEMP"/files/*/out.files)
+          [ "${#files[@]}" -gt 0 ] || { echo "::error::没有已上传的产物（$RESULTS）"; exit 1; }
+          token=$(node -e 'process.stdout.write(require("node:crypto").createHmac("sha256", process.env.CLOUDFLARE_API_TOKEN).update(`rokbot/clients/${process.env.GITHUB_RUN_ID}/${process.env.GITHUB_RUN_ATTEMPT}`).digest("hex").slice(0, 32))')
           echo "::add-mask::$token"
           expires="$(date -u -d '+7 days' '+%Y-%m-%d %H:%M UTC')"
           {
@@ -288,22 +305,13 @@ jobs:
             echo "| --- | --- | --- |"
           } >> "$GITHUB_STEP_SUMMARY"
           rows=""
-          for f in "${files[@]}"; do
-            name="$(basename "$f")"
-            case "$name" in
-              *.apk) type=application/vnd.android.package-archive ;;
-              *.exe) type=application/vnd.microsoft.portable-executable ;;
-              *) type=application/zip ;;
-            esac
-            npx --yes wrangler@4 r2 object put "$R2_BUCKET/rokbot/$token/$name" --file "$f" \
-              --content-type "$type" --remote >/dev/null 2>&1 \
-              || { echo "::error::上传 $name 到 R2 失败"; exit 1; }
-            code="$(curl -s -o /dev/null -w '%{http_code}' -I "$R2_PUBLIC_BASE/rokbot/$token/$name")"
-            [ "$code" = 200 ] || { echo "::error::$name 公开地址返回 $code"; exit 1; }
-            size="$(du -h "$f" | cut -f1)"; sum="$(sha256sum "$f" | cut -d' ' -f1)"
+          while IFS=$'\t' read -r name size sum; do
+            [[ "$name" =~ ^[A-Za-z0-9._-]+$ && "$size" =~ ^[0-9]+$ && "$sum" =~ ^[0-9a-f]{64}$ ]]
+            code="$(curl -s --retry 3 -o /dev/null -w '%{http_code}' -I "$R2_PUBLIC_BASE/rokbot/$token/$name")"
+            [ "$code" = 200 ] || { echo "::error::$name 地址返回 $code"; exit 1; }
             echo "| $name | $size | \`$sum\` |" >> "$GITHUB_STEP_SUMMARY"
             rows="$rows<tr><td><a href=\"$name\">$name</a></td><td>$size</td><td><code>$sum</code></td></tr>"
-          done
+          done < <(cat "${files[@]}")
           cat > "$RUNNER_TEMP/index.html" <<EOF
           <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
           <title>RokBot 客户端</title>
