@@ -18,6 +18,12 @@ import { createHash } from 'node:crypto';
 // properties, which client/anchor-fallback.js resolves on those builds.
 const ACTIVITY_TIME = name => `${name}=${name}??globalThis.rokbotActivityTime?.(`;
 const anchorKeep = inset => inset.map(([name, value]) => `"--rokbot-anchor-${name}":${value}`).join(',');
+// An .html attachment is framed at sand-html-preview://attachment/<source>, a scheme only the
+// desktop main process answers. In a browser the frame loads the same source from the web
+// listener instead (host/server/html-preview.mjs), which serves it with the same sandbox CSP.
+export const WEB_HTML_PREVIEW_PATH = '/web/html-preview/attachment/';
+const HTML_PREVIEW_URL = ['function Kt(e){return`${Ut}://${Gt}/${encodeURIComponent(e)}`}',
+  `function Kt(e){return\`${WEB_HTML_PREVIEW_PATH}\${encodeURIComponent(e)}\`}`];
 
 export const RENDERER_PATCHES = {
   '1.7.0': [
@@ -57,6 +63,13 @@ export const RENDERER_PATCHES = {
           'function I(){I.d=1626;let e=(0,C.c)(1),t;return e[0]===Symbol.for(`react.memo_cache_sentinel`)?(t=(0,E.jsx)(a,{children:globalThis.__rokbotAndroidBoot?.updateStatus?.delivery==="in-app"?(0,E.jsx)(P,{}):(0,E.jsx)(GrokLocalVersion,{})}),e[0]=t):t=e[0],t}'],
       ],
     },
+    {
+      file: 'assets/chunk-fullscreen-file-viewer-body-K8Orjpni.js',
+      input: 'original',
+      sha256: 'd3dd3f41cdf8577c566e6274075536890a57c49e5a88236f61e214fc59e003d7',
+      edits: [['function Qt(e){return`${Yt}://${Zt}/${encodeURIComponent(e)}`}',
+        `function Qt(e){return\`${WEB_HTML_PREVIEW_PATH}\${encodeURIComponent(e)}\`}`]],
+    },
   ],
   '1.3.0': [
     {
@@ -94,6 +107,12 @@ export const RENDERER_PATCHES = {
         ['function D(){D.d=3030;let e=(0,v.c)(1),t;return e[0]===Symbol.for(`react.memo_cache_sentinel`)?(t=(0,x.jsx)(_,{children:(0,x.jsx)(GrokLocalVersion,{})}),e[0]=t):t=e[0],t}',
           'function D(){D.d=3030;let e=(0,v.c)(1),t;return e[0]===Symbol.for(`react.memo_cache_sentinel`)?(t=(0,x.jsx)(_,{children:globalThis.__rokbotAndroidBoot?.updateStatus?.delivery==="in-app"?(0,x.jsx)(T,{}):(0,x.jsx)(GrokLocalVersion,{})}),e[0]=t):t=e[0],t}'],
       ],
+    },
+    {
+      file: 'assets/chunk-fullscreen-file-viewer-body-0IgfbWn_.js',
+      input: 'original',
+      sha256: '4012a6f3d7aab8345bdfe6c0530390e03e6453f99b7f67b28dcb521d894f81b9',
+      edits: [HTML_PREVIEW_URL],
     },
   ],
   '1.2.3': [

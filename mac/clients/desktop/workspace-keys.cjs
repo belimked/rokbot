@@ -24,4 +24,27 @@
   }
   window.addEventListener('keydown', guard, true);
   window.addEventListener('keyup', guard, true);
+  // An .html attachment preview keeps the keyboard inside its sandboxed frame. The page's key
+  // script (clients/shared/html-preview-page.mjs) reports an Escape the page did not handle
+  // itself; it closes the viewer as an Escape outside the frame would. Only a preview frame of
+  // this document is listened to: sand-html-preview:// in the apps, the Host route on the web.
+  const previewFrame = source => {
+    for (const frame of document.querySelectorAll('iframe')) {
+      if (frame.contentWindow !== source) continue;
+      let url;
+      try { url = new URL(frame.src, location.href); } catch { return null; }
+      const preview = url.protocol === 'sand-html-preview:' ||
+        (url.origin === location.origin && url.pathname.startsWith('/web/html-preview/'));
+      return preview ? frame : null;
+    }
+    return null;
+  };
+  window.addEventListener('message', event => {
+    const data = event.data;
+    if (!data || typeof data !== 'object' || data.type !== 'rokbot-html-preview-escape' || !event.source) return;
+    const frame = previewFrame(event.source);
+    if (!frame) return;
+    frame.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27,
+      bubbles: true, cancelable: true, composed: true }));
+  });
 })();

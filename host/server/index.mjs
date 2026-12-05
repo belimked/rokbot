@@ -81,6 +81,7 @@ import { VncTickets, vncPath, normalizeVncUpgradeUrl, vncUpgradeRejectionLog, NA
 import { selectionTokenFor, socketPath, withDisplayQuery } from "../runtime/box-desktop-display.mjs";
 import { WebClient, rawBody } from "./web-client.mjs";
 import { createWebRoutes, webMoved } from "./web-routes.mjs";
+import { routeWebHtmlPreview } from "./html-preview.mjs";
 import {
   adminMutation,
   bearer,
@@ -1063,6 +1064,17 @@ export async function createSelfHostServer(options = {}) {
     cleanupPairedResult,
     sendPage,
     publicDir,
+    // The web client's .html attachment frames; the apps answer sand-html-preview:// themselves.
+    htmlPreview: (request, response, path) => routeWebHtmlPreview(request, response, path, {
+      root: hostDataDir,
+      urlRoot: attachmentUrlRoot,
+      signedIn: request => {
+        const signedIn = federation.role() === 'primary' ? webClient.browserDevice(request) : null;
+        if (signedIn) void auth.touch(signedIn.device.id).catch(() => {});
+        return signedIn?.device;
+      },
+      verifyAgent: (id, dev) => verifyAgent(id, { userId: dev.userId ?? PRIMARY_USER_ID }),
+    }),
   });
   /** The other listener's origin: configured, or the same host name with that listener's public port. */
   function peerOrigin(origin, web) {

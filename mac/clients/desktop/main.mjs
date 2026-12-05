@@ -22,6 +22,7 @@ import voiceCallSettings from './voice-call-settings.cjs';
 import { externalHttpUrl } from './external-url.mjs';
 import { installExternalLinks } from './external-links.mjs';
 import { CANVAS_SCHEME, canvasAppId, createCanvasBridge } from './canvas-bridge.mjs';
+import { HTML_PREVIEW_SCHEME, createHtmlPreview } from './html-preview.mjs';
 import { auth, boot, theme, language, experiments, createLocalServices, desktopEdges, localFailureFor, probeLocalMethod } from './local-services.mjs';
 import { createModelBridge } from './model-bridge.mjs';
 import {
@@ -165,6 +166,9 @@ async function openBrowser(value) {
 // their frames over sand-canvas:// with this device's credential and calls /local/canvases.
 const canvasBridge = createCanvasBridge({ getConfig: () => config, openExternal: openBrowser,
   request: (...args) => { if (!gateway) throw new Error(localText('未连接 Host。', 'Not connected to a Host.')); return gateway.request(...args); } });
+// HTML attachment previews read through the current gateway (draft attachments from the staging folder).
+let stagedAttachments = null;
+const htmlPreview = createHtmlPreview({ getCommand: () => gateway?.command, getWithStaged: () => stagedAttachments, text: localText });
 // An in-app canvas link that reaches the browser opener (context menu, keyboard) opens in the
 // workspace's canvas view; everything else opens in the browser.
 async function openExternal(value) {
@@ -338,6 +342,7 @@ async function showWorkspace() {
     onUnauthorized: unauthorized });
   const uploads = createAttachmentUploads({ profile, command: gateway.command,
     onProgress: progress => { if (!win.isDestroyed()) win.webContents.send('dune-rpc:main:e:attachment-commit-progress', progress); } });
+  stagedAttachments = uploads.withStaged;
   const installErrorFile = path.join(profile, 'updates', MAC_INSTALL_ERROR_FILENAME);
   const prepareBeforeQuit = async () => {
     quitting = true;
@@ -946,9 +951,13 @@ ipcMain.handle('sand:coordinator-port-request', event => {
 
 // Canvas frames load from sand-canvas:// (admitted by the renderer's frame-src); a standard,
 // secure scheme gives each frame a proper origin, which the frame's sandbox CSP then makes opaque.
-protocol.registerSchemesAsPrivileged([{ scheme: CANVAS_SCHEME, privileges: { standard: true, secure: true } }]);
+// HTML attachments open in the original renderer's sandboxed iframe at sand-html-preview://attachment/<source>;
+// the original main process served that scheme, so this client must too (html-preview.mjs).
+protocol.registerSchemesAsPrivileged([{ scheme: CANVAS_SCHEME, privileges: { standard: true, secure: true } },
+  { scheme: HTML_PREVIEW_SCHEME, privileges: { standard: true, secure: true } }]);
 app.whenReady().then(async () => {
 protocol.handle(CANVAS_SCHEME, request => canvasBridge.frame(request.url));
+protocol.handle(HTML_PREVIEW_SCHEME, htmlPreview);
 setLocaleSource(() => clientSettings.language === 'system' ? app.getLocale() : clientSettings.language);
 await mkdir(profile, { recursive: true, mode: 0o700 });
 const registerIntegration = await canRegisterDesktopIntegration({ isolatedProfile });
@@ -959,7 +968,7 @@ const restrict = target => target.webRequest.onBeforeRequest((details, callback)
   try {
     if (details.url === 'about:blank') { callback({ cancel: false }); return; }
     const url = new URL(details.url);
-    const isAsset = ['file:', 'data:', 'blob:', 'devtools:', `${CANVAS_SCHEME}:`].includes(url.protocol);
+    const isAsset = ['file:', 'data:', 'blob:', 'devtools:', `${CANVAS_SCHEME}:`, `${HTML_PREVIEW_SCHEME}:`].includes(url.protocol);
     const hostOrigin = ['ws:', 'wss:'].includes(url.protocol) ? url.origin.replace(/^ws/, 'http') : url.origin;
     const expected = serverOrigin(config?.server);
     callback({ cancel: !(isAsset || (expected && hostOrigin === expected)) });

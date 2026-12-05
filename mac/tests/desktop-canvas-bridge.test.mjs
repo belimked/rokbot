@@ -74,9 +74,9 @@ test('canvas actions call /local/canvases and only a public link leaves for the 
 
 test('main process registers sand-canvas, admits it past the Host-only filter and routes in-app links to the renderer', async () => {
   const main = await readFile(new URL('../clients/desktop/main.mjs', import.meta.url), 'utf8');
-  assert.match(main, /protocol\.registerSchemesAsPrivileged\(\[\{ scheme: CANVAS_SCHEME, privileges: \{ standard: true, secure: true \} \}\]\);\napp\.whenReady\(\)/);
+  assert.match(main, /protocol\.registerSchemesAsPrivileged\(\[\{ scheme: CANVAS_SCHEME, privileges: \{ standard: true, secure: true \} \},\n  \{ scheme: HTML_PREVIEW_SCHEME, privileges: \{ standard: true, secure: true \} \}\]\);\napp\.whenReady\(\)/);
   assert.match(main, /protocol\.handle\(CANVAS_SCHEME, request => canvasBridge\.frame\(request\.url\)\)/);
-  assert.match(main, /'devtools:', `\$\{CANVAS_SCHEME\}:`\]\.includes\(url\.protocol\)/);
+  assert.match(main, /'devtools:', `\$\{CANVAS_SCHEME\}:`, `\$\{HTML_PREVIEW_SCHEME\}:`\]\.includes\(url\.protocol\)/);
   assert.match(main, /ipcMain\.handle\('rokbot-local:canvas', \(event, payload\) => \{\n  if \(!trusted\(event, mainWindow\)\) throw/);
   assert.match(main, /const canvasId = canvasAppId\(value\);[\s\S]{0,200}webContents\.send\('rokbot-local:open-canvas', canvasId\)/);
   const preload = await readFile(new URL('../clients/desktop/preload.cjs', import.meta.url), 'utf8');

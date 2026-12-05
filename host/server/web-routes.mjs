@@ -49,6 +49,7 @@ export function createWebRoutes({ viewers = {},
   cleanupPairedResult,
   sendPage,
   publicDir,
+  htmlPreview = null,
 }) {
   const assets = loginAssets(publicDir);
 
@@ -62,6 +63,8 @@ export function createWebRoutes({ viewers = {},
     if (read && path === '/') return redirect(response, '/web/');
     if (read && (path === '/admin' || path === '/admin/'))
       return redirect(response, `${mainOrigin}/admin`);
+    // The frame of an .html attachment preview (html-preview.mjs).
+    if (htmlPreview && await htmlPreview(request, response, path)) return;
 
     const fromPage = () => check(request.headers['x-rokbot-web'] === '1' &&
       (!request.headers.origin || request.headers.origin === origin), 403, '请从网页版登录页操作');

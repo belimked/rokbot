@@ -98,11 +98,12 @@ test('supported.json pins 1.7.0 and rendererPatches validates 1.7.0 targets fail
   assert.deepEqual((supported.fallback ?? []).map(item => item.desktopVersion), ['1.3.0', '1.2.3', '0.71.2']);
 
   const patches = rendererPatches('1.7.0');
-  assert.equal(patches.length, 3);
+  assert.equal(patches.length, 4);
   assert.deepEqual(patches.map(p => p.file), [
     'assets/index.eager-app-BDcuaw5P.js',
     'assets/chunk-computer-screen-preview-D8SN34oB.js',
     'assets/chunk-view-CA585xtH.js',
+    'assets/chunk-fullscreen-file-viewer-body-K8Orjpni.js',
   ]);
   assert.ok(RENDERER_PATCHES['1.3.0'] && RENDERER_PATCHES['1.2.3'] && RENDERER_PATCHES['1.1.0'] && RENDERER_PATCHES['0.71.2']);
 
