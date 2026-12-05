@@ -16,7 +16,7 @@
 sudo python3 host/deploy.py --home "$INSTANCE" vault-key-init
 ```
 
-`$INSTANCE` 是已有 `.env` 的实例目录（通常为 `~/rokbot`；用 sudo 时务必传明路径）。命令不调用 Docker，不输出密钥，不覆盖现有文件。主密钥是 `$INSTANCE/vault-key/vault.key`（原始 32 字节，`root:root` 或 root 所有，0600；目录 root 所有、0700）。`deploy.py up/update/recover` 发现该目录时使用 `compose.vault.yaml`，只读挂载到 **Host** 的 `/run/rokbot-vault`，与同机/独立执行节点拓扑兼容。直接使用 Docker Compose 的部署要显式加同等的只读绑定挂载；**禁止挂给 Box 或知识库**。密钥不能放进镜像、`.env`、仓库、`host-data`、卷快照目录或日志。
+`$INSTANCE` 是已有 `.env` 的实例目录（通常为 `~/rokbot`；用 sudo 时务必传明路径）。命令不调用 Docker，不输出密钥，不覆盖现有文件。主密钥是 `$INSTANCE/vault-key/vault.key`（原始 32 字节，`root:root` 或 root 所有，0600；目录 root 所有、0700）。`deploy.py up/update/recover` 发现该目录时使用 `compose.vault.yaml`，只读挂载到 **Host** 的 `/rokbot-vault-key`，与同机/独立执行节点拓扑兼容。直接使用 Docker Compose 的部署要显式加同等的只读绑定挂载；**禁止挂给 Box 或知识库**。密钥不能放进镜像、`.env`、仓库、`host-data`、卷快照目录或日志。
 
 首次存入凭证前，将 `vault.key` 用受控的方式复制到**单独的加密离线介质**（例如由 root 用 `install -m 0600` 复制到已解锁的离线介质），妥善记录它属于哪个实例并限制访问。日常 `deploy.py backup` / 卷备份只归档命名卷，包含保险箱密文、不包含密钥绑定目录。旧的备份工具可能把新挂载当作未知挂载并拒绝执行：升级前同步同等的挂载校验，并验证计划任务。整机或磁盘快照不受此规则约束，可能同时包含密钥和密文，按高敏感备份保护，不要据此替代单独的密钥备份。过往备份内的旧明文不会被 P1 清理。
 

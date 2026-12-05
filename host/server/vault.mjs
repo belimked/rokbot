@@ -12,7 +12,7 @@ const AUDIT_LIMIT = 1000;
 const MAX_ENTRIES = 100;
 const MAX_BYTES = 48 * 1024;
 const MAX_FILE = 4 * 1024 * 1024;
-const KEY_PATH = '/run/rokbot-vault/vault.key';
+const KEY_PATH = '/rokbot-vault-key/vault.key';
 const REF_PREFIX = 'ROKBOT_VAULT_REF_V1:';
 const AUDIT_OPS = new Set(['create', 'rotate', 'permissions', 'delete', 'card-create', 'card-rotate']);
 

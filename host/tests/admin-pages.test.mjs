@@ -165,7 +165,8 @@ test('former ?view= links, view hashes and in-page anchors redirect to the page 
   assert.deepEqual([resolve('#/models/speech').hash, resolve('#/models/speech').redirected], ['#/models/providers', true]);
   assert.deepEqual([resolve('#/bots/skills').hash, resolve('#/bots/skills').redirected], ['#/bots/harness', true]);
   assert.deepEqual([resolve('#/devices/network').hash, resolve('#/devices/network').redirected], ['#/devices', true]);
-  assert.deepEqual([resolve('#/system/logs').hash, resolve('#/system/logs').redirected], ['#/system', true]);
+  assert.deepEqual([resolve('#/system/logs').hash, resolve('#/system/logs').redirected], ['#/system/settings', true]);
+  assert.equal(resolve('#/system/vault').tab.id, 'vault');
 });
 
 test('every former section is shown by at least one tab, and each tab only loads its own modules', async () => {

@@ -24,7 +24,7 @@ VOLUME_LABEL = 'com.docker.compose.volume'
 VERSION_LABEL = 'com.docker.compose.version'
 OPERATION_LABEL = 'io.rokbot.operation-id'
 # Explicitly not in MOUNTS: the instance's separately backed-up Host-only key bind.
-VAULT_KEY_MOUNT = '/run/rokbot-vault'
+VAULT_KEY_MOUNT = '/rokbot-vault-key'
 VAULT_KEY_DIRECTORY = 'vault-key'
 MOUNTS = {'host': {'host-data': '/data'}, 'box': {'box-home': '/home/box', 'box-workspace': '/workspace'},
           'gateway': {'gateway-data': '/data'}}

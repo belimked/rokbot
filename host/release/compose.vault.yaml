@@ -5,7 +5,7 @@ services:
     volumes:
       - type: bind
         source: ./vault-key
-        target: /run/rokbot-vault
+        target: /rokbot-vault-key
         read_only: true
         bind:
           create_host_path: false

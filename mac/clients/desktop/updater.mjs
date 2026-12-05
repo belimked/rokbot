@@ -631,11 +631,11 @@ export function describeInstallFailure({ version, appVersion, installError = nul
     };
   }
   const hint = platform === 'win32'
-    ? '安装程序没有留下结果记录：可能没有启动、被安全软件拦截或被提前结束。新版安装程序的日志在 %LOCALAPPDATA%\\RokBot Local\\installer-logs。'
-    : '';
+    ? `\n安装程序没有留下结果记录（${INSTALL_RESULT_FILENAME} / ${MAC_INSTALL_ERROR_FILENAME}）。新版安装程序的日志在 %LOCALAPPDATA%\\RokBot\\installer-logs；也可以手动运行安装包。`
+    : '，请检查应用安装目录权限或重新下载安装。';
   return {
     code: 'install_failed',
-    message: `更新至 ${version} 安装失败，当前仍为 ${appVersion}，请检查应用安装目录权限或重新下载安装。${hint ? `\n${hint}` : ''}`,
+    message: `更新至 ${version} 安装失败，当前仍为 ${appVersion}${hint}`,
     log,
   };
 }
