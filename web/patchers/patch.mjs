@@ -26,7 +26,7 @@ import { uploadBundle, adminPassword } from './upload.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const webRoot = path.resolve(here, '..');
 const repo = path.resolve(webRoot, '..');
-const sharedAssets = ['i18n.mjs', 'avatar-image.mjs', 'external-url.mjs', 'connectors.mjs', 'dictation.mjs', 'sand-machines.mjs', 'model-bridge.mjs', 'zip-store.mjs', 'workspace.css', 'workspace-keys.cjs', 'composer-assist.cjs', 'group-create.cjs', 'settings-nav.cjs', 'about-settings.cjs', 'bot-profile.cjs', 'tasks-proactive.cjs', 'voice-call-settings.cjs', 'voice-call-replay.cjs', 'brand-text.cjs', 'list-groups.cjs'];
+const sharedAssets = ['i18n.mjs', 'avatar-image.mjs', 'external-url.mjs', 'connectors.mjs', 'dictation.mjs', 'sand-machines.mjs', 'model-bridge.mjs', 'zip-store.mjs', 'attachment-limits.mjs', 'workspace.css', 'workspace-keys.cjs', 'composer-assist.cjs', 'group-create.cjs', 'settings-nav.cjs', 'about-settings.cjs', 'bot-profile.cjs', 'tasks-proactive.cjs', 'voice-call-settings.cjs', 'voice-call-replay.cjs', 'brand-text.cjs', 'list-groups.cjs'];
 export const BUNDLE_SCHEMA = 'rokbot-web-bundle/v1';
 const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');

@@ -8,6 +8,8 @@ import { createDictation } from './desktop/dictation.mjs';
 import { createAvatarImageGenerator } from './desktop/avatar-image.mjs';
 import { fetchSandMachines } from './desktop/sand-machines.mjs';
 import { buildZipStore } from './desktop/zip-store.mjs';
+import { ATTACHMENT_CHUNK_BYTES, CHUNK_RETRY_DELAYS_MS, VIDEO_ATTACHMENT_LIMIT,
+  attachmentSizeFailure as sizeFailure, withChunkRetry } from './desktop/attachment-limits.mjs';
 import { boot as androidBoot, native, log, toBase64, fromBase64, toBytes, timeout, combineSignals } from './native.js';
 
 export const auth = {
@@ -48,16 +50,15 @@ export function remoteAttachmentPath(source) {
   return /^[a-z][a-z\d+.-]*:/i.test(source) ? null : source;
 }
 
-const CHUNK_BYTES = 4 * 1024 * 1024;
+const CHUNK_BYTES = ATTACHMENT_CHUNK_BYTES;
 const DOWNLOAD_HEAD_BYTES = 64 * 1024;
 const PREVIEW_BYTES = 25 * 1024 * 1024;
 const TEXT_HEAD_BYTES = 6 * 1024 * 1024;
-const FILE_LIMIT = 25 * 1024 * 1024;
-const VIDEO_LIMIT = 200 * 1024 * 1024;
+const VIDEO_LIMIT = VIDEO_ATTACHMENT_LIMIT;
 const STAGING_PREFIX = '/rokbot-android-staging/';
+const PICKED_PREFIX = '/rokbot-web-picked/';
+const PICKED_PENDING = 64;
 const validName = name => typeof name === 'string' && name.length > 0 && name.length <= 255 && !/[/\\\0]/.test(name);
-const byteLimit = name => /\.(mp4|mov|webm|mkv|avi|m4v|mpeg|mpg|ogv)$/i.test(name) ? VIDEO_LIMIT : FILE_LIMIT;
-const sizeFailure = (size, name) => size === 0 ? 'empty' : size > byteLimit(name) ? 'too-large' : null;
 const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
   pdf: 'application/pdf', txt: 'text/plain', md: 'text/markdown', json: 'application/json', csv: 'text/csv',
   mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', mp3: 'audio/mpeg', wav: 'audio/wav',
@@ -81,9 +82,22 @@ async function decodeImage(url) {
   return image;
 }
 
-/** Attachments staged on the phone before sending; the original renderer keeps their previews. */
+/** Bytes [start, end) of a staged draft. Only that slice is read from the browser's file. */
+export async function readStaged(staged, start = 0, end = staged.size) {
+  const from = Math.max(0, Math.min(start, staged.size)), to = Math.max(from, Math.min(end, staged.size));
+  const bytes = new Uint8Array(await staged.blob.slice(from, to).arrayBuffer());
+  if (bytes.length !== to - from) throw new Error(rokText('附件已改变，请重试。', 'The attachment changed. Try again.'));
+  return bytes;
+}
+
+/**
+ * Attachments staged in the browser before sending; the original renderer keeps their previews.
+ * A draft keeps the picked File (a Blob), not its bytes: previews and uploads read slices of it,
+ * so a 250 MB file is never held in memory at once.
+ */
 export function createStaging() {
   const files = new Map();
+  const picked = new Map();
   const localPath = source => {
     const path = remoteAttachmentPath(source);
     return files.has(path) ? path : null;
@@ -91,17 +105,35 @@ export function createStaging() {
   return {
     localPath,
     read: source => { const path = localPath(source); return path ? files.get(path) : null; },
-    put(filename, bytes) {
+    put(filename, data) {
+      const blob = typeof Blob !== 'undefined' && data instanceof Blob ? data : new Blob([data]);
       const extension = /\.[a-zA-Z0-9]{1,16}$/.exec(filename)?.[0] ?? '';
       const path = `${STAGING_PREFIX}${crypto.randomUUID()}${extension}`;
-      files.set(path, { bytes, filename, type: mimeFor(filename) });
+      files.set(path, { blob, size: blob.size, filename, type: mimeFor(filename) });
       return path;
     },
     remove: source => files.delete(localPath(source)),
+    // The official preload stages a file by path when webUtils.getPathForFile() names one, and
+    // reads the whole file into memory otherwise. Browsers have no paths, so a picked File gets
+    // a placeholder that stageAttachmentPath() turns back into the File.
+    pathForFile(file) {
+      if (typeof Blob === 'undefined' || !(file instanceof Blob)) return '';
+      for (const [path, entry] of picked) if (entry === file) return path;
+      const path = `${PICKED_PREFIX}${crypto.randomUUID()}`;
+      picked.set(path, file);
+      while (picked.size > PICKED_PENDING) picked.delete(picked.keys().next().value);
+      return path;
+    },
+    takePicked(path) {
+      if (typeof path !== 'string' || !path.startsWith(PICKED_PREFIX)) return null;
+      const file = picked.get(path) ?? null;
+      picked.delete(path);
+      return file;
+    },
   };
 }
 
-export function createAttachments({ command, staging, onProgress }) {
+export function createAttachments({ command, staging, onProgress, retryDelays = CHUNK_RETRY_DELAYS_MS }) {
   const request = (method, args) => command(method, args, timeout(30000));
   const scope = ({ path: source, agentId }) => {
     const value = remoteAttachmentPath(source);
@@ -153,19 +185,25 @@ export function createAttachments({ command, staging, onProgress }) {
   async function upload({ agentId, path: source, filename }, progress, cancel) {
     const staged = staging.read(source);
     if (!staged) throw new Error('Invalid staged attachment');
-    const size = staged.bytes.length;
+    const size = staged.size;
     if (sizeFailure(size, filename)) throw new Error(rokText('附件为空或超过大小限制。', 'The attachment is empty or too large.'));
     const uploadId = crypto.randomUUID();
     for (let offset = 0; offset < size;) {
       if (cancel.aborted) throw cancel.reason;
-      const piece = staged.bytes.subarray(offset, Math.min(size, offset + CHUNK_BYTES));
-      const { signal, dispose } = combineSignals([cancel, timeout(120000)]);
-      let result;
-      try {
-        result = await command('uploadAttachmentChunk', { agentId, uploadId, filename, offset, totalSize: size,
-          bytesBase64: toBase64(piece) }, signal);
-        if (signal.aborted) throw signal.reason;
-      } finally { dispose(); }
+      const piece = await readStaged(staged, offset, offset + CHUNK_BYTES);
+      if (cancel.aborted) throw cancel.reason;
+      // storeSized: the Host applies the limits the interface shows (desktop/attachment-limits.mjs).
+      const args = { agentId, uploadId, filename, offset, totalSize: size, storeSized: true, bytesBase64: toBase64(piece) };
+      // A failed chunk is sent again with the same bytes and offset; each attempt has its own deadline.
+      const result = await withChunkRetry(async () => {
+        const { signal, dispose } = combineSignals([cancel, timeout(120000)]);
+        try {
+          if (signal.aborted) throw signal.reason;
+          const reply = await command('uploadAttachmentChunk', args, signal);
+          if (signal.aborted) throw signal.reason;
+          return reply;
+        } finally { dispose(); }
+      }, { cancel, delays: retryDelays });
       offset += piece.length;
       if (result?.committedPath) {
         if (offset !== size || typeof result.committedPath !== 'string') throw new Error('Incomplete attachment upload');
@@ -183,10 +221,11 @@ export function createAttachments({ command, staging, onProgress }) {
       const mediaKind = playableMediaKind(staged ? staged.filename : remote);
       if (mediaKind) {
         return staged
-          ? playableMedia(`staged\0${staging.localPath(source)}`, mediaKind, () => new Blob([staged.bytes], { type: staged.type }))
+          ? playableMedia(`staged\0${staging.localPath(source)}`, mediaKind, () => staged.blob.slice(0, staged.size, staged.type))
           : playableMedia(`${mediaKind}\0${remote}`, mediaKind, () => remoteMediaBlob(remote, mediaKind));
       }
-      const result = staged ? { dataUrl: dataUrl(staged.bytes, staged.type) }
+      if (staged && staged.size > PREVIEW_BYTES) throw new Error(rokText('附件过大，无法预览。', 'Attachment is too large to preview.'));
+      const result = staged ? { dataUrl: dataUrl(await readStaged(staged), staged.type) }
         : await command('readAttachmentImage', { path: remote, rendition: rendition === 'original' ? 'original' : 'preview' }, timeout(30000));
       if (!/^data:image\/(png|jpeg|webp|gif);base64,/.test(result?.dataUrl)) throw new Error('Unsupported attachment');
       const image = await decodeImage(result.dataUrl);
@@ -206,8 +245,8 @@ export function createAttachments({ command, staging, onProgress }) {
       const args = scope(input);
       if (args) {
         const staged = staging.read(args.path);
-        if (staged) return { kind: 'text', text: new TextDecoder().decode(staged.bytes.subarray(0, TEXT_HEAD_BYTES)),
-          bytes: staged.bytes.length, truncated: staged.bytes.length > TEXT_HEAD_BYTES };
+        if (staged) return { kind: 'text', text: new TextDecoder().decode(await readStaged(staged, 0, TEXT_HEAD_BYTES)),
+          bytes: staged.size, truncated: staged.size > TEXT_HEAD_BYTES };
         if (args.path.startsWith(STAGING_PREFIX)) return null;
       }
       return args === null ? null : request('readAttachmentText', args);
@@ -218,9 +257,9 @@ export function createAttachments({ command, staging, onProgress }) {
       const maxBytes = Number.isFinite(input.maxBytes) && input.maxBytes > 0 ? Math.min(Math.floor(input.maxBytes), PREVIEW_BYTES) : PREVIEW_BYTES;
       const staged = staging.read(args.path);
       if (staged) {
-        if (staged.bytes.length > maxBytes) return { kind: 'too-large', size: staged.bytes.length };
+        if (staged.size > maxBytes) return { kind: 'too-large', size: staged.size };
         const text = /\.(?:md|markdown|txt|text)$/i.test(args.path);
-        return { kind: 'bytes', bytes: staged.bytes.slice(0, text ? TEXT_HEAD_BYTES : maxBytes), size: staged.bytes.length };
+        return { kind: 'bytes', bytes: await readStaged(staged, 0, text ? TEXT_HEAD_BYTES : maxBytes), size: staged.size };
       }
       if (args.path.startsWith(STAGING_PREFIX)) return null;
       const info = await request('readAttachmentChunk', { ...args, offset: 0, length: 0 });
@@ -246,18 +285,18 @@ export function createAttachments({ command, staging, onProgress }) {
         const staged = staging.read(args.path);
         if (!staged && args.path.startsWith(STAGING_PREFIX)) throw new Error('Attachment not found');
         // Prove the file is readable before Android creates a destination. Keep the probe small on cancellation.
-        const info = staged ? { totalSize: staged.bytes.length, resolvedName: staged.filename }
+        const info = staged ? { totalSize: staged.size, resolvedName: staged.filename }
           : await request('readAttachmentChunk', { ...args, offset: 0, length: DOWNLOAD_HEAD_BYTES });
         if (info === null) throw new Error('Attachment not found');
         const size = totalSize(info);
-        const first = staged ? staged.bytes.subarray(0, CHUNK_BYTES) : chunkBytes(info, Math.min(size, DOWNLOAD_HEAD_BYTES), size);
+        const first = staged ? await readStaged(staged, 0, CHUNK_BYTES) : chunkBytes(info, Math.min(size, DOWNLOAD_HEAD_BYTES), size);
         const name = baseName(input.suggestedName || info.resolvedName || args.path);
         const started = await native('save-begin', { name, mime: mimeFor(name) });
         if (!started.id) return false;
         id = started.id;
         for (let offset = 0; offset < size;) {
           const length = Math.min(CHUNK_BYTES, size - offset);
-          const bytes = offset === 0 ? first : staged ? staged.bytes.subarray(offset, offset + length) : await readChunk(args, offset, length, size);
+          const bytes = offset === 0 ? first : staged ? await readStaged(staged, offset, offset + length) : await readChunk(args, offset, length, size);
           if (bytes === null) throw new Error('Attachment not found');
           await native(`save-chunk?id=${encodeURIComponent(id)}`, null, { binary: bytes });
           offset += bytes.length;
@@ -289,7 +328,7 @@ export function createAttachments({ command, staging, onProgress }) {
           if (args === null) throw new Error('Invalid attachment path');
           const staged = staging.read(args.path);
           if (staged) {
-            entries.push({ name: baseName(item.suggestedName || staged.filename || args.path), data: staged.bytes });
+            entries.push({ name: baseName(item.suggestedName || staged.filename || args.path), data: await readStaged(staged) });
             continue;
           }
           if (args.path.startsWith(STAGING_PREFIX)) throw new Error('Attachment not found');
@@ -330,10 +369,16 @@ export function createAttachments({ command, staging, onProgress }) {
       try { data = toBytes(bytes); } catch { return { ok: false, reason: 'failed' }; }
       if (!validName(filename)) return { ok: false, reason: 'failed' };
       const reason = sizeFailure(data.byteLength, filename);
-      return reason ? { ok: false, reason } : { ok: true, path: staging.put(filename, data.slice()) };
+      return reason ? { ok: false, reason } : { ok: true, path: staging.put(filename, data) };
     },
-    // There are no client file paths on Android; the preload falls back to bytes.
-    stageAttachmentPath: async () => ({ ok: false, reason: 'failed' }),
+    // Browsers have no file paths: sourcePath is the placeholder webUtils.getPathForFile() gave the
+    // official preload for a picked File (createStaging().pathForFile). The draft keeps the File itself.
+    async stageAttachmentPath({ filename, sourcePath }) {
+      const file = staging.takePicked?.(sourcePath);
+      if (!file || !validName(filename)) return { ok: false, reason: 'failed' };
+      const reason = sizeFailure(file.size, filename);
+      return reason ? { ok: false, reason } : { ok: true, path: staging.put(filename, file) };
+    },
     async commitStagedAttachments({ agentId, paths, filenames, progressKey }) {
       if (typeof agentId !== 'string' || !agentId || !Array.isArray(paths) || !Array.isArray(filenames) ||
           paths.length !== filenames.length || paths.some(source => !staging.localPath(source)) || filenames.some(name => !validName(name)))

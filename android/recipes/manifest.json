@@ -14,7 +14,7 @@
   ],
   "hbcVersion": 98,
   "hbcSha256": "64e24ecfe7957772290fa9780901639dcbfafa7b7c71951c7dcb7f1dc60d5fb6",
-  "companionDexSha256": "701f1453d7dd78c6a23d2a43ca2ff552122ee1b0b0ce2d31d73aaec2c600d464",
+  "companionDexSha256": "21c5e4209dc0f467c67af4848e5a72d9924e0fa931af4f0cc9da9e6592b71ed1",
   "baseApkSha256": "c08f1bc3feb434ce58c683fabe1d6f5190c367f6192700700cb6c50c2724fb98",
   "bundleSize": 41995776,
   "compatibility": {

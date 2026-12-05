@@ -4,17 +4,14 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { rokText } from './i18n.mjs';
+import { ATTACHMENT_CHUNK_BYTES as CHUNK_BYTES, CHUNK_RETRY_DELAYS_MS, MAX_ATTACHMENT_BYTES,
+  attachmentSizeFailure as sizeFailure, withChunkRetry } from './attachment-limits.mjs';
 
-const CHUNK_BYTES = 4 * 1024 * 1024;
-const FILE_LIMIT = 25 * 1024 * 1024;
-const VIDEO_LIMIT = 200 * 1024 * 1024;
 const validName = name => typeof name === 'string' && name.length > 0 && name.length <= 255 && !/[/\\\0]/.test(name);
-const byteLimit = name => /\.(mp4|mov|webm|mkv|avi|m4v|mpeg|mpg|ogv)$/i.test(name) ? VIDEO_LIMIT : FILE_LIMIT;
-const sizeFailure = (size, name) => size === 0 ? 'empty' : size > byteLimit(name) ? 'too-large' : null;
 
 // The renderer owns the file picker and clipboard. Both enter through the
 // original staging RPC, keeping its attachment previews and send journal.
-export function createAttachmentUploads({ profile, command, onProgress = () => {} }) {
+export function createAttachmentUploads({ profile, command, onProgress = () => {}, retryDelays = CHUNK_RETRY_DELAYS_MS }) {
   const directory = path.join(profile, 'attachment-staging');
   const drafts = new Map();
   function draftFor(source) {
@@ -36,7 +33,7 @@ export function createAttachmentUploads({ profile, command, onProgress = () => {
     const file = await open(filename, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
       const info = await file.stat();
-      if (!info.isFile() || info.size > VIDEO_LIMIT) throw new Error('Invalid staged attachment');
+      if (!info.isFile() || info.size > MAX_ATTACHMENT_BYTES) throw new Error('Invalid staged attachment');
       return await read(file, info.size);
     } finally { await file.close(); }
   }
@@ -63,13 +60,20 @@ export function createAttachmentUploads({ profile, command, onProgress = () => {
       const bytes = Buffer.alloc(Math.min(CHUNK_BYTES, size));
       let offset = 0;
       while (offset < size) {
-        const signal = AbortSignal.any([cancel, AbortSignal.timeout(120000)]);
+        cancel.throwIfAborted();
         const { bytesRead } = await input.read(bytes, 0, Math.min(bytes.length, size - offset), offset);
         if (!bytesRead) throw new Error('Staged attachment changed');
-        signal.throwIfAborted();
-        const result = await command('uploadAttachmentChunk', { agentId, uploadId, filename,
-          offset, totalSize: size, bytesBase64: bytes.toString('base64', 0, bytesRead) }, signal);
-        signal.throwIfAborted();
+        // storeSized: the Host applies the limits the interface shows (attachment-limits.mjs).
+        const args = { agentId, uploadId, filename, offset, totalSize: size, storeSized: true,
+          bytesBase64: bytes.toString('base64', 0, bytesRead) };
+        // A failed chunk is sent again with the same bytes and offset; each attempt has its own deadline.
+        const result = await withChunkRetry(async () => {
+          const signal = AbortSignal.any([cancel, AbortSignal.timeout(120000)]);
+          signal.throwIfAborted();
+          const reply = await command('uploadAttachmentChunk', args, signal);
+          signal.throwIfAborted();
+          return reply;
+        }, { cancel, delays: retryDelays });
         offset += bytesRead;
         if (result?.committedPath) {
           if (offset !== size || typeof result.committedPath !== 'string') throw new Error('Incomplete attachment upload');

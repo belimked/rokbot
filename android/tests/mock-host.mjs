@@ -1919,16 +1919,26 @@ export class MockHostServer {
         return this._json(res, 400, { error: 'Invalid JSON' });
       }
 
-      const { agentId, uploadId, filename, offset, totalSize, bytesBase64 } = body;
+      const { agentId, uploadId, filename, offset, totalSize, bytesBase64, storeSized } = body;
       if (!agentId || !uploadId || !filename || offset === undefined || totalSize === undefined || !bytesBase64) {
         return this._json(res, 400, { error: 'Missing required chunk fields' });
       }
 
-      // Check standard 25MB vs video 200MB limits
-      const isVideo = /\.(mp4|mov|webm|mkv|avi|m4v|mpeg|mpg|ogv)$/i.test(filename);
-      const limit = isVideo ? 200 * 1024 * 1024 : 25 * 1024 * 1024;
+      // Like the Host: storeSized=true selects image 25 MB / video 1 GB / other 250 MB;
+      // otherwise standard 25 MB vs video 200 MB.
+      let limit, label;
+      if (storeSized === true) {
+        const ext = (/\.[^./\\]+$/.exec(filename)?.[0] ?? '').toLowerCase();
+        if (['.m4v', '.mov', '.mp4', '.ogv', '.webm'].includes(ext)) { limit = 1024 * 1024 * 1024; label = '1 GB'; }
+        else if (['.avif', '.bmp', '.gif', '.ico', '.jpeg', '.jpg', '.png', '.svg', '.webp', '.heic', '.heif'].includes(ext)) { limit = 25 * 1024 * 1024; label = '25 MB'; }
+        else { limit = 250 * 1024 * 1024; label = '250 MB'; }
+      } else {
+        const isVideo = /\.(mp4|mov|webm|mkv|avi|m4v|mpeg|mpg|ogv)$/i.test(filename);
+        limit = isVideo ? 200 * 1024 * 1024 : 25 * 1024 * 1024;
+        label = isVideo ? '200 MB' : '25 MB';
+      }
       if (totalSize > limit) {
-        return this._json(res, 413, { error: `File size exceeds ${isVideo ? '200 MB' : '25 MB'} limit` });
+        return this._json(res, 413, { error: `File size exceeds ${label} limit` });
       }
 
       const chunkBuffer = Buffer.from(bytesBase64, 'base64');
