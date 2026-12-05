@@ -249,8 +249,10 @@ function retryableFailure(error, { controller, upstreamSignal, idleTimedOut }) {
   if (controller.signal.aborted || upstreamSignal?.aborted) return idleTimedOut();
   if (error?.name === 'TimeoutError') return true;
   if (error?.name === 'AbortError') return false;
-  if (error?.status === 408 || error?.status === 402 || error?.status === 429 ||
-      (Number.isInteger(error?.status) && error.status >= 500 && error.status <= 599) ||
+  // Any HTTP 4xx/5xx moves to the next routed candidate: a gateway may refuse one provider
+  // (403 policy block, 401/404 misconfiguration, 400 format quirks) while another still works.
+  // Only non-HTTP model errors (stream errors, content_filter, stop-reason checks) stay fatal.
+  if ((Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599) ||
       error?.code === 'overloaded_error') return true;
   if (Number.isInteger(error?.status) || error instanceof ModelRequestError) return false;
   return error?.name === 'TypeError' || ['ECONNABORTED', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH',

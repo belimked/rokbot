@@ -285,8 +285,14 @@ test('transient failures before output move to the next configured model', async
   }
 });
 
-test('configuration errors and cancellation do not start a backup model', async () => {
-  await assert.rejects(streamWithFallback([() => failure(400), sse('unexpected')]), /HTTP 400/);
+test('any HTTP 4xx/5xx starts the backup model, but cancellation does not', async () => {
+  for (const status of [400, 401, 403, 404, 422, 500]) {
+    const { parts, requests, fallbacks } = await streamWithFallback([() => failure(status), sse('recovered')]);
+    assert.equal(requests.length, 2, `HTTP ${status} should fall back`);
+    assert.equal(fallbacks[0].reason, `HTTP ${status}`);
+    assert.deepEqual(parts.filter(part => part.type === 'text-delta').map(part => part.textDelta), ['recovered']);
+  }
+  await assert.rejects(streamWithFallback([() => failure(403), () => failure(403)]), /HTTP 403/);
   const cancellation = new AbortController();
   cancellation.abort(new DOMException('Canceled', 'AbortError'));
   await assert.rejects(streamWithFallback([sse('unexpected')], { signal: cancellation.signal }), /Canceled/);
