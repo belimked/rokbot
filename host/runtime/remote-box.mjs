@@ -415,6 +415,138 @@ function resolveExecExportUrl(box, env) {
   return null;
 }
 
+export const WINDOW_ROUTER_PORT = 1339;
+export const SAND_DISPLAY_HEADER = 'x-sand-display';
+export const SAND_WINDOW_OWNER_HEADER = 'x-sand-window-owner';
+const FIRST_FORK_DISPLAY = 2;
+const LAST_FORK_DISPLAY = 100;
+const FORK_WINDOW_LIST_TIMEOUT_MS = 15_000;
+const FORK_WINDOW_ENV_TOOL_CALL_ID = 'sand-box-env-fork-windows';
+// Same shape as the kernel's SAND_BOX_WINDOW_OWNER_TOKEN_PATTERN; anything else is not sent as a header.
+const OWNER_TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/;
+// Lists `<display> <owner token>` for every bound fork window (the files the window router checks).
+// The tokens only go to stdout of this host-internal call; the script never echoes secret values.
+export const FORK_WINDOW_OWNERS_SCRIPT = 'for f in /tmp/sand-window-tokens.d/*; do [ -f "$f" ] || continue; '
+  + 'n=${f##*/}; case "$n" in ""|*[!0-9]*) continue;; esac; '
+  + 'printf "%s %s\\n" "$n" "$(head -n 1 "$f" | tr -d "[:space:]")"; done; true';
+
+/** Parse `<display> <owner token>` lines; only fork displays (2..100) with a well-formed token. */
+export function parseForkWindowOwners(stdout) {
+  const byDisplay = new Map();
+  for (const line of String(stdout ?? '').split('\n')) {
+    const match = /^(\d+) (\S+)$/.exec(line.trim());
+    if (!match || !OWNER_TOKEN_PATTERN.test(match[2])) continue;
+    const display = Number(match[1]);
+    if (display >= FIRST_FORK_DISPLAY && display <= LAST_FORK_DISPLAY) byDisplay.set(display, match[2]);
+  }
+  return [...byDisplay].map(([display, owner]) => ({ display, owner })).sort((a, b) => a.display - b.display);
+}
+
+/** Endpoint for a fork window's exec-daemon through the box window router (as ensureWindow builds it). */
+export function forkWindowRouterEndpoint(box, display, owner) {
+  return {
+    host: box.host,
+    port: WINDOW_ROUTER_PORT,
+    authToken: box.authToken,
+    headers: { [SAND_DISPLAY_HEADER]: String(display), [SAND_WINDOW_OWNER_HEADER]: owner },
+  };
+}
+
+async function listForkWindowOwners(box, ctx, shellExecutorResource, buildHostShellArgs) {
+  const shell = box.createRemoteAccessor(box.primaryEndpoint()).get(shellExecutorResource);
+  if (!shell) return [];
+  const result = await shell.execute(ctx, buildHostShellArgs({
+    command: FORK_WINDOW_OWNERS_SCRIPT,
+    name: 'bash',
+    workingDirectory: '/workspace',
+    toolCallId: FORK_WINDOW_ENV_TOOL_CALL_ID,
+    timeoutMs: FORK_WINDOW_LIST_TIMEOUT_MS,
+  }));
+  // Never put stdout (owner tokens) into an error message.
+  if (result?.result?.case !== 'success' || result.result.value.exitCode !== 0) {
+    const exit = result?.result?.case === 'success' ? `exit ${result.result.value.exitCode}` : result?.result?.case ?? 'unknown';
+    throw new Error(`listing fork windows failed (${exit})`);
+  }
+  return parseForkWindowOwners(result.result.value.stdout);
+}
+
+/**
+ * Push a box environment update to every live fork window. Fork exec-daemons listen on the box's
+ * loopback only (127.0.0.1:14000+N), so the kernel's direct push never reaches them from the Host
+ * container. Go through the window router (1339) with the window's display and owner token, the
+ * same route ensureWindow uses for that window's tools. Never throws; secret values are not logged.
+ */
+async function pushEnvironmentToForkWindows(box, ctx, update, deps) {
+  let windows;
+  try {
+    windows = await listForkWindowOwners(box, ctx, deps.shellExecutorResource, deps.buildHostShellArgs);
+  } catch (error) {
+    console.error(`[sand-host] box secrets: could not list fork windows (${error?.message ?? error})`);
+    return { listed: 0, applied: 0 };
+  }
+  let applied = 0;
+  let notRunning = 0;
+  await Promise.all(windows.map(async ({ display, owner }) => {
+    const endpoint = forkWindowRouterEndpoint(box, display, owner);
+    try {
+      const ping = await box.pingBoxClassified(ctx, endpoint);
+      if (ping?.outcome !== 'ok') {
+        notRunning += 1;
+        return;
+      }
+      await box.applyEnvironmentAt(ctx, endpoint, update);
+      applied += 1;
+    } catch (error) {
+      console.error(`[sand-host] box secrets: fork window :${display} environment push failed (${error?.name ?? 'Error'}: ${error?.message ?? error})`);
+    }
+  }));
+  if (windows.length) {
+    console.error(`[sand-host] box secrets: pushed environment to ${applied}/${windows.length} fork window(s)`
+      + (notRunning ? ` (${notRunning} not running)` : ''));
+  }
+  return { listed: windows.length, applied };
+}
+
+/**
+ * Push the last applied environment to one fork window that ensureWindow just (re)started. The
+ * window's exec-daemon is launched by a primary-daemon shell and should inherit it, but a window
+ * started while an update was in flight would miss it, so repeat until the update is stable.
+ */
+async function pushCurrentEnvironmentToForkWindow(box, ctx, display, ownerToken) {
+  const endpoint = forkWindowRouterEndpoint(box, display, ownerToken);
+  if (ownerToken === undefined) delete endpoint.headers[SAND_WINDOW_OWNER_HEADER];
+  let pushed;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const update = box.lastEnvironmentUpdate;
+    if (update === undefined || update === pushed) return;
+    try {
+      await box.applyEnvironmentAt(ctx, endpoint, update);
+      pushed = update;
+    } catch (error) {
+      console.error(`[sand-host] box secrets: new fork window :${display} environment push failed (${error?.name ?? 'Error'}: ${error?.message ?? error})`);
+      return;
+    }
+  }
+}
+
+/** Install the fork-window push on a SandBox instance's class; one push per update object. */
+function makeApplyEnvironmentToLiveForkWindows(deps) {
+  const inFlight = new WeakMap();
+  return async function applyEnvironmentToLiveForkWindows(ctx, update) {
+    // SharedDesktopSandBox.applyEnvironment (recovered-computer.mjs) calls this again after the
+    // inner applyEnvironment already did with the same update object: share that single push.
+    const key = update && typeof update === 'object' ? update : null;
+    let pushes = key ? inFlight.get(this) : undefined;
+    if (key && pushes?.has(key)) return await pushes.get(key);
+    const push = pushEnvironmentToForkWindows(this, ctx, update, deps);
+    if (key) {
+      if (!pushes) inFlight.set(this, pushes = new WeakMap());
+      pushes.set(key, push);
+    }
+    await push;
+  };
+}
+
 async function runBoxShellScript(ctx, shell, buildHostShellArgs, command, name = 'bash') {
   const result = await shell.execute(ctx, buildHostShellArgs({
     command,
@@ -795,6 +927,21 @@ export function installRemoteBoxAdapter(bindings, original, env = process.env, e
   }
 
   class RemoteBox extends LoopbackSandBox {
+    constructor(options) {
+      super(options);
+      // ensureWindow only runs start-window when the window is not already connected; remember
+      // which fork windows were (re)started so ensureWindow can hand them the current environment.
+      this.startedForkWindows = new Set();
+      const runStartWindow = this.runStartWindow;
+      if (typeof runStartWindow === 'function') {
+        this.runStartWindow = async (ctx, accessor, windowIndex, ownerToken, opts) => {
+          const result = await runStartWindow.call(this, ctx, accessor, windowIndex, ownerToken, opts);
+          if (Number.isInteger(windowIndex) && windowIndex >= FIRST_FORK_DISPLAY) this.startedForkWindows.add(windowIndex);
+          return result;
+        };
+      }
+    }
+
     describe() { return { backend: 'remote-exec', host }; }
 
     async listBoundForkWindows() {
@@ -822,6 +969,7 @@ export function installRemoteBoxAdapter(bindings, original, env = process.env, e
       return found.sort((a, b) => a - b);
     }
 
+    // applyEnvironmentToLiveForkWindows is installed below on RemoteBox and the kernel classes.
 
     async openDownloadStream(ctx, agentId, boxPath, options = {}) {
       const resolved = posix.resolve('/workspace', boxPath);
@@ -903,6 +1051,24 @@ export function installRemoteBoxAdapter(bindings, original, env = process.env, e
     }
   }
 
+  const forkWindowEnvDeps = { shellExecutorResource, buildHostShellArgs };
+  RemoteBox.prototype.applyEnvironmentToLiveForkWindows = makeApplyEnvironmentToLiveForkWindows(forkWindowEnvDeps);
+  if (typeof LoopbackSandBox.prototype.applyEnvironment === 'function') {
+    RemoteBox.prototype.applyEnvironment = async function applyEnvironment(ctx, update) {
+      this.lastEnvironmentUpdate = update;
+      return await LoopbackSandBox.prototype.applyEnvironment.call(this, ctx, update);
+    };
+  }
+  if (typeof LoopbackSandBox.prototype.ensureWindow === 'function') {
+    RemoteBox.prototype.ensureWindow = async function ensureWindow(ctx, agentId, windowIndex, opts) {
+      const window = await LoopbackSandBox.prototype.ensureWindow.call(this, ctx, agentId, windowIndex, opts);
+      if (this.startedForkWindows?.delete(windowIndex)) {
+        await pushCurrentEnvironmentToForkWindow(this, ctx, windowIndex, opts?.ownerToken);
+      }
+      return window;
+    };
+  }
+
   bindings.createSandBox = options => new RemoteBox({ ...options, host, authToken: token, homeDir: '/home/box' });
 
   const patchListBoundForkWindows = (cls) => {
@@ -931,6 +1097,8 @@ export function installRemoteBoxAdapter(bindings, original, env = process.env, e
       console.error(`[sand-host] remote execution: ${found.length} live fork window(s)`);
       return found.sort((a, b) => a - b);
     };
+    // A box built from the kernel class (not RemoteBox) would otherwise still push to 14000+N.
+    cls.prototype.applyEnvironmentToLiveForkWindows = makeApplyEnvironmentToLiveForkWindows(forkWindowEnvDeps);
     return true;
   };
   const classes = [LoopbackSandBox, original?.LoopbackSandBox, ...(Array.isArray(extraLoopbackClasses) ? extraLoopbackClasses : [])];

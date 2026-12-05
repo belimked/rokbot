@@ -19,6 +19,8 @@
  * dotted key list; a trailing `[]` on a segment means "each element of this array".
  */
 
+import { DEVICE_SECRET_REPLY_METHODS } from './device-secret-methods.mjs';
+
 // Every path must name a Bot the caller owns. A path that is absent from the call is skipped:
 // the core refuses a missing required Bot id itself, and the few optional ones are either checked
 // in a dedicated branch (attachments) or key the call by an unguessable entry / request id.
@@ -167,7 +169,6 @@ const ADMIN_METHODS = {
   setBoxSecrets: [],
   getBoxSecretsStatus: [],
   carryBoxSecretsToBot: [],
-  revealBoxCardSecrets: [],
   completeMcpOAuth: [],
   updateForeverBox: [],
   updateHostNow: [],
@@ -188,7 +189,6 @@ const HOST_ONLY_METHODS = {
   clearBrokeredCredentialSession: [],
   offerOnePasswordExtensionDownload: [],
   getBrokeredCredentialSessionNeed: [],
-  takeBrokeredCredentialGrantWrites: [],
   settleBrokeredCredentialGrantWrites: [],
   createBrokeredCredentialAccessRequest: ["agentId"],
   awaitBrokeredCredentialAccessRequest: ["agentId"],
@@ -209,7 +209,6 @@ const HOST_ONLY_METHODS = {
   getNavigationTelemetryIdentity: [],
   markAgentRequestStarted: [],
   markAgentRequestEnded: [],
-  syncUserSecrets: [],
   awaitBoxSecretsApplied: [],
   prepareBoxForRecreate: [],
   resumeBoxAfterRecreate: [],
@@ -251,9 +250,11 @@ for (const [method, paths] of Object.entries(USER_SCOPED_METHODS)) TABLE.set(met
 for (const [method, paths] of Object.entries(ADMIN_METHODS)) TABLE.set(method, { access: "admin", agentPaths: paths });
 for (const [method, paths] of Object.entries(HOST_ONLY_METHODS)) TABLE.set(method, { access: "host-only", agentPaths: paths });
 
+for (const method of DEVICE_SECRET_REPLY_METHODS) TABLE.set(method, { access: "device-denied", agentPaths: NO_PATHS });
+
 const UNKNOWN = Object.freeze({ access: "unknown", agentPaths: NO_PATHS });
 
-/** access: "agent" | "open" | "user-scoped" | "admin" | "host-only" | "unknown". */
+/** access: "agent" | "open" | "user-scoped" | "admin" | "host-only" | "device-denied" | "unknown". */
 export function deviceRpcPolicy(method) {
   return TABLE.get(method) ?? UNKNOWN;
 }

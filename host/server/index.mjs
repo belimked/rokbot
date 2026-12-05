@@ -2798,6 +2798,7 @@ export async function createSelfHostServer(options = {}) {
 
       const rpcMethod = path.slice("/api/".length);
       const rpcPolicy = deviceRpcPolicy(rpcMethod);
+      check(rpcPolicy.access !== "device-denied", 403, '该操作会返回凭证明文，设备不能调用');
       if (found.role !== "admin") {
         check(rpcPolicy.access !== "unknown", 404, "接口不存在");
         check(rpcPolicy.access !== "admin", 403, "仅管理员可修改上级后台配置");

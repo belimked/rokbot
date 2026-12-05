@@ -565,6 +565,12 @@ test('Host routes: sign-in, cookie API, sign-out, VNC bridge and admin upload', 
   assert.equal((await agents({ ...json, origin })).status, 403);
   assert.equal((await agents({ ...json, origin: webOrigin })).status, 200);
   assert.equal((await agents(json, call)).status, 401, 'the main listener ignores the web client cookie');
+  // Kernel replies that carry secret values never reach the browser (device-secret-methods.mjs).
+  for (const method of ['revealBoxCardSecrets', 'syncUserSecrets', 'takeBrokeredCredentialGrantWrites']) {
+    const refused = await web(`/api/${method}`, { method: 'POST', cookie: browser, headers: json, body: '{"names":["TOKEN"]}' });
+    assert.equal(refused.status, 403, method);
+    await refused.arrayBuffer();
+  }
   const desktopKey = (await host.auth.createPairing()).pairingKey;
   const desktop = await host.auth.pair({ pairingKey: desktopKey, deviceName: 'Demo Mac', platform: 'desktop' });
   const bearerHdr = token => ({ 'content-type': 'application/json', authorization: `Bearer ${token}` });

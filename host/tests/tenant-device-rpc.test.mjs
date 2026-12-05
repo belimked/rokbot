@@ -340,7 +340,9 @@ test("a member's device cannot reach another user's Bot through /api, /avatars o
     await refused(method, bobToken, { id: AGENT_B }, 403);
   }
   await server.tenants.setPolicyForUser(bobUser.id, { permissions: { virtualComputer: true } });
-  assert.equal((await call("revealBoxCardSecrets", adminToken, { names: [] })).status, 200);
+  for (const method of ['revealBoxCardSecrets', 'syncUserSecrets', 'takeBrokeredCredentialGrantWrites']) {
+    await refused(method, adminToken, {}, 403);
+  }
   for (const method of ["getBoxSecretsStatus", "updateForeverBox"]) {
     assert.equal((await call(method, adminToken, {})).status, 200, `admin must be able to call ${method}`);
   }

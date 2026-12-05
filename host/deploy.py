@@ -144,6 +144,23 @@ def memory_overlay(dc):
     return str(MEMORY_COMPOSE) in dc
 
 
+def memory_disabled(home):
+    # ROKBOT_BOX_MEMORY_MOUNTS=0 in the instance .env keeps the Host's agents tree off the shared Bot
+    # computer: every Bot shares one box, so the mount lets any Bot's shell read every Bot's conversations.
+    # Attachments are then uploaded per turn (host-attachments.mjs), as with a separate execution node.
+    value = os.environ.get('ROKBOT_BOX_MEMORY_MOUNTS')
+    path = home / '.env'
+    if value is None and path.is_file():
+        for line in path.read_text(encoding='utf-8').splitlines():
+            key, sep, raw = line.partition('=')
+            if sep and key.strip() == 'ROKBOT_BOX_MEMORY_MOUNTS':
+                value = raw.strip().strip('"\'')
+    if value is not None and value.strip().lower() in ('0', 'false', 'no', 'off'):
+        print('Bot memory reading on its desktop is off (ROKBOT_BOX_MEMORY_MOUNTS=0).', file=sys.stderr)
+        return True
+    return False
+
+
 def memory_supported():
     # Engines before 26 ignore subpath and would mount the whole host-data volume, keys included.
     try:
@@ -693,7 +710,7 @@ def main(argv=None):
         report = {'ok': False, 'project': args.project, 'existingConfig': (home / '.env').is_file()}
         try:
             platform = docker_platform()
-            memory = not args.host_only and memory_supported()
+            memory = not args.host_only and not memory_disabled(home) and memory_supported()
             report.update(hostPlatform=platform, memoryMounts=memory,
                           composeVersion=run(['docker', 'compose', 'version', '--short'], capture=True).stdout.strip(),
                           desktop='remote' if args.host_only else 'native' if platform == BOX['platform'] else 'emulated-amd64',
@@ -716,7 +733,7 @@ def main(argv=None):
         if not report['ok']:
             raise SystemExit(1)
         return
-    dc = compose(args, home, memory=args.action in ('up', 'update', 'recover') and not args.host_only and memory_supported())
+    dc = compose(args, home, memory=args.action in ('up', 'update', 'recover') and not args.host_only and not memory_disabled(home) and memory_supported())
     if args.action in ('status', 'logs', 'setup-key'):
         return run(dc + {'status': ['ps', '--all'], 'logs': ['logs', '--tail', '100', 'host'],
                          'setup-key': ['exec', '-T', 'host', 'cat', '/data/setup-key']}[args.action])
