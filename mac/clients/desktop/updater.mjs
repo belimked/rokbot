@@ -11,7 +11,7 @@ import {
 } from '../shared/delta.mjs';
 import { MAC_INSTALL_ERROR_FILENAME } from './mac-install.mjs';
 
-const { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } = rawFs;
+const { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } = rawFs;
 const { access, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } = rawFsPromises;
 
 export const DESKTOP_UPDATE_SCHEMA = 'rokbot-desktop-update/v1';
@@ -68,6 +68,83 @@ export function buildWindowsDelayedInstallCommand(
     : '';
   const script = `${env}${wait}${byName}$p = $null; try { $p = Start-Process -FilePath '${escaped}' -ArgumentList ${argsExpr} -Wait -PassThru -WindowStyle Hidden } catch {}; if (-not $p -or $p.ExitCode -ne 0) { $ec = if ($p) { $p.ExitCode } else { -1 }; ${errorFallback}${relaunchOnFail} }`;
   return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', script];
+}
+
+// Installers whose stub contains this marker wait for the client themselves (--wait-pid=),
+// log every step and write --result= (see windows/installer/setuplog.go).
+export const WINDOWS_SETUP_HANDOVER_MARKER = 'ROKBOT-SETUP-HANDOVER-V1';
+export const INSTALL_RESULT_FILENAME = 'install-result.json';
+const WINDOWS_SETUP_FOOTER_MAGIC = 'ROKBOT-SETUP-V1\0';
+const WINDOWS_SETUP_STUB_SCAN_LIMIT = 32 * 1024 * 1024;
+
+/** True when the Setup.exe stub (the bytes before the appended payload) supports the hand-over options. */
+export async function windowsInstallerSupportsHandover(installerPath) {
+  let handle;
+  try {
+    handle = await open(installerPath, 'r');
+    const { size } = await handle.stat();
+    if (size < 32) return false;
+    const footer = Buffer.alloc(32);
+    await handle.read(footer, 0, 32, size - 32);
+    if (footer.subarray(16).toString('latin1') !== WINDOWS_SETUP_FOOTER_MAGIC) return false;
+    const stubLength = Number(footer.readBigUInt64LE(0));
+    if (!Number.isSafeInteger(stubLength) || stubLength <= 0 || stubLength > Math.min(size, WINDOWS_SETUP_STUB_SCAN_LIMIT)) return false;
+    const stub = Buffer.alloc(stubLength);
+    await handle.read(stub, 0, stubLength, 0);
+    return stub.includes(Buffer.from(WINDOWS_SETUP_HANDOVER_MARKER, 'latin1'));
+  } catch {
+    return false;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
+
+/**
+ * The folder the running client was installed into by Setup.exe, or '' (portable copy). Passed as
+ * /D= so the installer upgrades this copy, not whichever folder the registry happens to name.
+ */
+export async function windowsInstallDirOf(execPath, receipts = ['.rokbot-installation.json', '.grokbot-installation.json']) {
+  if (typeof execPath !== 'string' || !execPath.trim()) return '';
+  const dir = path.dirname(execPath.trim());
+  for (const receipt of receipts) {
+    try {
+      // Use the exact folder the installer recorded; any other spelling (8.3 short name, other
+      // case) is left to the installer's registry lookup instead of failing its receipt check.
+      const recorded = JSON.parse(await readFile(path.join(dir, receipt), 'utf8'))?.directory;
+      if (typeof recorded === 'string' && recorded && recorded.replace(/[\\/]+$/, '').toLowerCase() === dir.replace(/[\\/]+$/, '').toLowerCase()) {
+        return recorded;
+      }
+      return '';
+    } catch {}
+  }
+  return '';
+}
+
+/**
+ * How the client hands a downloaded Setup.exe over before quitting. New installers are started
+ * directly (no PowerShell in between, which security software likes to block), wait for this
+ * process themselves, install into the folder this client runs from and write a result file.
+ * Older installers keep the original PowerShell Wait-Process hand-over.
+ */
+export function buildWindowsInstallerHandover({ installerPath, pid = process.pid, installDir = '', resultFile = '', supportsHandover = false, legacy = {} } = {}) {
+  const file = String(installerPath);
+  if (!supportsHandover) {
+    return {
+      command: 'powershell.exe',
+      args: buildWindowsDelayedInstallCommand(file, pid, { ...legacy, installDir }),
+      options: { detached: true, stdio: 'ignore', windowsHide: true, cwd: path.dirname(file) },
+    };
+  }
+  const args = ['/S', '/LAUNCH', `--wait-pid=${Number(pid)}`];
+  if (resultFile) args.push(`--result=${resultFile}`);
+  // /D= must be last: like NSIS, the installer joins everything after it with spaces.
+  if (installDir) args.push(`/D=${String(installDir).replace(/[\\/]+$/, '')}`);
+  return {
+    command: file,
+    args,
+    // cwd outside the installation folder: a process's working directory pins that folder.
+    options: { detached: true, stdio: 'ignore', windowsHide: true, cwd: path.dirname(file) },
+  };
 }
 
 export function createTailcatUpdateFetch({
@@ -519,6 +596,50 @@ async function pruneOldInstallers(updatesDir, keepFile, track, ext) {
   }
 }
 
+function removeFailedInstallers(updatesDir, keep = '') {
+  let entries = [];
+  try { entries = readdirSync(updatesDir); } catch { return; }
+  for (const name of entries) {
+    const full = path.join(updatesDir, name);
+    if (name.startsWith('failed-') && full !== keep) {
+      try { rmSync(full, { force: true }); } catch {}
+    }
+  }
+}
+
+/**
+ * The "previous update failed" text shown after an installer was started but the app came back on
+ * the old version. Prefers what the installer itself recorded (install-error.json, written by the
+ * Windows installer and the mac swap script; install-result.json from newer Windows installers).
+ */
+export function describeInstallFailure({ version, appVersion, installError = null, installResult = null, runningDir = '', platform = process.platform } = {}) {
+  const log = installError?.log || (typeof installResult?.log === 'string' ? installResult.log : '');
+  if (installError?.message) {
+    return { code: installError.code || 'install_failed', message: installError.message, log };
+  }
+  if (installResult && installResult.ok === false && typeof installResult.message === 'string' && installResult.message.trim()) {
+    return { code: installResult.code || 'install_failed', message: installResult.message.trim(), log };
+  }
+  if (installResult?.ok === true) {
+    const where = typeof installResult.directory === 'string' && installResult.directory ? installResult.directory : '';
+    return {
+      code: 'install_other_location',
+      message: `更新至 ${version} 安装失败，当前仍为 ${appVersion}：安装程序报告已安装到 ${where || '另一个目录'}`
+        + `${runningDir ? `，但正在运行的是 ${runningDir} 里的客户端` : ''}。可能装有多份 RokBot Local，请从开始菜单启动或卸载多余的副本。`
+        + (log ? `\n安装日志：${log}` : ''),
+      log,
+    };
+  }
+  const hint = platform === 'win32'
+    ? '安装程序没有留下结果记录：可能没有启动、被安全软件拦截或被提前结束。新版安装程序的日志在 %LOCALAPPDATA%\\RokBot Local\\installer-logs。'
+    : '';
+  return {
+    code: 'install_failed',
+    message: `更新至 ${version} 安装失败，当前仍为 ${appVersion}，请检查应用安装目录权限或重新下载安装。${hint ? `\n${hint}` : ''}`,
+    log,
+  };
+}
+
 export function createDesktopUpdater({
   appVersion,
   platformId = `${process.platform}-${process.arch}`,
@@ -637,6 +758,37 @@ export function createDesktopUpdater({
 
   const installErrorPath = () =>
     profileDir ? path.join(profileDir, 'updates', MAC_INSTALL_ERROR_FILENAME) : null;
+  const installResultPath = () =>
+    profileDir ? path.join(profileDir, 'updates', INSTALL_RESULT_FILENAME) : null;
+
+  const consumeInstallResult = () => {
+    const resultPath = installResultPath();
+    if (!resultPath) return null;
+    try {
+      const raw = readFileSync(resultPath, 'utf8');
+      try { rmSync(resultPath, { force: true }); } catch {}
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+
+  // Keep the installer of a failed update (instead of deleting it) so the user can run it by
+  // hand and see the installer's own error. Only the newest failed installer is kept.
+  const keepFailedInstaller = (saved, targetTrack) => {
+    if (saved.kind === 'asar' || !saved.file) return '';
+    const dir = path.dirname(saved.file);
+    const kept = path.join(dir, `failed-${targetTrack}-${saved.version}${path.extname(saved.file)}`);
+    try {
+      if (!statSync(saved.file).isFile()) return '';
+      removeFailedInstallers(dir, kept);
+      renameSync(saved.file, kept);
+      return kept;
+    } catch {
+      return '';
+    }
+  };
 
   const consumeInstallError = () => {
     const errPath = installErrorPath();
@@ -651,6 +803,7 @@ export function createDesktopUpdater({
           code: typeof parsed.code === 'string' && parsed.code.trim() ? parsed.code.trim() : 'install_failed',
           message: parsed.message.trim(),
           at: Number.isFinite(parsed.at) && parsed.at > 0 ? parsed.at : Date.now(),
+          log: typeof parsed.log === 'string' ? parsed.log : '',
         };
       }
     } catch {
@@ -662,6 +815,7 @@ export function createDesktopUpdater({
   const restorePendingForTrack = targetTrack => {
     if (!enabled) return false;
     const installError = consumeInstallError();
+    const installResult = consumeInstallResult();
     const metaPath = pendingMetaPath(targetTrack);
     if (!metaPath) return false;
     let saved;
@@ -704,21 +858,29 @@ export function createDesktopUpdater({
     const installFailed = saved.installAttempt && compareVersions(saved.version, appVersion) > 0;
     if (installFailed) {
       console.warn('[updater] update', saved.version, 'was handed to the installer but', appVersion, 'is still running; discarding the staged update');
-      // When the setup recorded why it failed, show that; otherwise point at the file
-      // where it recorded it rather than guessing "check folder permissions".
-      const logPath = installErrorPath();
-      const errMsg = installError?.message
-        || `更新至 ${saved.version} 安装失败，当前仍为 ${appVersion}。详细信息见 ${logPath || '安装目录'}，或重新下载安装包手动安装。`;
+      const failure = describeInstallFailure({
+        version: saved.version,
+        appVersion,
+        installError,
+        installResult,
+        runningDir: execPath ? path.dirname(execPath) : '',
+        platform: platformId.split('-')[0],
+      });
+      const installerFile = keepFailedInstaller(saved, targetTrack);
       state = {
         type: 'idle',
         lastCheck: {
           at: installError?.at || Date.now(),
           result: 'error',
-          failure: { kind: installError?.code || 'install_failed' },
-          errorMessage: errMsg,
-          message: errMsg,
+          failure: { kind: failure.code },
+          errorMessage: failure.message,
+          message: failure.message,
+          ...(failure.log ? { installLog: failure.log } : {}),
+          ...(installerFile ? { installerFile } : {}),
         },
       };
+    } else if (compareVersions(saved.version, appVersion) <= 0 && saved.file) {
+      removeFailedInstallers(path.dirname(saved.file));
     }
     if (installFailed || compareVersions(saved.version, appVersion) <= 0) {
       // Upgraded or superseded: drop stale pending metadata and staged files.

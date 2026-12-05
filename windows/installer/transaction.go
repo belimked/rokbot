@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -138,17 +139,35 @@ type transaction struct {
 	retire []string
 }
 
+// moveRetryWindow bounds retries of a move that fails because another process (security
+// software, the search indexer, a client helper that is still exiting) briefly has the
+// file open without delete sharing.
+var moveRetryWindow = 10 * time.Second
+
+func transientMoveError(err error) bool {
+	return errors.Is(err, syscall.ERROR_ACCESS_DENIED) || errors.Is(err, syscall.Errno(32)) || errors.Is(err, syscall.Errno(33))
+}
+
 func (tx *transaction) move(from, to string) error {
 	for _, name := range []string{from, to} {
 		if err := tx.pins.pin(filepath.Dir(name)); err != nil {
 			return err
 		}
 	}
-	// Unlike os.Rename on Windows, MoveFileW never replaces an existing target.
-	if err := syscall.MoveFile(winPath(from), winPath(to)); err != nil {
-		return &os.LinkError{Op: "move", Old: from, New: to, Err: err}
+	deadline := time.Now().Add(moveRetryWindow)
+	for delay := 100 * time.Millisecond; ; delay = min(delay*2, time.Second) {
+		// Unlike os.Rename on Windows, MoveFileW never replaces an existing target.
+		err := syscall.MoveFile(winPath(from), winPath(to))
+		if err == nil {
+			return nil
+		}
+		if !transientMoveError(err) || time.Now().Add(delay).After(deadline) {
+			logf("move %s -> %s: %v", from, to, err)
+			return &os.LinkError{Op: "move", Old: from, New: to, Err: err}
+		}
+		logf("move %s: %v; retrying", from, err)
+		time.Sleep(delay)
 	}
-	return nil
 }
 
 func verifyFile(name, want string) error {
@@ -357,6 +376,7 @@ func transactInstallation(dir string, prepare func(string) error, integrate func
 	if rollback != nil {
 		return errors.Join(err, fmt.Errorf("rollback incomplete; recovery files retained at %s: %w", tx.work, rollback))
 	}
+	committed := err == nil
 	// Keep original directories (and their recorded IDs) intact until all
 	// fallible publication/integration steps have committed. A failed cleanup
 	// leaves at most an empty directory and is reported, not treated as rollback.
@@ -382,5 +402,8 @@ func transactInstallation(dir string, prepare func(string) error, integrate func
 	if !removed && cleanupErr == nil {
 		cleanupErr = fmt.Errorf("transaction workspace is not empty: %s", tx.work)
 	}
-	return errors.Join(err, cleanupErr)
+	if err = errors.Join(err, cleanupErr); err != nil && committed {
+		return &committedError{err}
+	}
+	return err
 }

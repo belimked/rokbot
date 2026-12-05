@@ -17,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 type sandbox struct {
@@ -246,6 +247,9 @@ func TestNativeUpgradeCollisionAndModifiedOwnedFile(t *testing.T) {
 
 func TestNativeRollbackOnLockedFileAndIntegrationFailure(t *testing.T) {
 	s := disposable(t)
+	retry := moveRetryWindow
+	moveRetryWindow = 300 * time.Millisecond // the lock below is held for the whole operation
+	t.Cleanup(func() { moveRetryWindow = retry })
 	s.installed(t, map[string]string{"z-last": "must survive"})
 	s.payload(t, "2", map[string]string{"new/partial": "new"})
 	before := snapshot(t, s.dir)

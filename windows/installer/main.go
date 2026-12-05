@@ -94,6 +94,7 @@ func ask(message string, flags uintptr) bool {
 }
 
 func tell(message string, flags uintptr) {
+	logf("message: %s", message)
 	if silent {
 		fmt.Fprintln(os.Stderr, message)
 		return
@@ -162,6 +163,13 @@ func inUse(directory string) bool {
 
 // closeRunningProcesses terminates RokBot executables inside directory so upgrades can overwrite files cleanly.
 func closeRunningProcesses(directory string) {
+	for _, process := range runningIn(directory) {
+		logf("terminating pid %d %s: %v", process.pid, process.path, terminateProcess(process.pid))
+	}
+	if !busy(directory) {
+		return
+	}
+	logf("still in use after native termination; trying PowerShell")
 	dir := strings.TrimRight(filepath.Clean(directory), `\`) + `\`
 	script := `$ErrorActionPreference = 'SilentlyContinue'
 $dir = $env:RB_INSTALL_DIR
@@ -174,26 +182,39 @@ Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.Executa
 }
 
 // waitUntilClosed automatically stops a running client in directory, falling back to a prompt if locked.
+// busy reports a running process from directory, or a probed file that cannot be deleted.
+func busy(directory string) bool {
+	if processes := runningIn(directory); len(processes) > 0 {
+		for _, process := range processes {
+			logf("running from installation: pid %d %s", process.pid, process.path)
+		}
+		return true
+	}
+	return inUse(directory)
+}
+
 func waitUntilClosed(directory string) (bool, error) {
 	// A relaunched uninstaller or in-app updater may still be exiting from the same folder.
-	for attempt := 0; attempt < 4 && inUse(directory); attempt++ {
+	for attempt := 0; attempt < 4 && busy(directory); attempt++ {
 		time.Sleep(350 * time.Millisecond)
 	}
-	if inUse(directory) {
+	if busy(directory) {
+		logf("installation in use; closing running processes")
 		closeRunningProcesses(directory)
-		for attempt := 0; attempt < 24 && inUse(directory); attempt++ {
+		for attempt := 0; attempt < 24 && busy(directory); attempt++ {
 			time.Sleep(250 * time.Millisecond)
 		}
 	}
-	for inUse(directory) {
+	for busy(directory) {
 		closeRunningProcesses(directory)
-		for attempt := 0; attempt < 8 && inUse(directory); attempt++ {
+		for attempt := 0; attempt < 8 && busy(directory); attempt++ {
 			time.Sleep(250 * time.Millisecond)
 		}
-		if !inUse(directory) {
+		if !busy(directory) {
 			break
 		}
 		if silent {
+			logf("installation still in use; giving up")
 			return false, errInUse
 		}
 		if !ask(text("无法自动关闭运行中的 RokBot。请在通知区域图标菜单中选择“退出”，然后点“是”继续。",
@@ -363,10 +384,18 @@ type shellIntegration struct {
 
 var windowsShell = shellIntegration{
 	install: func(directory, version string, size uint64, newInstall bool) error {
-		if err := registry(directory, version, size); err != nil {
-			return err
+		err := registry(directory, version, size)
+		if err == nil {
+			err = shortcuts(directory, newInstall)
 		}
-		return shortcuts(directory, newInstall)
+		if err != nil && strings.EqualFold(registryString(strings.TrimPrefix(registryKey, `HKCU\`), "InstallLocation"), directory) {
+			// Already registered for this folder (an upgrade): the existing registration and
+			// shortcuts point at the same files. Failing to refresh them (reg.exe/PowerShell
+			// blocked by policy or security software) must not roll the new version back.
+			logf("warning: registration/shortcut refresh failed during upgrade (kept new files): %v", err)
+			return nil
+		}
+		return err
 	},
 	uninstall: func(directory string) error {
 		if err := removeIntegration(directory); err != nil {
@@ -391,8 +420,10 @@ func installTo(self, directory, version string, shell shellIntegration, options 
 func installToGuided(self, directory, version string, shell shellIntegration, options installOptions, confirmFirst bool, onProgress func(int, string)) (bool, error) {
 	old, _, err := inspectDirectory(directory, true)
 	if err != nil {
+		logf("inspect %s: %v", directory, err)
 		return false, err
 	}
+	logf("inspect %s: existing installation=%v", directory, old != nil)
 	if err := options.checkTarget(directory, old); err != nil {
 		return false, err
 	}
@@ -414,8 +445,10 @@ func installToGuided(self, directory, version string, shell shellIntegration, op
 		reportProgress(2, text("正在关闭运行中的 RokBot…", "Closing running RokBot…"))
 	}
 	if proceed, err := waitUntilClosed(directory); !proceed {
+		logf("wait until closed: proceed=false err=%v", err)
 		return false, err
 	}
+	logf("installation folder is free; extracting payload (%d bytes)", data.size)
 	var window *asyncProgress
 	if onProgress == nil {
 		window = showProgress(text("正在安装 RokBot…", "Installing RokBot…"))
@@ -438,8 +471,10 @@ func installToGuided(self, directory, version string, shell shellIntegration, op
 			}
 		})
 		if err != nil {
+			logf("extract: %v", err)
 			return err
 		}
+		logf("extracted %d bytes", size)
 		reportProgress(78, text("正在校验并写入安装文件…", "Verifying and writing files…"))
 		stub, err := os.OpenFile(filepath.Join(stage, uninstaller), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0755)
 		if err != nil {
@@ -452,6 +487,7 @@ func installToGuided(self, directory, version string, shell shellIntegration, op
 			return nil // Preserve the baseline installer registration and shortcuts.
 		}
 		reportProgress(90, text("正在创建快捷方式…", "Creating shortcuts…"))
+		logf("files published; updating registration (upgrade=%v)", upgrade)
 		desktop := !upgrade
 		if options.desktopShortcut != nil {
 			desktop = *options.desktopShortcut
@@ -461,9 +497,18 @@ func installToGuided(self, directory, version string, shell shellIntegration, op
 		}
 		return nil
 	}, options)
+	var committed *committedError
+	if errors.As(err, &committed) {
+		// Every new file is in place; only removing the old copies failed (e.g. a file still
+		// open in another process). Report success so the new version is started.
+		logf("warning: %v", err)
+		err = nil
+	}
 	if err != nil {
+		logf("transaction: %v", err)
 		return false, err
 	}
+	logf("transaction committed")
 	if onProgress != nil {
 		return true, nil
 	}
@@ -572,53 +617,89 @@ func cleanupWorker(self string) {
 	cleanup.Start()
 }
 
+func setupLogDirectory() string {
+	base := os.Getenv("LOCALAPPDATA")
+	if base == "" {
+		base = os.TempDir()
+	}
+	return filepath.Join(base, appName, "installer-logs")
+}
+
 func main() {
 	language, _, _ := uiLanguage.Call()
 	chinese = language&0x3ff == 0x04
 	self, err := os.Executable()
 	if err != nil {
 		tell(err.Error(), mbIconError)
-		os.Exit(1)
+		os.Exit(exitFailed)
 	}
-	var relaunch bool
-	directory, mode, version := defaultDirectory(), "install", "0.71.2"
-	worker, migrate, customDir := false, false, false
+	defaults := cliOptions{mode: "install", directory: defaultDirectory(), version: "0.71.2"}
 	if strings.EqualFold(filepath.Base(self), uninstaller) {
-		mode, directory = "uninstall", filepath.Dir(self)
+		defaults.mode, defaults.directory = "uninstall", filepath.Dir(self)
 	}
-	for index := 1; index < len(os.Args); index++ {
-		argument := os.Args[index]
-		switch {
-		case strings.EqualFold(argument, "/S"):
-			silent = true
-		case strings.EqualFold(argument, "/LAUNCH"), argument == "--launch":
-			relaunch = true
-		case argument == "--migrate-legacy":
-			migrate = true
-		case strings.HasPrefix(strings.ToUpper(argument), "/D="):
-			// As with NSIS, /D= comes last and may contain unquoted spaces.
-			directory = strings.Join(append([]string{argument[3:]}, os.Args[index+1:]...), " ")
-			customDir = true
-			index = len(os.Args)
-		case argument == "--uninstall":
-			mode, directory = "uninstall", installedDirectory(self)
-		case argument == "--uninstall-from" && index+1 < len(os.Args):
-			mode, directory = "uninstall", os.Args[index+1]
-			worker = true
-			index++
-		case strings.HasPrefix(argument, "--version="):
-			version = strings.TrimPrefix(argument, "--version=")
-		}
+	opts := parseArgs(os.Args[1:], defaults)
+	silent = opts.silent
+	if opened, logErr := openSetupLog(setupLogDirectory(), time.Now(), os.Getpid(), setupLogsKept); logErr == nil {
+		setupLog = opened
 	}
-	if mode == "install" && !customDir {
-		if saved := strings.TrimRight(filepath.FromSlash(registryString(strings.TrimPrefix(registryKey, `HKCU\`), "InstallLocation")), `\`); saved != "" && checkLocation(saved) == nil {
-			directory = saved
+	defer setupLog.close()
+	logf("%s setup (%s) pid %d", appName, handoverMarker, os.Getpid())
+	logf("executable: %s", self)
+	logf("arguments: %q", os.Args[1:])
+	logf("working directory: %s", func() string { wd, _ := os.Getwd(); return wd }())
+	directory, mode, version := opts.directory, opts.mode, opts.version
+	if opts.uninstall && !opts.customDir && !opts.worker {
+		directory = installedDirectory(self)
+	}
+	registered := strings.TrimRight(filepath.FromSlash(registryString(strings.TrimPrefix(registryKey, `HKCU\`), "InstallLocation")), `\`)
+	logf("registry InstallLocation: %q", registered)
+	if mode == "install" && !opts.customDir {
+		if registered != "" && checkLocation(registered) == nil {
+			directory = registered
 		}
 	}
 	directory = strings.TrimRight(filepath.FromSlash(directory), `\`)
+	result := installResult{Directory: directory, Installer: self, Log: setupLog.path}
+	resultPath := ""
+	if mode == "install" {
+		resultPath = resultFile(self, opts.resultPath)
+		logf("result file: %q", resultPath)
+	}
+	finish := func(code int, failure error) {
+		result.ExitCode, result.At = code, time.Now().UnixMilli()
+		result.OK = failure == nil
+		if failure != nil {
+			result.Code = errorCode(code)
+			result.Message = failureMessage(chinese, version, code, failure.Error(), setupLog.path)
+			logf("FAILED (exit %d): %v", code, failure)
+		} else {
+			logf("finished successfully")
+		}
+		// The relaunched updater consumes this file at startup. Publish before starting it.
+		if writeErr := writeResultFiles(resultPath, result); writeErr != nil {
+			logf("write result: %v", writeErr)
+		}
+		if mode == "install" && silent && opts.relaunch && code != exitInUse {
+			// Start whatever is installed now: the new version, or the old one restored by
+			// the rollback, so a failed update never leaves the user without the app.
+			targetExe := filepath.Join(filepath.Clean(directory), exeName)
+			if info, statErr := os.Stat(targetExe); statErr == nil && info.Mode().IsRegular() {
+				command := exec.Command(targetExe)
+				command.Dir = filepath.Clean(directory)
+				logf("relaunch %s: %v", targetExe, command.Start())
+			} else {
+				logf("relaunch skipped: %v", statErr)
+			}
+		}
+		setupLog.close()
+		if code != exitOK {
+			os.Exit(code)
+		}
+	}
 	if err := checkLocation(directory); err != nil {
 		tell(err.Error(), mbIconError)
-		os.Exit(1)
+		finish(exitFailed, err)
+		return
 	}
 	if mode == "install" {
 		if data, err := readPayload(self); err == nil {
@@ -626,46 +707,51 @@ func main() {
 				version = embedded
 			}
 			data.file.Close()
-		}
-		if !silent && !migrate {
-			err = runInstallWizard(self, filepath.Clean(directory), version, windowsShell, false)
 		} else {
-			err = installEntry(self, filepath.Clean(directory), version, windowsShell, migrate)
-			if err == nil && relaunch {
-				targetExe := filepath.Join(filepath.Clean(directory), exeName)
-				cmd := exec.Command(targetExe)
-				cmd.Dir = filepath.Clean(directory)
-				_ = cmd.Start()
+			logf("payload: %v", err)
+		}
+		result.Version = version
+		logf("mode=install version=%s directory=%s silent=%v relaunch=%v migrate=%v", version, directory, silent, opts.relaunch, opts.migrate)
+		if opts.waitPID > 0 {
+			logf("waiting for client pid %d to exit", opts.waitPID)
+			exited := waitForProcessExit(opts.waitPID, 60*time.Second)
+			logf("client pid %d exited=%v", opts.waitPID, exited)
+			if !exited {
+				finish(exitInUse, errInUse)
+				return
 			}
 		}
-	} else if migrate {
+		if silent {
+			if left := waitForDirectoryIdle(filepath.Clean(directory), 15*time.Second); len(left) > 0 {
+				for _, process := range left {
+					logf("still running from installation after 15 s: pid %d %s", process.pid, process.path)
+				}
+			}
+		}
+		if !silent && !opts.migrate {
+			err = runInstallWizard(self, filepath.Clean(directory), version, windowsShell, false)
+		} else {
+			err = installEntry(self, filepath.Clean(directory), version, windowsShell, opts.migrate)
+		}
+	} else if opts.migrate {
 		err = errors.New("--migrate-legacy requires an installer, not an uninstaller")
 	} else {
-		err = uninstall(self, filepath.Clean(directory), windowsShell, worker)
+		logf("mode=uninstall directory=%s silent=%v worker=%v", directory, silent, opts.worker)
+		err = uninstall(self, filepath.Clean(directory), windowsShell, opts.worker)
 	}
 	if err != nil {
 		// A silent (in-app update) run cannot show a dialog, so record the real reason
 		// where the client reads it and pick a distinct exit code for headless logs.
-		code := 1
 		if errors.Is(err, errInUse) {
-			code = 3
-			if silent && mode != "uninstall" {
-				writeInstallError(version, err) // keep exit 3 for a running client; just explain it.
-			}
-		} else if silent && mode != "uninstall" && writeInstallError(version, err) != "" {
-			code = 4
-		}
-		if silent && relaunch && mode == "install" {
-			targetExe := filepath.Join(filepath.Clean(directory), exeName)
-			if _, statErr := os.Stat(targetExe); statErr == nil {
-				cmd := exec.Command(targetExe)
-				cmd.Dir = filepath.Clean(directory)
-				_ = cmd.Start()
-			}
+			tell(text("RokBot 正在运行，请先退出。", errInUse.Error()), mbIconError)
+			finish(exitInUse, err)
+			return
 		}
 		tell(text("操作未完成：", "The operation did not finish: ")+err.Error(), mbIconError)
-		os.Exit(code)
+		finish(exitFailed, err)
+		return
 	}
+	finish(exitOK, nil)
 }
 
 // The patcher records the client version as the zip comment.

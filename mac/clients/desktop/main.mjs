@@ -1,5 +1,6 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, MessageChannelMain, Menu, nativeImage, nativeTheme, Notification, protocol, safeStorage, screen, session, shell, Tray } from 'electron';
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { readFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,10 +27,13 @@ import { HTML_PREVIEW_SCHEME, createHtmlPreview } from './html-preview.mjs';
 import { auth, boot, theme, language, experiments, createLocalServices, desktopEdges, localFailureFor, probeLocalMethod } from './local-services.mjs';
 import { createModelBridge } from './model-bridge.mjs';
 import {
-  buildWindowsDelayedInstallCommand,
+  buildWindowsInstallerHandover,
   createDesktopUpdater,
   createTailcatUpdateFetch,
+  INSTALL_RESULT_FILENAME,
   resolveDesktopUpdateSource,
+  windowsInstallDirOf,
+  windowsInstallerSupportsHandover,
 } from './updater.mjs';
 import { applyAsarUpdateAndRestart, canApplyAsarUpdate } from './asar-install.mjs';
 import { installMacAppUpdateAndRestart, MAC_INSTALL_ERROR_FILENAME } from './mac-install.mjs';
@@ -391,25 +395,28 @@ async function showWorkspace() {
     },
     onInstallFile: async (file, version) => {
       if (isWindows && String(file).toLowerCase().endsWith('.exe')) {
-        // Ensure child processes (transport / Tailcat) and tray handles release all install-dir locks before replacing.
-        await prepareBeforeQuit();
-        const installDir = path.win32.dirname(process.execPath);
-        const processName = path.win32.basename(process.execPath, '.exe') || 'RokBot';
-        try {
-          spawn('powershell.exe', buildWindowsDelayedInstallCommand(file, process.pid, {
+        const handover = buildWindowsInstallerHandover({
+          installerPath: file,
+          pid: process.pid,
+          installDir: await windowsInstallDirOf(process.execPath),
+          resultFile: path.join(profile, 'updates', INSTALL_RESULT_FILENAME),
+          supportsHandover: await windowsInstallerSupportsHandover(file),
+          legacy: {
             profileDir: profile,
-            installDir,
             execPath: process.execPath,
-            processName,
+            processName: path.win32.basename(process.execPath, '.exe') || 'RokBot',
             version: version || app.getVersion(),
-          }), {
-            detached: true,
-            stdio: 'ignore',
-            windowsHide: true,
-          }).unref();
-        } catch {
-          spawn(file, ['/S', '/LAUNCH', `/D=${installDir}`], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-        }
+          },
+        });
+        // A Windows spawn error is asynchronous. Stay open if the installer cannot start.
+        const child = spawn(handover.command, handover.args, handover.options);
+        await new Promise((resolve, reject) => {
+          child.once('spawn', resolve);
+          child.once('error', reject);
+        });
+        child.unref();
+        await prepareBeforeQuit();
+        quitting = true;
         app.quit();
         return;
       }
@@ -535,11 +542,41 @@ async function showWorkspace() {
   finishPairingWindow(pairingWindow, connectWindow, connectionError);
   if (startupUpdateStatus.state.lastCheck?.result === 'error' && startupUpdateStatus.state.lastCheck.errorMessage) {
     win.webContents.send('dune-rpc:main:e:update-status', startupUpdateStatus);
-    showInstallErrorDialog(
-      localText('上次更新安装失败', 'Previous update failed to install'),
-      startupUpdateStatus.state.lastCheck.errorMessage,
-    );
+    showPreviousInstallFailure(win, startupUpdateStatus.state.lastCheck, () => updater.download());
   }
+}
+
+// Startup report of a failed update, with ways forward: run the kept installer interactively
+// (its wizard shows the real error), open the setup log, or download the update again (update
+// files need the device token, so this goes through the updater rather than a browser link).
+function showPreviousInstallFailure(win, lastCheck, redownload) {
+  if (!win || win.isDestroyed()) return;
+  const actions = [];
+  if (isWindows && /\.exe$/i.test(lastCheck.installerFile || '') && existsSync(lastCheck.installerFile)) {
+    actions.push({ label: localText('手动运行安装程序', 'Run installer'), run: () => {
+      const child = spawn(lastCheck.installerFile, [], { detached: true, stdio: 'ignore', cwd: path.dirname(lastCheck.installerFile) });
+      child.on('error', error => console.error('[update] installer', error.message));
+      child.unref();
+    } });
+  }
+  if (lastCheck.installLog && existsSync(lastCheck.installLog)) {
+    actions.push({ label: localText('查看安装日志', 'Open setup log'), run: () => shell.showItemInFolder(lastCheck.installLog) });
+  }
+  if (typeof redownload === 'function') {
+    actions.push({ label: localText('重新下载更新', 'Download update again'), run: () => { void Promise.resolve(redownload()).catch(() => {}); } });
+  }
+  const details = [lastCheck.errorMessage];
+  if (lastCheck.installerFile) details.push(localText(`安装包：${lastCheck.installerFile}`, `Installer: ${lastCheck.installerFile}`));
+  void dialog.showMessageBox(win, {
+    type: 'error',
+    message: localText('上次更新安装失败', 'Previous update failed to install'),
+    detail: details.join('\n'),
+    buttons: [...actions.map(action => action.label), localText('关闭', 'Close')],
+    cancelId: actions.length,
+    defaultId: actions.length,
+  }).then(({ response }) => {
+    try { actions[response]?.run(); } catch (error) { console.error('[update]', error.message); }
+  }).catch(() => {});
 }
 
 const modelBridge = createModelBridge({
