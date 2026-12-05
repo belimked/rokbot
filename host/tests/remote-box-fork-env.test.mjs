@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  createSandBoxForConnection,
   FORK_WINDOW_OWNERS_SCRIPT,
   installRemoteBoxAdapter,
   parseForkWindowOwners,
@@ -60,9 +61,9 @@ function remoteBox({ listing = '', listResult, ping = () => ({ outcome: 'ok' }),
     }
   }
   const bindings = { LoopbackSandBox, buildHostShellArgs: args => args };
-  installRemoteBoxAdapter(bindings, { shellExecutorResource: shellResource, BoxFileUnreadableError: Error },
-    { ROKBOT_BOX_HOST: 'box', ROKBOT_BOX_TOKEN: 'box-token' });
-  return { box: bindings.createSandBox({}), calls, LoopbackSandBox };
+  const original = { shellExecutorResource: shellResource, BoxFileUnreadableError: Error };
+  installRemoteBoxAdapter(bindings, original, { ROKBOT_BOX_HOST: 'box', ROKBOT_BOX_TOKEN: 'box-token' });
+  return { box: bindings.createSandBox({}), calls, LoopbackSandBox, bindings, original };
 }
 
 function captureStderr(t) {
@@ -206,6 +207,24 @@ test('a newly started fork window gets the current environment; reconnects and t
   await box.ensureWindow({}, 'agent', 1, {});
   assert.equal(calls.applyAt.length, 1);
   assert.deepEqual(calls.startWindow.map(call => call.windowIndex), [5, 6, 1]);
+});
+
+test('routed boxes keep gateway, auth and fork replay specific to the selected box', async t => {
+  captureStderr(t);
+  const { calls, bindings, original } = remoteBox({ listing: `3 ${OWNER(3)}\n` });
+  const routed = createSandBoxForConnection({ boxId: 'one', host: 'one.example', kind: 'remote',
+    executionUrl: 'https://one.example', token: 'test-box-one', edgeCookie: 'edge=test-one' }, bindings, original);
+  const local = createSandBoxForConnection({ boxId: 'two', host: 'two', kind: 'local' }, bindings, original);
+  const update = { env: { TOKEN: SECRET }, replace: true };
+  await routed.applyEnvironment({}, update);
+  await routed.ensureWindow({}, 'agent', 4, { ownerToken: OWNER(4) });
+  await local.ensureWindow({}, 'agent', 4, { ownerToken: OWNER(4) });
+  assert.deepEqual(forkCalls(calls).map(({ endpoint }) => endpoint), [3, 4].map(n => ({
+    host: 'one.example', port: 1339, executionUrl: 'https://one.example', authToken: 'test-box-one',
+    headers: { cookie: 'edge=test-one', 'x-sand-display': String(n), 'x-sand-window-owner': OWNER(n) },
+  })));
+  await local.applyEnvironment({}, { env: {}, replace: true });
+  assert.equal(forkCalls(calls).at(-1).endpoint.executionUrl, null, 'local box bypasses the global gateway fallback');
 });
 
 test('kernel SandBox classes in remote mode also get the window-router fork push', async t => {

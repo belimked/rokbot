@@ -444,11 +444,13 @@ export function parseForkWindowOwners(stdout) {
 
 /** Endpoint for a fork window's exec-daemon through the box window router (as ensureWindow builds it). */
 export function forkWindowRouterEndpoint(box, display, owner) {
+  const primary = box.primaryEndpoint?.();
   return {
-    host: box.host,
+    host: primary?.host ?? box.host,
     port: WINDOW_ROUTER_PORT,
-    authToken: box.authToken,
-    headers: { [SAND_DISPLAY_HEADER]: String(display), [SAND_WINDOW_OWNER_HEADER]: owner },
+    authToken: primary?.authToken ?? box.authToken,
+    ...(primary?.executionUrl !== undefined ? { executionUrl: primary.executionUrl } : {}),
+    headers: { ...primary?.headers, [SAND_DISPLAY_HEADER]: String(display), [SAND_WINDOW_OWNER_HEADER]: owner },
   };
 }
 
@@ -545,6 +547,34 @@ function makeApplyEnvironmentToLiveForkWindows(deps) {
     }
     await push;
   };
+}
+
+function trackForkWindowStarts(box) {
+  box.startedForkWindows = new Set();
+  const start = box.runStartWindow;
+  if (typeof start === 'function') {
+    box.runStartWindow = async (ctx, accessor, index, owner, opts) => {
+      const result = await start.call(box, ctx, accessor, index, owner, opts);
+      if (Number.isInteger(index) && index >= FIRST_FORK_DISPLAY) box.startedForkWindows.add(index);
+      return result;
+    };
+  }
+}
+
+function installForkEnvironmentReplay(Box, base) {
+  if (typeof base.prototype.applyEnvironment === 'function') {
+    Box.prototype.applyEnvironment = async function applyEnvironment(ctx, update) {
+      this.lastEnvironmentUpdate = update;
+      return await base.prototype.applyEnvironment.call(this, ctx, update);
+    };
+  }
+  if (typeof base.prototype.ensureWindow === 'function') {
+    Box.prototype.ensureWindow = async function ensureWindow(ctx, agentId, index, opts) {
+      const window = await base.prototype.ensureWindow.call(this, ctx, agentId, index, opts);
+      if (this.startedForkWindows?.delete(index)) await pushCurrentEnvironmentToForkWindow(this, ctx, index, opts?.ownerToken);
+      return window;
+    };
+  }
 }
 
 async function runBoxShellScript(ctx, shell, buildHostShellArgs, command, name = 'bash') {
@@ -929,17 +959,7 @@ export function installRemoteBoxAdapter(bindings, original, env = process.env, e
   class RemoteBox extends LoopbackSandBox {
     constructor(options) {
       super(options);
-      // ensureWindow only runs start-window when the window is not already connected; remember
-      // which fork windows were (re)started so ensureWindow can hand them the current environment.
-      this.startedForkWindows = new Set();
-      const runStartWindow = this.runStartWindow;
-      if (typeof runStartWindow === 'function') {
-        this.runStartWindow = async (ctx, accessor, windowIndex, ownerToken, opts) => {
-          const result = await runStartWindow.call(this, ctx, accessor, windowIndex, ownerToken, opts);
-          if (Number.isInteger(windowIndex) && windowIndex >= FIRST_FORK_DISPLAY) this.startedForkWindows.add(windowIndex);
-          return result;
-        };
-      }
+      trackForkWindowStarts(this);
     }
 
     describe() { return { backend: 'remote-exec', host }; }
@@ -1053,21 +1073,7 @@ export function installRemoteBoxAdapter(bindings, original, env = process.env, e
 
   const forkWindowEnvDeps = { shellExecutorResource, buildHostShellArgs };
   RemoteBox.prototype.applyEnvironmentToLiveForkWindows = makeApplyEnvironmentToLiveForkWindows(forkWindowEnvDeps);
-  if (typeof LoopbackSandBox.prototype.applyEnvironment === 'function') {
-    RemoteBox.prototype.applyEnvironment = async function applyEnvironment(ctx, update) {
-      this.lastEnvironmentUpdate = update;
-      return await LoopbackSandBox.prototype.applyEnvironment.call(this, ctx, update);
-    };
-  }
-  if (typeof LoopbackSandBox.prototype.ensureWindow === 'function') {
-    RemoteBox.prototype.ensureWindow = async function ensureWindow(ctx, agentId, windowIndex, opts) {
-      const window = await LoopbackSandBox.prototype.ensureWindow.call(this, ctx, agentId, windowIndex, opts);
-      if (this.startedForkWindows?.delete(windowIndex)) {
-        await pushCurrentEnvironmentToForkWindow(this, ctx, windowIndex, opts?.ownerToken);
-      }
-      return window;
-    };
-  }
+  installForkEnvironmentReplay(RemoteBox, LoopbackSandBox);
 
   bindings.createSandBox = options => new RemoteBox({ ...options, host, authToken: token, homeDir: '/home/box' });
 
@@ -1156,6 +1162,7 @@ export function createSandBoxForConnection(connection, bindings, original, env =
       this.executionUrl = executionUrl;
       this.edgeCookie = edgeCookie;
       this.hasDesktop = hasDesktop;
+      trackForkWindowStarts(this);
     }
 
     describe() {
@@ -1258,5 +1265,9 @@ export function createSandBoxForConnection(connection, bindings, original, env =
     }
   }
 
+  if (shellExecutorResource && buildHostShellArgs) {
+    RoutedSandBox.prototype.applyEnvironmentToLiveForkWindows = makeApplyEnvironmentToLiveForkWindows({ shellExecutorResource, buildHostShellArgs });
+  }
+  installForkEnvironmentReplay(RoutedSandBox, LoopbackSandBox);
   return new RoutedSandBox();
 }
