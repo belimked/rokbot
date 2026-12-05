@@ -7,6 +7,7 @@ export const ADMIN_ONLY_TABS = new Set([
   'bots/apps',
   'bots/sharing',
   'bots/migrate',
+  'system/vault',
 ]);
 
 // Panels whose configuration is entirely Host-wide (inherited read-only or admin-only).
@@ -30,6 +31,7 @@ export const INHERITED_READONLY_PANELS = new Set([
   // Diagnostics and the redacted config backup arrived with #77: Host-wide, so members never see them.
   'diagnostics',
   'backup',
+  'vault',
   'users',
 ]);
 
@@ -60,6 +62,7 @@ export const PER_USER_OR_SYSTEM_PANELS = new Set([
   'devices',
   'general',
   'system',
+  'tasks', // Task and proactive controls are scoped to accessible Bots by the server.
 ]);
 
 export const READONLY_CONTROL_SELECTOR = 'button, input, textarea, select, sand-select';

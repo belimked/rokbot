@@ -142,7 +142,11 @@ async function build() {
   await rm(outAsar);
   await rm(`${outAsar}.unpacked`, { recursive: true, force: true });
   await asar.createPackageWithOptions(unpacked, outAsar, {
-    unpack: '{**/*.node,**/dist/native/**,**/dist/deps/**,**/onepassword-connection-service.cjs}' });
+    // ASAR matches `unpack` against the full source path. Use basename patterns and
+    // relative directory rules so a hidden staging ancestor cannot mask native files.
+    unpack: '{*.node,onepassword-connection-service.cjs}',
+    unpackDir: '{dist/native,dist/deps}',
+  });
   // Native modules, helpers and their loaders stay outside the archive exactly as shipped.
   const patchedUnpacked = new Set(unpackedFiles(asar.getRawHeader(outAsar).header));
   const missing = [...originalUnpacked].filter(name => !patchedUnpacked.has(name));

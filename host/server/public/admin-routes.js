@@ -159,7 +159,10 @@ export const pages = [
 
   { id: 'system', group: '系统', label: '系统设置', icon: 'settings',
     description: '查看 Host 运行信息，并切换控制台界面主题外观。',
-    tabs: [{ id: 'settings', label: '系统设置', blocks: [{ view: 'system' }, { view: 'general', only: ['section:has([data-theme-picker])'] }] }] },
+    tabs: [
+      { id: 'settings', label: '系统设置', blocks: [{ view: 'system' }, { view: 'general', only: ['section:has([data-theme-picker])'] }] },
+      { id: 'vault', label: '凭证保险箱', blocks: [{ view: 'vault' }] },
+    ] },
 
   { id: 'diagnostics', group: '系统', label: '运行诊断', icon: 'pulse',
     description: '检查 Host 健康状态、进程资源与本地工具状态，并导出脱敏报告。',
@@ -170,7 +173,6 @@ export const pages = [
     tabs: [
       { id: 'restore', label: '备份与恢复', blocks: [{ view: 'backup' }] },
       { id: 'migrate', label: '从 Grok Bot 迁移', blocks: [{ view: 'migrate' }] },
-      { id: 'vault', label: '凭证保险箱', blocks: [{ view: 'vault' }] },
     ] },
 
   { id: 'logs', group: '系统', label: '日志', icon: 'log',
