@@ -45,6 +45,7 @@ export const modules = {
   system: ['system.js', 'createSystemPage'],
   diagnostics: ['diagnostics.js', 'createDiagnosticsPage', { lazy: true }],
   backup: ['backup.js', 'createBackupPage', { lazy: true }],
+  vault: ['vault.js', 'createVaultPage', { lazy: true }],
   migrate: ['migrate.js', 'createMigratePage', { lazy: true }],
   users: ['users.js', 'createUsersPage'],
 };
@@ -169,6 +170,7 @@ export const pages = [
     tabs: [
       { id: 'restore', label: '备份与恢复', blocks: [{ view: 'backup' }] },
       { id: 'migrate', label: '从 Grok Bot 迁移', blocks: [{ view: 'migrate' }] },
+      { id: 'vault', label: '凭证保险箱', blocks: [{ view: 'vault' }] },
     ] },
 
   { id: 'logs', group: '系统', label: '日志', icon: 'log',

@@ -19,6 +19,7 @@
 //   - keys the kernel's per-entry form latch by Bot as well, so two Bots' cards with the same id
 //     no longer drop each other's submission.
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { boxReference, VaultError } from '../server/vault.mjs';
 
 const INSTALLED = Symbol('rokbot.agentBoundCards');
 const SECRET_SAVE_REFUSED = 'secret-request/save-refused';
@@ -146,8 +147,9 @@ async function withLease(sessions, agentId, fn) {
  * (pinned for the whole call), the value is routed with that Bot's card target, and a card that is
  * not in that Bot is refused with an error the client shows.
  */
-function agentBoundSubmitSecret(tm, responses, library, log) {
-  return async function submitSecret(entryId, value, agentId) {
+function agentBoundSubmitSecret(tm, responses, library, log, vaultCard) {
+  const pending = new Map();
+  async function submit(entryId, value, agentId) {
     const trimmed = String(value ?? '').trim();
     if (trimmed.length === 0) {
       log(`submitSecret ${entryId}: empty value, nothing saved`);
@@ -181,7 +183,22 @@ function agentBoundSubmitSecret(tm, responses, library, log) {
         return;
       }
       const target = entry.message.secretRequest?.target;
-      if (!target || !(await responses.routeSecret(session.id, target, trimmed))) {
+      let applied;
+      try {
+        if (target?.kind === 'box-env' && vaultCard) {
+          const id = await vaultCard.save({ botId: session.id, name: target.name, value: trimmed });
+          // Temporary P1 compatibility. Only a reference goes into the original box-secrets file;
+          // the recovered applier resolves it into the shared box env at the final apply step.
+          const inject = typeof vaultCard.boxEnv === 'function' ? vaultCard.boxEnv(session.id) : vaultCard.boxEnv;
+          applied = !inject || await responses.routeSecret(session.id, target, boxReference(id));
+        } else {
+          applied = target && await responses.routeSecret(session.id, target, trimmed);
+        }
+      } catch (error) {
+        if (!vaultCard || target?.kind !== 'box-env') throw error;
+        throw secretRefusal(library, error instanceof VaultError ? error.message : '凭证保险箱或执行环境暂不可用。');
+      }
+      if (!applied) {
         tm.trayErrors?.pushError?.({
           agentId: session.id,
           title: SECRET_STORE_FAILED_TITLE,
@@ -189,6 +206,9 @@ function agentBoundSubmitSecret(tm, responses, library, log) {
           errorKind: 'secret_store_failed',
         });
         const StoreFailed = library?.getHostKernelRecoveryBindings?.()?.SandSecretStoreFailedError;
+        if (vaultCard && target?.kind === 'box-env') {
+          throw secretRefusal(library, '凭证已存入保险箱，但未能同步到过渡执行环境。');
+        }
         throw typeof StoreFailed === 'function' ? new StoreFailed() : secretRefusal(library, 'The secret could not be applied to the box environment.');
       }
       const markProvided = (item) => (item.kind === 'send-message' ? { ...item, secretProvided: true, wakeOutcomeUnseen: true } : item);
@@ -201,6 +221,14 @@ function agentBoundSubmitSecret(tm, responses, library, log) {
         tm.roster?.emit?.({ type: 'updated', entry: persisted }, session.id);
       }
     });
+  }
+  return async function submitSecret(entryId, value, agentId) {
+    const targetId = agentId ?? tm.sessions.activeSession?.id;
+    const key = JSON.stringify([targetId, entryId]);
+    if (pending.has(key)) return pending.get(key);
+    const operation = submit(entryId, value, targetId);
+    pending.set(key, operation);
+    try { return await operation; } finally { pending.delete(key); }
   };
 }
 
@@ -298,7 +326,7 @@ function bindUserForms(tm, library, log) {
 }
 
 /** Install on a transcript manager (the transcript extension's api). Idempotent. */
-export function installAgentBoundCards(tm, { library } = {}) {
+export function installAgentBoundCards(tm, { library, vaultCard } = {}) {
   const sessions = tm?.sessions;
   const responses = tm?.widgetResponses;
   if (!sessions || typeof sessions.ensureActionTarget !== 'function' || !responses) return false;
@@ -329,7 +357,7 @@ export function installAgentBoundCards(tm, { library } = {}) {
   }
 
   if (typeof responses.submitSecret === 'function' && typeof responses.routeSecret === 'function') {
-    responses.submitSecret = agentBoundSubmitSecret(tm, responses, library, log);
+    responses.submitSecret = agentBoundSubmitSecret(tm, responses, library, log, vaultCard);
   }
   guardCardHandler(tm, responses, 'respondToWidget', {
     agentIdOf: (args) => args[2], entryIdOf: (args) => args[0] ?? null, rejected: { accepted: false }, log,

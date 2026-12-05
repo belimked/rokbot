@@ -12,6 +12,7 @@ import posixpath
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 from urllib.parse import urlsplit
@@ -19,6 +20,7 @@ from uuid import uuid4
 
 RELEASE = Path(__file__).resolve().parent / 'release'
 MEMORY_COMPOSE = RELEASE / 'compose.memory.yaml'
+VAULT_COMPOSE = RELEASE / 'compose.vault.yaml'
 MIN_DOCKER_ENGINE = (26, 0, 0)
 MIN_DOCKER_API = (1, 45, 0)
 MIN_COMPOSE = (2, 26, 0)
@@ -132,12 +134,54 @@ def initialise(home, args):
     print(json.dumps({'configCreated': True, 'publicUrl': origin, 'webClientUrl': web_client_url(instance_env(home))}))
 
 
+def vault_key_dir(home):
+    directory = home / volume_backup.VAULT_KEY_DIRECTORY
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+        raise ValueError('The instance vault-key directory must be root-owned, mode 0700, and not a symlink.')
+    return directory
+
+
+def initialise_vault_key(home):
+    # Explicit, offline operation. Neither update, recover nor Host startup generates keys.
+    if os.geteuid() != 0 or not (home / '.env').is_file():
+        raise ValueError('Run vault-key-init as root with --home pointing to an initialized instance.')
+    directory = home / volume_backup.VAULT_KEY_DIRECTORY
+    directory.mkdir(mode=0o700, exist_ok=True)
+    vault_key_dir(home)
+    dir_fd = os.open(directory, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+    try:
+        info = os.fstat(dir_fd)
+        if info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError('Invalid vault-key directory.')
+        try:
+            fd = os.open('vault.key', os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+        except FileExistsError:
+            raise ValueError('Vault master key already exists; it will not be overwritten.') from None
+        with os.fdopen(fd, 'wb') as key:
+            os.fchmod(key.fileno(), 0o600)
+            key.write(os.urandom(32))
+            key.flush()
+            os.fsync(key.fileno())
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+    print('Vault key created. Make a separate offline copy before saving any credentials.')
+
+
 def compose(args, home, *, memory=False):
     if not (home / '.env').is_file():
         raise ValueError('No .env in the instance directory. Run init first or select --home.')
     name = 'compose.host.yaml' if args.host_only else 'compose.yaml'
     overlay = ['-f', str(MEMORY_COMPOSE)] if memory else []
-    return ['docker', 'compose', '--env-file', str(home / '.env'), '-p', args.project, '-f', str(RELEASE / name), *overlay]
+    project_dir = []
+    if vault_key_dir(home):
+        project_dir = ['--project-directory', str(home)]
+        overlay.extend(['-f', str(VAULT_COMPOSE)])
+    return ['docker', 'compose', *project_dir, '--env-file', str(home / '.env'), '-p', args.project, '-f', str(RELEASE / name), *overlay]
 
 
 def memory_overlay(dc):
@@ -238,6 +282,8 @@ def compose_mounts(service, definition):
     roots = set(volume_backup.MOUNTS[service].values())
     data_targets = set(volume_backup.BOX_DATA_TARGETS) if service == 'box' else set()
     allowed = roots | data_targets
+    if service == 'host':
+        allowed.add(volume_backup.VAULT_KEY_MOUNT)
     by_target = {}
     for mount in mounts:
         target = mount.get('target')
@@ -266,6 +312,16 @@ def instance_images(dc, project, services, existing, pinned=None):
                     mount.get('type') != 'volume' or mount.get('source') != suffix or
                     mount.get('target') != dest or mount.get('read_only') or (mount.get('volume') or {}).get('subpath')):
                 raise ValueError(f'Effective Compose mount {s}:{dest} does not select the root of the expected writable project volume.')
+        if s == 'host':
+            key_mount = mounts.get(volume_backup.VAULT_KEY_MOUNT)
+            if str(VAULT_COMPOSE) in dc:
+                expected_path = Path(dc[dc.index('--project-directory') + 1]) / volume_backup.VAULT_KEY_DIRECTORY
+                # Compose omits default-false create_host_path in the normalized JSON.
+                if (not key_mount or key_mount.get('type') != 'bind' or key_mount.get('source') != str(expected_path) or
+                        key_mount.get('read_only') is not True or (key_mount.get('bind') or {}).get('create_host_path', False) is not False):
+                    raise ValueError('Invalid Compose vault key bind; it must be the read-only instance vault-key directory.')
+            elif key_mount:
+                raise ValueError('Unexpected Compose vault key mount.')
         if s == 'box':
             expected = volume_backup.BOX_DATA_TARGETS if memory_overlay(dc) else {}
             if {t for t in volume_backup.BOX_DATA_TARGETS if t in mounts} != set(expected):
@@ -681,6 +737,7 @@ def main(argv=None):
                       help=f'Port of the web client, which has its own address; default --port + 1 ({DEFAULT_WEB_PORT})')
     init.add_argument('--web-public-url', help='Web client URL when it is not the --public-url host name with --web-port, '
                       'e.g. its own HTTPS subdomain behind a reverse proxy; no subpath')
+    sub.add_parser('vault-key-init', help='Explicitly create a first-use vault key. Do not use to replace a lost key.')
     recovery = sub.add_parser('recover', help='Restore and start a NEW project from verified volumes and recorded immutable images')
     recovery.add_argument('--directory', required=True, type=Path, help='Backup directory containing manifest.json')
     for cmd, help_text in [('doctor', 'Check Docker, Compose, architecture and desktop compatibility'),
@@ -706,6 +763,8 @@ def main(argv=None):
     instance_settings(args, home)
     if args.action == 'init':
         return initialise(home, args)
+    if args.action == 'vault-key-init':
+        return initialise_vault_key(home)
     if args.action == 'doctor':
         report = {'ok': False, 'project': args.project, 'existingConfig': (home / '.env').is_file()}
         try:

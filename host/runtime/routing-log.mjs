@@ -1,8 +1,9 @@
 import { appendFile, mkdir, open, readFile, readdir, rename, rm, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { redactPayload, runtimeRedactor } from '../server/vault.mjs';
 export function taskPreview(state) {
-  return String(state.at(-1)?.text ?? '').replace(/(?:apikey_|sk-)[A-Za-z0-9_-]{16,}/g, '[redacted]')
+  return runtimeRedactor()(String(state.at(-1)?.text ?? '')).replace(/(?:apikey_|sk-)[A-Za-z0-9_-]{16,}/g, '[redacted]')
     .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [redacted]').replace(/\s+/g, ' ').trim().slice(0, 240);
 }
 function routingTarget(value) {
@@ -28,7 +29,7 @@ export async function recordRouting(directory, entry) {
   const at = new Date().toISOString();
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await appendFile(join(directory, `${at.slice(0, 10)}.jsonl`), JSON.stringify({ id: randomUUID(), at,
-    ...routingRecord(entry) }) + '\n', { mode: 0o600 });
+    ...redactPayload(routingRecord(entry)) }) + '\n', { mode: 0o600 });
   const files = (await readdir(directory)).filter(name => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(name)).sort();
   for (const name of files.slice(0, -30)) await unlink(join(directory, name)).catch(() => {});
 }

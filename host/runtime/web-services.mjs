@@ -1,6 +1,7 @@
 import { check } from '../server/security.mjs';
 import { boundedBody, serviceError, serviceJson } from '../server/media-http.mjs';
 import { readWebSettings, webRoute } from '../server/web-settings.mjs';
+import { runtimeVault } from '../server/vault.mjs';
 
 function pageUrl(value) {
   let url;
@@ -74,7 +75,14 @@ export class WebServices {
     check(provider, 503, `Web ${kind} is not configured`);
     check(typeof value === 'string' && value.trim().length > 0 && value.length <= 8192, 400, 'Invalid web query');
     const combined = AbortSignal.any([AbortSignal.timeout(120_000), ...(signal ? [signal] : [])]);
-    if (kind === 'fetch') value = pageUrl(value);
+    const redact = runtimeVault(this.directory)?.redactor() ?? (text => text);
+    if (kind === 'fetch') {
+      check(redact(value) === value, 400, 'A web fetch URL cannot contain a vault credential');
+      value = pageUrl(value);
+      check(redact(value) === value, 400, 'A web fetch URL cannot contain a vault credential');
+    } else {
+      value = redact(value);
+    }
     if (provider.adapter === 'responses-search') return nativeResponse(provider, value, combined);
     if (provider.adapter === 'anthropic-tools') return nativeAnthropic(provider, kind, value, combined);
     if (provider.adapter === 'deepseek-tools' && kind === 'search')

@@ -40,6 +40,8 @@ import { createLocalNotesTools } from './local-notes-tools.mjs';
 import { createLocalRoutineTools } from './local-routine-tools.mjs';
 import { createLocalSystemTools } from './local-system-tools.mjs';
 import { installAgentBoundCards, withAgentActionTarget } from './agent-bound-cards.mjs';
+import { runtimeRedactor } from '../server/vault.mjs';
+import { redactFields } from './vault-redaction.mjs';
 import { createCurrentModelTool, createServedModelTracker } from './current-model.mjs';
 import {
   createModelChangeController, createProposeModelChangeTool, createTurnProvenance, describeRouteSummary,
@@ -141,11 +143,12 @@ function replyQuoteOfEntry(entry) {
 }
 
 /** Resolve the transcript replyTo id and the runner replyContext ("[In reply to id: quote]"). */
-export function resolveSendReplyContext({ replyToId, replyQuote } = {}, entries = []) {
+export function resolveSendReplyContext({ replyToId, replyQuote } = {}, entries = [], redact = text => text) {
   const targetId = typeof replyToId === 'string' ? replyToId.trim() : '';
   if (targetId.length === 0 || targetId.length > REPLY_TARGET_MAX_LENGTH) return {};
   let quote = typeof replyQuote === 'string' ? replyQuote.trim() : '';
   if (quote.length === 0) quote = replyQuoteOfEntry(entries.find((entry) => entry?.id === targetId)).trim();
+  quote = redact(quote);
   if (quote.length > REPLY_QUOTE_MAX_LENGTH) quote = `${quote.slice(0, REPLY_QUOTE_MAX_LENGTH - 1)}…`;
   return { replyToId: targetId, ...(quote.length > 0 ? { replyContext: { targetId, quote } } : {}) };
 }
@@ -2097,11 +2100,20 @@ export function installLocalHarnessBridge(library, { extensions, emitGatewayEven
         ? options.attachmentPaths.filter((p) => typeof p === 'string' && p.trim().length > 0)
         : [];
       const attachmentNames = Array.isArray(options.attachmentNames) ? options.attachmentNames : [];
-      const trimmed = String(prompt ?? '').trim();
-      if (trimmed.length === 0 && attachmentPaths.length === 0) return;
-      if (options.appendUserMessage === undefined && takeSilentWidgetAnswer(trimmed)) {
+      const replyFields = replyFieldsForSend(prompt, options);
+      const originalText = String(prompt ?? '');
+      if (options.appendUserMessage === undefined && takeSilentWidgetAnswer(originalText.trim())) {
         options = { ...options, appendUserMessage: false };
       }
+      const redact = runtimeRedactor();
+      const userText = { detect: options.appendUserMessage !== false };
+      prompt = redact(originalText, userText);
+      if (options.richText || options.replyContext) options = { ...options,
+        ...(options.richText ? { richText: redactFields(options.richText, redact, userText) } : {}),
+        ...(options.replyContext ? { replyContext: redactFields(options.replyContext, redact) } : {}),
+      };
+      const trimmed = prompt.trim();
+      if (trimmed.length === 0 && attachmentPaths.length === 0) return;
 
       const nonce = typeof options.clientNonce === 'string' && options.clientNonce.length > 0
         ? options.clientNonce
@@ -2109,7 +2121,6 @@ export function installLocalHarnessBridge(library, { extensions, emitGatewayEven
       if (nonce !== undefined && inFlightSends.has(nonce)) {
         return inFlightSends.get(nonce);
       }
-      const replyFields = replyFieldsForSend(prompt, options);
 
       const execute = async () => {
         if (options.directAddressedAcceptance !== true) {
@@ -2138,7 +2149,7 @@ export function installLocalHarnessBridge(library, { extensions, emitGatewayEven
           session.db?.setAwaitingUserResponse?.(null);
 
           const { replyToId, replyContext } = resolveSendReplyContext(
-            replyFields, readSessionTranscriptEntries(this.tm, session));
+            replyFields, readSessionTranscriptEntries(this.tm, session), redact);
           const isGroupRoom = isLocalGroupRoom(this.tm, session);
           // The room's delivery record treats everything already in history as seen, so it must
           // exist before this user line is appended (as GroupChatGlue#postToGroupWithStatus does).
@@ -2158,7 +2169,7 @@ export function installLocalHarnessBridge(library, { extensions, emitGatewayEven
           for (let i = 0; i < attachmentPaths.length; i++) {
             const filePath = attachmentPaths[i];
             const fileName = typeof attachmentNames[i] === 'string' && attachmentNames[i].trim().length > 0
-              ? attachmentNames[i].trim()
+              ? redact(attachmentNames[i].trim(), userText)
               : undefined;
             const existing = readSessionTranscriptEntries(this.tm, session);
             const storedIds = readSessionStoredIds(session);
@@ -2403,7 +2414,7 @@ export function installLocalHarnessBridge(library, { extensions, emitGatewayEven
   return true;
 }
 
-export function decorateHostExtensionsFor2bb5e41(extension, api, { context, library, apis, getInferenceReady, showWidgetAnswerBubble }) {
+export function decorateHostExtensionsFor2bb5e41(extension, api, { context, library, apis, getInferenceReady, showWidgetAnswerBubble, vaultCard }) {
   if (extension.id === 'memory') {
     const sandRoot = library.getSandRootDir();
     if (!api.options) api.options = { sandRoot, agentsRootDir: join(sandRoot, 'agents') };
@@ -2561,7 +2572,7 @@ export function decorateHostExtensionsFor2bb5e41(extension, api, { context, libr
     }
     // Bind card actions to the Bot they came from (after the respondToWidget wrapper above, so it
     // runs inside the same hold).
-    installAgentBoundCards(api, { library });
+    installAgentBoundCards(api, { library, vaultCard });
     if (api.backgroundWakes?.agentToAgent && typeof api.backgroundWakes.agentToAgent.runAgentInboundWake !== 'function') {
       // Ensure prototype or instance has runAgentInboundWake
       api.backgroundWakes.agentToAgent.runAgentInboundWake = async (agentId, messages) => {

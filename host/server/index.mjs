@@ -52,6 +52,10 @@ import { mediaInternal } from './media-internal.mjs';
 import { provisionTeachSkill } from '../runtime/host-teach.mjs';
 import { PromptSettings } from './prompt-settings.mjs';
 import { internalHostClient, internalHostEvents } from './internal-host.mjs';
+import { Vault } from './vault.mjs';
+import { vaultAdmin, redactVaultMessage } from './vault-api.mjs';
+import { startVaultExport } from './vault-export.mjs';
+import { redactFields } from '../runtime/vault-redaction.mjs';
 import { mobileAppIntentMethods, mobileAppIntentRpc } from './mobile-app-intents.mjs';
 import { clientCompatMethods, handleClientCompatRpc } from './client-compat-api.mjs';
 import { UserProfilePhoto, PROFILE_RPC_PATHS } from './user-profile-photo.mjs';
@@ -423,6 +427,7 @@ export async function createSelfHostServer(options = {}) {
   const dataDir = resolve(
     options.dataDir ?? process.env.ROKBOT_DATA_DIR ?? process.env.GROKBOT_DATA_DIR ?? "/data",
   );
+  const vault = new Vault(dataDir, { keyFile: options.vaultKeyFile });
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
   // Auto-approve rules (#85): read here and by the Host extension (host/runtime/auto-approve-rules.mjs)
   // from the same file, auto-approve-rules.json; default mode off. A missing file is the initial state.
@@ -1218,6 +1223,10 @@ export async function createSelfHostServer(options = {}) {
     check(actor, 401, "请登录管理页面");
     const isAdmin = actor.role === "admin";
     const userId = actor.userId;
+    if (path === '/admin/api/vault' || path.startsWith('/admin/api/vault/')) {
+      check(isAdmin, 403, '仅管理员可管理凭证保险箱');
+      return vaultAdmin(request, response, path, vault);
+    }
     const tenantBoxOpts = () => ({
       defaultImage: tenantBoxes.boxImage,
       ...(tenantBoxes.managerUrl ? { envManagerUrl: tenantBoxes.managerUrl } : {}),
@@ -1977,6 +1986,12 @@ export async function createSelfHostServer(options = {}) {
       if (path === "/web" || path.startsWith("/web/"))
         return webMoved(request, response, path, url, peerOrigin(origin, true));
     }
+    if (!web && request.method === 'POST' && path === '/internal/vault/card') {
+      check(['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress) &&
+        internalToken && equal(bearer(request), internalToken), 401, 'Invalid internal credential');
+      const { id } = vault.saveCard(await jsonBody(request, 32 * 1024));
+      return sendJson(response, 200, { id });
+    }
     if (await mediaInternal(request, response, path, { internalToken, mediaServices, webServices })) return;
     if (!web && await migrateInbox(request, response, path, migration, { limiter })) return;
     if (request.method === 'POST' && ['/federation/v1/pair', '/federation/v1/sync', '/federation/v1/revoke'].includes(path)) {
@@ -2454,11 +2469,12 @@ export async function createSelfHostServer(options = {}) {
       check(/^[A-Za-z0-9_-]{1,128}$/.test(rawAgentId), 400, "Bot ID 无效");
       check(canAccessAgent(found.userId, rawAgentId), 404, "Bot 不存在");
       const userSuggestionsSettings = await suggestionsSettings.forUser(found.userId);
+      const redact = vault.redactor();
       return sendJson(response, 200, await suggestions.feedback({
         agentId: rawAgentId,
         action: typeof body?.action === "string" ? body.action : "",
-        text: typeof body?.text === "string" ? body.text : "",
-        shown: Array.isArray(body?.shown) ? body.shown : [],
+        text: typeof body?.text === "string" ? redact(body.text, { detect: true }) : "",
+        shown: Array.isArray(body?.shown) ? redactFields(body.shown, redact, { detect: true }) : [],
         settings: userSuggestionsSettings,
       }));
     }
@@ -2493,12 +2509,13 @@ export async function createSelfHostServer(options = {}) {
       const cancel = () => { if (!response.writableEnded) abort.abort(new Error("Completion request cancelled")); };
       request.once("aborted", cancel);
       response.once("close", cancel);
+      const redact = vault.redactor();
       const result = await suggestions.complete({
         agentId: rawAgentId,
         lastEntryId: typeof body?.lastEntryId === "string" ? body.lastEntryId.slice(0, 128) : "",
         locale: typeof body?.locale === "string" ? body.locale.slice(0, 32) : "",
-        text: typeof body?.text === "string" ? body.text.slice(0, 4000) : "",
-        recentMessages: Array.isArray(body?.recentMessages) ? body.recentMessages.slice(-8) : undefined,
+        text: typeof body?.text === "string" ? redact(body.text, { detect: true }).slice(0, 4000) : "",
+        recentMessages: Array.isArray(body?.recentMessages) ? redactFields(body.recentMessages.slice(-8), redact, { detect: true }) : undefined,
         signal: abort.signal,
         settings: userSuggestionsSettings,
       });
@@ -2791,7 +2808,7 @@ export async function createSelfHostServer(options = {}) {
               isPrimary: (userId ?? PRIMARY_USER_ID) === tenants.primaryUserId,
             });
             if (scoped === null) return null;
-            return rewriteSharingUrls(tickets.rewrite(scoped, found.id, vncOrigin), mainOrigin);
+            return rewriteSharingUrls(tickets.rewrite(redactFields(scoped, vault.redactor()), found.id, vncOrigin), mainOrigin);
           },
         });
       }
@@ -3036,8 +3053,9 @@ export async function createSelfHostServer(options = {}) {
         target: hostUrl,
         path: `${path}${url.search}`,
         token: internalToken,
-        body: raw,
-        rewrite: (value) => rewriteSharingUrls(tickets.rewrite(scopeReply(value), found.id, vncOrigin, { botId: rpcBotId }), mainOrigin),
+        body: redactVaultMessage(input, path, vault, raw),
+        rewrite: (value) => rewriteSharingUrls(tickets.rewrite(
+          redactFields(scopeReply(value), vault.redactor()), found.id, vncOrigin, { botId: rpcBotId }), mainOrigin),
         // Every listAgents caller renders the picker/notifications from id/name/title only and draws
         // an initial when avatarDataUrl is null (group-create.cjs); the full inline avatars are ~500KB
         // each and time out at 25+ bots. Ask the Host for the slim shape (~90KB) instead; a full image
@@ -3152,6 +3170,9 @@ export async function createSelfHostServer(options = {}) {
     return target;
   }
   const server = listener(false), webServer = listener(true);
+  const exportSocket = options.vaultExportSocket ?? (process.env.ROKBOT_VAULT_EXPORT === '1'
+    ? join(dataDir, 'vault', 'export', 'redact.sock') : null);
+  let closeVaultExport;
   return {
     server,
     webServer,
@@ -3202,8 +3223,10 @@ export async function createSelfHostServer(options = {}) {
           webServer.once("error", reject);
           webServer.listen(webPort, bind, resolve);
         });
+        if (exportSocket) closeVaultExport = await startVaultExport(exportSocket, vault);
       } catch (error) {
-        await new Promise(resolve => server.close(resolve));
+        for (const target of [server, webServer])
+          if (target.listening) await new Promise(resolve => target.close(resolve));
         throw error;
       }
       federation.start();
@@ -3217,6 +3240,7 @@ export async function createSelfHostServer(options = {}) {
       return server.address();
     },
     async close() {
+      await closeVaultExport?.();
       tenantBoxes.stopIdleSweeper();
       await federation.close();
       await network.close();

@@ -28,7 +28,12 @@ const PATCHED_APPLY_LOOP = `  async runApplyLoop(ctx) {
       while ((this.appliedGeneration < this.desiredGeneration || this.needsReapply) && !this.isStopped) {
         this.needsReapply = false;
         const generation = this.desiredGeneration;
-        const secrets = effectiveBoxSecrets(this.desired);
+        const desiredSecrets = effectiveBoxSecrets(this.desired);
+        // P1 vault transition: only the final box update contains actual vault values.
+        // When no managed runtime is attached, never send reference markers as credentials.
+        const resolveVault = globalThis[Symbol.for('rokbot.vault.resolveBoxEnvironment')];
+        const secrets = resolveVault ? resolveVault(desiredSecrets) : Object.fromEntries(
+          Object.entries(desiredSecrets).filter(([, value]) => !String(value).startsWith('ROKBOT_VAULT_REF_V1:')));
         const keyCount = Object.keys(secrets).length;
         try {
           this.log(\`box secrets: applying \${keyCount} secret(s) to the execution box\`);

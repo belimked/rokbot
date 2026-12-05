@@ -55,3 +55,4 @@ host/web-bundle/
 
 # rokbot pack output
 /dist/
+.tmp/

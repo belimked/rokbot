@@ -23,6 +23,9 @@ PROJECT_LABEL = 'com.docker.compose.project'
 VOLUME_LABEL = 'com.docker.compose.volume'
 VERSION_LABEL = 'com.docker.compose.version'
 OPERATION_LABEL = 'io.rokbot.operation-id'
+# Explicitly not in MOUNTS: the instance's separately backed-up Host-only key bind.
+VAULT_KEY_MOUNT = '/run/rokbot-vault'
+VAULT_KEY_DIRECTORY = 'vault-key'
 MOUNTS = {'host': {'host-data': '/data'}, 'box': {'box-home': '/home/box', 'box-workspace': '/workspace'},
           'gateway': {'gateway-data': '/data'}}
 TOPOLOGIES = (('host',), ('host', 'box'), ('gateway', 'box'))
@@ -336,6 +339,13 @@ def project_services(project, services, *, host_data=None, legacy_writable=False
         box_data = set(BOX_DATA_TARGETS) if service == 'box' else set()
         for mount in c['Mounts']:
             dest = PurePosixPath(mount['Destination'])
+            if str(dest) == VAULT_KEY_MOUNT:
+                source = PurePosixPath(mount.get('Source') or '')
+                if (service != 'host' or mount['Type'] != 'bind' or mount.get('RW') is not False or
+                        not source.is_absolute() or source.name != VAULT_KEY_DIRECTORY or
+                        sum(m['Destination'] == VAULT_KEY_MOUNT for m in c['Mounts']) != 1):
+                    raise ValueError('Invalid Host vault key mount; it must be the dedicated read-only instance bind.')
+                continue  # Archives only read the named volumes below; this bind is never mounted in tar.
             if dest in roots or str(dest) in box_data:
                 continue
             # Inherited image VOLUMEs may create anonymous scratch space outside managed data.

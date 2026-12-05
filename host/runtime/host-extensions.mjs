@@ -181,7 +181,7 @@ export function createInference(config, library, services, { fetchImpl, sessionF
 }
 
 /** Keep original stateful extensions; substitute account and inference boundaries. */
-export function createExtensionStarter(library, modelConfig, { boxRouter = null } = {}) {
+export function createExtensionStarter(library, modelConfig, { boxRouter = null, vaultCard } = {}) {
   // Group chats are local Bots; the shipped gateway would send createGroup to the official server.
   installLocalGroups(library);
   let capabilities, services;
@@ -274,7 +274,7 @@ export function createExtensionStarter(library, modelConfig, { boxRouter = null 
       if (extension.id === 'turn-execution' || extension.id === 'transcript') {
         return decorateHostExtensionsFor2bb5e41(extension, api, {
           context, library, apis, getInferenceReady: () => apis.get('inference')?.isReady?.() ?? true,
-          showWidgetAnswerBubble,
+          showWidgetAnswerBubble, vaultCard,
         });
       }
       if (extension.id !== 'automations') return api;

@@ -4,6 +4,24 @@ import { mkdir, open, readFile, readdir, rename, rm, unlink } from 'node:fs/prom
 import { join, resolve } from 'node:path';
 import { deserialize, serialize } from 'node:v8';
 import { awaitToolCallTurn } from './tool-order.mjs';
+import { runtimeRedactor } from '../../server/vault.mjs';
+import { redactFields } from '../vault-redaction.mjs';
+
+// Original protobuf completion is a replay hint, not the result. Drop it if it includes a
+// known value: editing serialized protobuf bytes would invalidate its field lengths.
+function containsCredential(bytes, redact) {
+  if (!redact.hasKnown) return false;
+  bytes = typeof bytes === 'function' ? bytes() : Buffer.from(bytes);
+  const text = bytes.toString('utf8');
+  if (redact(text) !== text) return true;
+  const latin1 = bytes.toString('latin1');
+  if (latin1 !== text && redact(latin1) !== latin1) return true;
+  for (let offset = 0; offset < 2; offset++) {
+    const utf16 = bytes.subarray(offset).toString('utf16le');
+    if (redact(utf16) !== utf16) return true;
+  }
+  return false;
+}
 
 const scopes = new AsyncLocalStorage();
 const executions = new AsyncLocalStorage();
@@ -146,7 +164,15 @@ async function runAdmitted({ descriptor, argumentsText, turnId, signal, isDeferr
       } catch (error) {
         if (error.code !== 'ENOENT') return await deliverUnknown('The saved execution result is unreadable.');
       }
-      if (record) { await onReplay?.(record.delivery, record.result, record.completion); return record.result; }
+      if (record) {
+        const redact = runtimeRedactor();
+        const result = redactFields(record.result, redact);
+        const delivery = redactFields(record.delivery, redact);
+        if (containsCredential(() => serialize(result), redact)) return await deliverUnknown('Saved output contains a protected credential.');
+        await onReplay?.(containsCredential(() => serialize(delivery), redact) ? undefined : delivery, result,
+          record.completion && !containsCredential(record.completion, redact) ? record.completion : undefined);
+        return result;
+      }
       // A structured interaction deferral is an explicit before-execution continuation boundary.
       // Claim it atomically so only one resume can execute after user input arrives.
       try { await rename(join(directory, 'deferred'), join(directory, `resumed-${randomUUID()}`)); }
@@ -175,8 +201,16 @@ async function runAdmitted({ descriptor, argumentsText, turnId, signal, isDeferr
       // Every other failure conservatively retains an unresolved intent, including timeout and cancellation.
       throw error;
     }
+    const redact = runtimeRedactor();
+    result = redactFields(result, redact);
+    // A class or binary payload may bypass structured redaction. Omit such replay hints, or
+    // return a safe placeholder when the result itself cannot be safely persisted.
+    if (containsCredential(() => serialize(result), redact)) result = unknownMessage(descriptor, 'Output contains a protected credential and was omitted.');
+    const delivery = redactFields(captureDelivery?.(), redact);
+    const completion = execution.completion;
     await writeAtomic(directory, 'result.v8', serialize({ version: 1, fingerprint, result,
-      completion: execution.completion, delivery: captureDelivery?.() }));
+      completion: completion && !containsCredential(completion, redact) ? completion : undefined,
+      delivery: containsCredential(() => serialize(delivery), redact) ? undefined : delivery }));
     return result;
   })();
   active.set(activeKey, operation);

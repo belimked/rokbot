@@ -1,6 +1,7 @@
 // Shared pieces of the three model API formats: errors, SSE, media, reasoning
 // provenance and optional-parameter fallback.
 import { recordToolCallOrder } from './reliability/tool-order.mjs';
+import { redactPayload, runtimeRedactor } from '../server/vault.mjs';
 
 export class ModelRequestError extends Error {
   constructor(message, { status, code, retryAfterMs, cause, param } = {}) {
@@ -299,9 +300,11 @@ export async function postWithFallback({ fetchImpl, url, headers, build, signal,
     const body = build();
     for (const name of state.dropped) deletePath(body, name);
     const http = await waitForIO(() => fetchImpl(url, { method: 'POST', headers: typeof headers === 'function' ? headers(body) : headers,
-      body: JSON.stringify(body), signal, redirect: 'error' }));
+      body: JSON.stringify(redactPayload(body)), signal, redirect: 'error' }));
     if (http.ok) return { http, body };
     const error = await waitForIO(() => errorFromResponse(http, apiKey));
+    const redact = runtimeRedactor();
+    error.message = redact(error.message);
     signal?.throwIfAborted();
     if (attempt < 6) {
       const option = rejectedOption(error, optional.filter(name => !state.dropped.has(name) &&

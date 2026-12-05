@@ -10,6 +10,7 @@
 //             already counted as one of their own messages.
 import { join } from 'node:path';
 import { JsonStore } from './storage.mjs';
+import { runtimeVault } from './vault.mjs';
 import { isAssistantOfferPhrase, isSelfUserEntry } from './suggestion-voice.mjs';
 
 export { isAssistantOfferPhrase, isSelfUserEntry };
@@ -274,6 +275,7 @@ function entryKey(entry, text) {
 export class SuggestionHabits {
   constructor({ dataDir, hostCall, now = () => Date.now(), firstScanPages = FIRST_SCAN_PAGES, refreshIntervalMs = REFRESH_MIN_INTERVAL_MS } = {}) {
     this.hostCall = hostCall;
+    this.dataDir = dataDir;
     this.now = now;
     this.firstScanPages = firstScanPages;
     this.refreshIntervalMs = refreshIntervalMs;
@@ -337,6 +339,7 @@ export class SuggestionHabits {
     const cur = this.agent(agentId);
     const lastKey = cur?.lastKey ?? '';
     const fresh = [];                                              // newest first
+    const redact = runtimeVault(this.dataDir)?.redactor() ?? (value => value);
     let beforeSeq;
     let reached = false;
     const pages = cur?.profile ? 20 : this.firstScanPages;
@@ -346,7 +349,7 @@ export class SuggestionHabits {
       for (let i = entries.length - 1; i >= 0; i--) {
         const entry = entries[i];
         if (entryRole(entry) !== 'user') continue;
-        const text = entryText(entry.text ?? entry.message ?? entry.content ?? entry.prompt).replace(/\s+/g, ' ').trim();
+        const text = redact(entryText(entry.text ?? entry.message ?? entry.content ?? entry.prompt)).replace(/\s+/g, ' ').trim();
         if (!text) continue;
         const key = entryKey(entry, text);
         if (lastKey && key === lastKey) { reached = true; break; }

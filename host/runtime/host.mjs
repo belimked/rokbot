@@ -25,10 +25,13 @@ import { createListArrangement, withListArrangement, subscribeWithListArrangemen
 import { subscribeVoiceCallStream, withLocalVoiceCall } from './local-voice-call.mjs';
 import { installLocalOnboarding, withLocalOnboarding } from './local-onboarding.mjs';
 import { withSearchAnswer } from './search-answer.mjs';
+import { installVaultHostBoundaries, legacyVaultBoxPolicy, protectHostLog, vaultCardClient } from './vault-host.mjs';
 
 const stateDir = process.env.ROKBOT_STATE_DIR ?? process.env.GROKBOT_STATE_DIR ?? '/research/state';
 const originalDir = process.env.ROKBOT_ORIGINAL_HOST ?? process.env.GROKBOT_ORIGINAL_HOST ?? '/research/original-host';
 const dataDir = process.env.ROKBOT_DATA_DIR ?? process.env.GROKBOT_DATA_DIR ?? stateDir;
+let canInjectForBot = () => false;
+installVaultHostBoundaries(dataDir, botId => canInjectForBot(botId));
 installModelRejectionGuard();
 Object.assign(process.env, {
   SAND_DATA_ROOT: join(stateDir, 'host-data'),
@@ -47,6 +50,7 @@ const boxRegistry = await loadBoxRegistry(dataDir, {
   agentsRootDir: join(process.env.SAND_DATA_ROOT, 'agents'),
   env: process.env,
 });
+canInjectForBot = legacyVaultBoxPolicy({ dataDir, hostDataDir: process.env.SAND_DATA_ROOT, boxRegistry });
 if (executionNode?.enabled) {
   process.env.ROKBOT_EXECUTION_URL = executionNode.url;
   process.env.ROKBOT_BOX_HOST = new URL(executionNode.url).hostname;
@@ -114,8 +118,11 @@ library.activateHostLocale();
 const prompts = await installLocalPromptPolicy(dataDir, library, { revision, modelIdentity: modelIdentityDirective(model) });
 const host = new library.SandHost({
   environment: library.readSandHostEnvironment(process.env),
-  startExtensions: createExtensionStarter(library, model, { boxRouter }),
+  startExtensions: createExtensionStarter(library, model, {
+    boxRouter, vaultCard: vaultCardClient({ internalToken, recovered, canInjectForBot }),
+  }),
 });
+protectHostLog(host);
 let gateway, computers;
 let stopping = false;
 async function saveHostStatus(status) {

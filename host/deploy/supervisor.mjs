@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { createSelfHostServer } from "../server/index.mjs";
 import { internalCredential } from "./credentials.mjs";
 import { HostSupervisor } from "./host-supervisor.mjs";
+import { installVaultConsole } from "../runtime/vault-host.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 // Primary ROKBOT_* env vars with GROKBOT_* fallback for smooth .env migration.
@@ -42,6 +43,7 @@ Object.assign(process.env, {
 });
 await mkdir(data, { recursive: true, mode: 0o700 });
 await mkdir(state, { recursive: true, mode: 0o700 });
+installVaultConsole(data);
 const internalToken = await internalCredential(tokenFile, { create: true });
 // Only image-owned generated files are refreshed. User data and credentials never come from the image.
 for (const entry of [

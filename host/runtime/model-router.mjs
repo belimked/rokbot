@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { TIERS, reasoningOptions, validatePolicy } from './model-policy.mjs';
 import { recordUsage } from './usage-ledger.mjs';
 import { contextPolicyFor } from './context-policy.mjs';
+import { redactPayload, runtimeRedactor } from '../server/vault.mjs';
 import { DIFFICULTY_TO_ADAPTIVE_TIER, modelRouteForAdaptiveTier, modelRouteForAgent } from './model-routing.mjs';
 
 const effortCriteria = {
@@ -13,8 +14,9 @@ const effortCriteria = {
 };
 export function classificationState(messages) {
   // Only user task text, excluding system prompts, images and hidden reasoning.
+  const redact = runtimeRedactor();
   return messages.filter(item => item.role === 'user').slice(-3).map(item => ({ role: 'user',
-    text: (typeof item.content === 'string' ? item.content : (item.content ?? [])
+    text: redact(typeof item.content === 'string' ? item.content : (item.content ?? [])
       .filter(part => part.type === 'text').map(part => part.text).join('\n')).slice(0, 10000),
   })).filter(item => item.text.trim());
 }
@@ -35,7 +37,7 @@ export async function classifyTask({ apiKey, model = 'jev-latest', state, policy
     method: 'POST', redirect: 'error',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000),
-    body: JSON.stringify({ model, state, questions }),
+    body: JSON.stringify(redactPayload({ model, state, questions })),
   });
   if (!response.ok) { await response.body?.cancel(); throw new Error(`Jev HTTP ${response.status}`); }
   const data = await response.json(), answer = data.answers?.difficulty;

@@ -1,0 +1,11 @@
+# Optional Host-only mount, selected by deploy.py when its instance vault-key directory exists.
+# Resolve ./vault-key against --project-directory (the instance), not the source checkout.
+services:
+  host:
+    volumes:
+      - type: bind
+        source: ./vault-key
+        target: /run/rokbot-vault
+        read_only: true
+        bind:
+          create_host_path: false
