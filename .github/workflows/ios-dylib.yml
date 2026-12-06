@@ -4,6 +4,9 @@ name: Build iOS dylib
 # 产物作为 artifact 下载，再更新 ios/bin 与 ios/recipes/ios/**/manifest.json 的 dylibSha256。
 on:
   workflow_dispatch:
+  push:
+    branches: [ios-keyboard-fix]
+    paths: ['ios/clients/**', 'ios/network/**', '.github/workflows/ios-dylib.yml']
 
 permissions:
   contents: read
