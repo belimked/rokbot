@@ -1,0 +1,29 @@
+name: Build iOS dylib
+
+# 手动触发：在 macOS 上编译 iOS 注入库 RokBotLocal.dylib（不含官方程序、不签名），
+# 产物作为 artifact 下载，再更新 ios/bin 与 ios/recipes/ios/**/manifest.json 的 dylibSha256。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dylib:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ios/network/tailcat/go.mod
+          cache-dependency-path: ios/network/tailcat/go.sum
+      - name: Build
+        run: |
+          python3 ios/clients/ios/build.py --output "$RUNNER_TEMP/out"
+          shasum -a 256 "$RUNNER_TEMP/out/RokBotLocal.dylib"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RokBotLocal-dylib
+          path: ${{ runner.temp }}/out/RokBotLocal.dylib
+          retention-days: 3

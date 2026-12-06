@@ -440,6 +440,13 @@ BOOL RBShowRequiredPairing(void) {
   }
   UIScrollView *scroll = [UIScrollView new];
   scroll.translatesAutoresizingMaskIntoConstraints = NO;
+  // Keep the Connect button reachable while the keyboard is up: the scroll view
+  // ends at the keyboard, drags/taps dismiss it.
+  scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
+  scroll.alwaysBounceVertical = YES;
+  UITapGestureRecognizer *dismissTap = [[UITapGestureRecognizer alloc] initWithTarget:self.view action:@selector(endEditing:)];
+  dismissTap.cancelsTouchesInView = NO;
+  [scroll addGestureRecognizer:dismissTap];
   [self.view addSubview:scroll];
   UIStackView *stack = [UIStackView new];
   stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 24;
@@ -448,7 +455,7 @@ BOOL RBShowRequiredPairing(void) {
     [scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
     [scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
     [scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
-    [scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+    [scroll.bottomAnchor constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor],
     [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:24],
     [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-24],
     [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:32],
@@ -620,9 +627,18 @@ BOOL RBShowRequiredPairing(void) {
   [self.connect addTarget:self action:@selector(pair) forControlEvents:UIControlEventTouchUpInside];
   self.connect.accessibilityIdentifier = @"rokbot.host.connect";
   [stack addArrangedSubview:self.connect];
+  self.address.returnKeyType = UIReturnKeyNext;
+  [self.address addTarget:self action:@selector(addressReturn) forControlEvents:UIControlEventEditingDidEndOnExit];
+  self.key.returnKeyType = UIReturnKeyGo;
+  [self.key addTarget:self action:@selector(keyReturn) forControlEvents:UIControlEventEditingDidEndOnExit];
   self.status = [self label:@"" size:13 weight:UIFontWeightRegular];
   self.status.textColor = UIColor.secondaryLabelColor; [stack addArrangedSubview:self.status];
 }
+- (void)addressReturn {
+  if (!self.key.hidden) [self.key becomeFirstResponder];
+  else [self pair];
+}
+- (void)keyReturn { [self pair]; }
 - (void)openModels { RBShowModelsFrom(self); }
 - (void)openSuggestions { RBShowSuggestionsSettingsFrom(self); }
 - (void)openMigrate { RBShowMigrateFrom(self); }
