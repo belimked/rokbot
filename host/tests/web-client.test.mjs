@@ -334,7 +334,7 @@ test('a Host image bundle serves without an upload, an upload takes precedence a
   assert.equal(builtinBundlePath({ ROKBOT_WEB_BUNDLE: 'none' }), null);
   assert.equal(builtinBundlePath({ ROKBOT_WEB_BUNDLE: '' }), null);
   assert.equal(builtinBundlePath({ ROKBOT_WEB_BUNDLE: '/x/web.zip' }), '/x/web.zip');
-  assert.match(builtinBundlePath({}), /[\/]web-bundle[\/]web\.zip$/);
+  assert.match(builtinBundlePath({}), /[\\/]web-bundle[\\/]web\.zip$/);
   const image = join(dir, 'image-web.zip');
   await writeFile(image, bundle(bundleFiles('1.2.3'), { version: '1.2.3' }));
   const data = join(dir, 'data');

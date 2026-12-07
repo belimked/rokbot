@@ -71,18 +71,29 @@ public class HostApiClient {
         public final String canonicalAddress;
         public final String networkIdentity;
         public final String reportedGatewayUrl;
+        public final String userId;
+        public final String username;
+        public final String userDisplayName;
+        public final String userRole;
+        public final String clientDeviceId;
 
         public PairResult(String deviceId, String token, String gatewayUrl, String notificationUrl) {
-            this(deviceId, token, gatewayUrl, notificationUrl, false, gatewayUrl, "", "");
+            this(deviceId, token, gatewayUrl, notificationUrl, false, gatewayUrl, "", "", "", "", "", "", "");
         }
 
         public PairResult(String deviceId, String token, String gatewayUrl, String notificationUrl,
                           boolean tailcat, String canonicalAddress, String networkIdentity) {
-            this(deviceId, token, gatewayUrl, notificationUrl, tailcat, canonicalAddress, networkIdentity, "");
+            this(deviceId, token, gatewayUrl, notificationUrl, tailcat, canonicalAddress, networkIdentity, "", "", "", "", "", "");
         }
 
         public PairResult(String deviceId, String token, String gatewayUrl, String notificationUrl,
                           boolean tailcat, String canonicalAddress, String networkIdentity, String reportedGatewayUrl) {
+            this(deviceId, token, gatewayUrl, notificationUrl, tailcat, canonicalAddress, networkIdentity, reportedGatewayUrl, "", "", "", "", "");
+        }
+
+        public PairResult(String deviceId, String token, String gatewayUrl, String notificationUrl,
+                          boolean tailcat, String canonicalAddress, String networkIdentity, String reportedGatewayUrl,
+                          String userId, String username, String userDisplayName, String userRole, String clientDeviceId) {
             this.deviceId = deviceId;
             this.token = token;
             this.gatewayUrl = gatewayUrl;
@@ -91,6 +102,11 @@ public class HostApiClient {
             this.canonicalAddress = canonicalAddress;
             this.networkIdentity = networkIdentity != null ? networkIdentity : "";
             this.reportedGatewayUrl = reportedGatewayUrl != null ? reportedGatewayUrl : "";
+            this.userId = userId != null ? userId : "";
+            this.username = username != null ? username : "";
+            this.userDisplayName = userDisplayName != null ? userDisplayName : "";
+            this.userRole = userRole != null ? userRole : "";
+            this.clientDeviceId = clientDeviceId != null ? clientDeviceId : "";
         }
     }
 
@@ -193,15 +209,23 @@ public class HostApiClient {
         return Storage.getOrCreateClientDeviceId(context);
     }
 
+    public static String generateAccountClientDeviceId() {
+        return "android-acct-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
+    }
+
     public static PairResult pair(Context context, String rawAddress, String pairingKey, String password) throws Exception {
-        return pair(context, rawAddress, pairingKey, "", password, TailcatManager.looksLikeTailcatInput(rawAddress));
+        return pair(context, rawAddress, pairingKey, "", password, TailcatManager.looksLikeTailcatInput(rawAddress), null);
     }
 
     public static PairResult pair(Context context, String rawAddress, String pairingKey, String password, boolean isTailcat) throws Exception {
-        return pair(context, rawAddress, pairingKey, "", password, isTailcat);
+        return pair(context, rawAddress, pairingKey, "", password, isTailcat, null);
     }
 
     public static PairResult pair(Context context, String rawAddress, String pairingKey, String username, String password, boolean isTailcat) throws Exception {
+        return pair(context, rawAddress, pairingKey, username, password, isTailcat, null);
+    }
+
+    public static PairResult pair(Context context, String rawAddress, String pairingKey, String username, String password, boolean isTailcat, String explicitClientDeviceId) throws Exception {
         String trimmedKey = halfWidth(pairingKey).toUpperCase(Locale.US);
         String trimmedUsername = username != null ? username.trim() : "";
         boolean byPassword = password != null && !password.isEmpty();
@@ -211,11 +235,14 @@ public class HostApiClient {
                     "请只填写配对码或账号密码其中之一。",
                     "Provide either a pairing code or account password, not both."));
         }
+        String effectiveCid = (explicitClientDeviceId != null && !explicitClientDeviceId.trim().isEmpty())
+                ? explicitClientDeviceId.trim()
+                : clientDeviceId(context);
         JSONObject payload = new JSONObject();
         payload.put("deviceName", deviceName(context));
         payload.put("platform", "desktop");
         payload.put("clientKind", "android");
-        payload.put("clientDeviceId", clientDeviceId(context));
+        payload.put("clientDeviceId", effectiveCid);
         payload.put("bundleId", context.getPackageName());
         if (byPassword) {
             if (trimmedUsername.length() > 64) {
@@ -291,10 +318,17 @@ public class HostApiClient {
                 throw new ApiException(502, Localize.t(context, "Host 返回了无效的设备凭证。", "Host returned invalid device credentials."));
             }
             String reportedGatewayUrl = !gatewayRaw.isEmpty() ? normalizeServerUrl(gatewayRaw) : "";
+            JSONObject userObj = json.optJSONObject("user");
+            String userId = userObj != null ? UiChrome.jsonStr(userObj, "id").trim() : "";
+            String parsedUsername = userObj != null ? UiChrome.jsonStr(userObj, "username").trim() : "";
+            if (parsedUsername.isEmpty()) parsedUsername = trimmedUsername;
+            String userDisplayName = userObj != null ? UiChrome.jsonStr(userObj, "displayName").trim() : "";
+            String userRole = userObj != null ? UiChrome.jsonStr(userObj, "role").trim() : "";
             if (explicitTailcat) {
                 TailcatManager.get().commitPending(pending);
                 committed = true;
-                return new PairResult(deviceId, token, canonicalAddress, notificationUrl, true, canonicalAddress, pending.identityJson, reportedGatewayUrl);
+                return new PairResult(deviceId, token, canonicalAddress, notificationUrl, true, canonicalAddress, pending.identityJson, reportedGatewayUrl,
+                        userId, parsedUsername, userDisplayName, userRole, effectiveCid);
             } else {
                 String discoveredTailcat = UiChrome.jsonStr(json, "tailcatLink").trim();
                 if (tryTailcat && !discoveredTailcat.isEmpty() && TailcatBridge.isAvailable()) {
@@ -305,14 +339,16 @@ public class HostApiClient {
                         autoTunnel = TailcatManager.get().startPending(context, tcLink, existingId);
                         checkStatus(autoTunnel.localUrl, token);
                         TailcatManager.get().commitPending(autoTunnel);
-                        return new PairResult(deviceId, token, tcLink, notificationUrl, true, tcLink, autoTunnel.identityJson, server);
+                        return new PairResult(deviceId, token, tcLink, notificationUrl, true, tcLink, autoTunnel.identityJson, server,
+                                userId, parsedUsername, userDisplayName, userRole, effectiveCid);
                     } catch (Throwable ignored) {
                         if (autoTunnel != null) {
                             try { TailcatManager.get().dropPending(autoTunnel); } catch (Throwable ignoredDrop) {}
                         }
                     }
                 }
-                return new PairResult(deviceId, token, server, notificationUrl, false, server, "", reportedGatewayUrl);
+                return new PairResult(deviceId, token, server, notificationUrl, false, server, "", reportedGatewayUrl,
+                        userId, parsedUsername, userDisplayName, userRole, effectiveCid);
             }
         } finally {
             if (pending != null && !committed) {
@@ -322,8 +358,12 @@ public class HostApiClient {
     }
 
     public static JSONObject checkStatus(String server, String token) throws Exception {
+        return checkStatus(server, token, 10000, 20000);
+    }
+
+    public static JSONObject checkStatus(String server, String token, int connectTimeoutMs, int readTimeoutMs) throws Exception {
         String normalized = normalizeServerUrl(server);
-        HttpResult res = rawRequest(normalized + "/connect/status", "GET", token, null, null, 10000, 20000, false);
+        HttpResult res = rawRequest(normalized + "/connect/status", "GET", token, null, null, connectTimeoutMs, readTimeoutMs, false);
         return requireJsonObject(res);
     }
 

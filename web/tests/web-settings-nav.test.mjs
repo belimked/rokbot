@@ -969,3 +969,95 @@ test('the phone Bot profile copies canvas bitmaps when cloning a custom-style he
   const block = layout.slice(at, at + 2400);
   assert.match(block, /copyClonedCanvasBitmaps/, 'phone profile must copy canvas pixels after cloneNode(true)');
 });
+
+test('installSettingsNav applies __rokbotPendingSettingsTarget for virtual sections, anchors, delayed injected tabs, and connection action', async () => {
+  const doc = createDocument();
+  const dispatched = [];
+  const scrolled = [];
+  const prevWin = globalThis.window;
+  const win = {
+    CustomEvent: class FakeCustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent: ev => dispatched.push(ev),
+    setTimeout,
+    clearTimeout,
+    requestAnimationFrame: fn => fn(0),
+  };
+  globalThis.window = win;
+  try {
+    const { header, panel, nav, rows } = officialSettings(doc, {
+      items: [
+        ['general', '常规'],
+        ['computer', '电脑'],
+        ['updates', '更新'],
+      ],
+      generalSections: [
+        { id: 'sand-setting-account', heading: '账户' },
+        { id: 'sand-setting-models', heading: '模型配置' },
+        { id: 'sand-setting-usage', heading: '用量' },
+        { id: 'sand-setting-migrate', heading: '迁移', isMigrate: true },
+      ],
+    });
+    const h2 = doc.createElement('h2');
+    h2.textContent = '通用';
+    header.appendChild(h2);
+    for (const sec of panel.querySelectorAll('.sand-settings-general > section')) {
+      const id = sec.getAttribute('id');
+      sec.scrollIntoView = () => scrolled.push(id);
+    }
+
+    const ui = settingsNav.installSettingsNav({ document: doc, locale: 'zh-CN' });
+    win.__rokbotPendingSettingsTarget = { group: 'models', section: 'usage', anchor: 'usage', at: Date.now() };
+    ui.sync();
+    assert.equal(ui.activeGroup, 'usage');
+    assert.equal(h2.textContent, '模型用量');
+    assert.equal(scrolled.at(-1), 'sand-setting-usage');
+    assert.equal(win.__rokbotPendingSettingsTarget, null);
+
+    // Migration targets data virtual group and scrolls #sand-setting-migrate.
+    win.__rokbotPendingSettingsTarget = { group: 'data', section: 'data', anchor: 'migrate', at: Date.now() };
+    ui.sync();
+    assert.equal(ui.activeGroup, 'data');
+    assert.equal(scrolled.at(-1), 'sand-setting-migrate');
+
+    // Connection target triggers rokbot-local:connect-request.
+    win.__rokbotPendingSettingsTarget = { group: 'general', section: 'general', anchor: 'account', action: 'connection', at: Date.now() };
+    ui.sync();
+    assert.equal(ui.activeGroup, 'general');
+    assert.ok(dispatched.some(e => e.type === 'rokbot-local:connect-request'));
+
+    // Delayed injected standalone page (input-suggestions) stays pending until its nav item mounts, then activates it.
+    win.__rokbotPendingSettingsTarget = { group: 'general', section: 'input-suggestions', anchor: 'input-suggestions', at: Date.now() };
+    ui.sync();
+    assert.ok(win.__rokbotPendingSettingsTarget, 'target stays pending until input-suggestions nav mounts');
+
+    const sugBtn = doc.createElement('button');
+    sugBtn.className = 'sand-settings-nav__item';
+    sugBtn.setAttribute('data-rokbot-suggestions-nav', '1');
+    const sugSpan = doc.createElement('span');
+    sugSpan.textContent = '输入建议';
+    sugBtn.appendChild(sugSpan);
+    sugBtn.addEventListener('click', () => {
+      for (const other of rows.values()) { other.removeAttribute('aria-current'); other.removeAttribute('data-active'); }
+      sugBtn.setAttribute('aria-current', 'page');
+    });
+    nav.appendChild(sugBtn);
+    rows.set('input-suggestions', sugBtn);
+
+    await new Promise(resolve => setTimeout(resolve, 70));
+    assert.equal(sugBtn.clicked, 1);
+    assert.equal(win.__rokbotPendingSettingsTarget, null);
+    ui.destroy();
+  } finally {
+    if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin;
+  }
+});
+
+test('mobile Web layout.js listens for rokbot-local:open-settings-target and maps virtual/subpage targets in syncSettingsHub', () => {
+  const layout = readFileSync(path.join(REPO, 'web/client/layout.js'), 'utf8');
+  assert.match(layout, /addEventListener\('rokbot-local:open-settings-target'/);
+  assert.match(layout, /VIRTUAL_HUB_SECTIONS = new Set\(\['model', 'usage', 'notifications', 'data'\]\)/);
+  assert.match(layout, /scrollSettingsAnchorIntoView\(layout, pending\.anchor\)/);
+  assert.match(layout, /rokbot-local:connect-request/);
+});

@@ -81,11 +81,13 @@ test('prepareTurnAttachments and SendPipeline deliver image+text, image-only, mu
   await writeFile(img2Path, TINY_PNG);
   await writeFile(pdfPath, '%PDF-1.4\n');
 
+  const readRenditions = [];
   const direct = await prepareTurnAttachments(
     [img1Path, pathToFileURL(img2Path).href, pdfPath],
     {
       attachmentsExt: {
-        readImage: async ({ path }) => {
+        readImage: async ({ path, rendition }) => {
+          readRenditions.push(rendition);
           if (path === img1Path) {
             return { dataUrl: `data:image/jpg;base64,${TINY_JPG.toString('base64')}`, width: 1, height: 1 };
           }
@@ -98,6 +100,7 @@ test('prepareTurnAttachments and SendPipeline deliver image+text, image-only, mu
       hasRemoteBox: false,
     },
   );
+  assert.deepEqual(readRenditions, ['original', 'original']);
   assert.equal(direct.selectedImages.length, 2);
   assert.equal(direct.selectedImages[0].mimeType, 'image/jpeg');
   assert.deepEqual(Buffer.from(direct.selectedImages[0].data), TINY_JPG);

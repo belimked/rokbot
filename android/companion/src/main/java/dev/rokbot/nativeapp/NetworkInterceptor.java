@@ -133,6 +133,12 @@ public class NetworkInterceptor implements Interceptor {
                     && token != null && !token.isEmpty()) {
                 return jsonOkResponse(request, "{}");
             }
+            String runtimeSettingsStub = ("POST".equals(httpMethod) && token != null && !token.isEmpty())
+                    ? GatewayEndpointRouter.localUserRuntimeSettingsResponse(path)
+                    : null;
+            if (runtimeSettingsStub != null) {
+                return jsonOkResponse(request, runtimeSettingsStub);
+            }
             if (voiceHarnessJson != null) {
                 return jsonOkResponse(request, voiceHarnessJson);
             }

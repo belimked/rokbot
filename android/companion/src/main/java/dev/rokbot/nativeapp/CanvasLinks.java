@@ -48,14 +48,21 @@ final class CanvasLinks {
         return data == null ? null : CanvasModel.appLinkId(data.toString());
     }
 
-    /** expo-web-browser asked for a Custom Tab with a canvas link: open the canvas instead. */
+    /** expo-web-browser asked for a Custom Tab with a canvas or RokBot settings link: open natively instead. */
     static boolean interceptBrowserProxy(Activity activity) {
         if (activity == null || !BROWSER_PROXY.equals(activity.getClass().getName())) return false;
         Intent intent = activity.getIntent();
         String url = intent != null ? intent.getStringExtra(EXTRA_BROWSER_URL) : null;
         if (url == null && intent != null) url = intent.getDataString();
         String id = CanvasModel.appLinkId(url);
-        if (id == null) return false;
+        if (id == null) {
+            if (!SettingsDeepLinkRouter.tryOpen(activity, url)) return false;
+            intent.removeExtra(EXTRA_BROWSER_URL);
+            intent.setData(null);
+            activity.setResult(Activity.RESULT_CANCELED);
+            activity.finish();
+            return true;
+        }
         intent.removeExtra(EXTRA_BROWSER_URL);
         intent.setData(null);
         try { open(activity, id, null); } catch (Throwable t) { Log.w(TAG, "open failed", t); }
@@ -114,6 +121,11 @@ final class CanvasLinks {
                 } catch (Throwable t) {
                     Log.w(TAG, "canvas open failed, falling back to the browser", t);
                 }
+            }
+            if (intent != null && Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getComponent() == null
+                    && !intent.getBooleanExtra(EXTRA_ALLOW_EXTERNAL, false)
+                    && SettingsDeepLinkRouter.tryOpen(who, intent.getData())) {
+                return null;
             }
             try {
                 return (ActivityResult) sExecStartActivity.invoke(base, who, contextThread, token, target, intent, requestCode, options);

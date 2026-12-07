@@ -499,6 +499,12 @@ export class BotBoxRouter {
       this.sandboxCache.set(cacheKey, box);
     }
 
+    // The built-in box's desktop is the kernel's own box (forever-box, `defaultBox`): it seats every
+    // Bot in a window of its own and reports that window to the Bot computer viewer. A SandBox built
+    // from the connection drives the primary display only, so a Bot worked on another screen than
+    // the one its viewer showed (its own window stayed empty). The connection's SandBox still carries
+    // the streamed file transfers the kernel's box does not have (`transferBox`).
+    const sharedDesktop = resolved.entry?.synthetic && this.defaultBox ? this.defaultBox : null;
     return {
       mode: 'box',
       botId,
@@ -506,7 +512,8 @@ export class BotBoxRouter {
       binding: resolved.binding,
       available: true,
       hasDesktop: conn.hasDesktop !== false,
-      remoteBox: box,
+      remoteBox: sharedDesktop ?? box,
+      ...(sharedDesktop ? { transferBox: box } : {}),
       connection: conn,
       resolution: resolved,
     };
@@ -545,11 +552,18 @@ export class BotBoxRouter {
   /**
    * Create a live per-bot SandBox proxy that re-checks `BoxRegistry` on every operation so
    * binding updates, box disablement, or box removal take effect immediately without restart.
+   * While the Bot is on the legacy default box (the kernel's own), the proxy stands in for that box
+   * completely: the kernel asks it for the Bot's window (`getAgentWindowIndex`), its window count,
+   * its MCP host and the like, and a proxy without them put the Bot on the primary display.
    */
   createBotSandBoxProxy(botId) {
     const router = this;
     const current = () => router.resolveSandBoxForBot(botId);
-    return {
+    const transferBoxFor = (method) => {
+      const state = current();
+      return typeof state.remoteBox?.[method] === 'function' || !state.transferBox ? state.remoteBox : state.transferBox;
+    };
+    const own = {
       botId,
       get isNoBox() { return current().mode === 'none'; },
       get isUnavailable() { return current().mode === 'unavailable'; },
@@ -564,8 +578,8 @@ export class BotBoxRouter {
       async ensureWindow(ctx, id, idx, opts) { return await current().remoteBox.ensureWindow(ctx, id ?? botId, idx, opts); },
       async downloadFile(ctx, id, path, opts) { return await current().remoteBox.downloadFile(ctx, id ?? botId, path, opts); },
       async uploadFile(ctx, id, path, data) { return await current().remoteBox.uploadFile(ctx, id ?? botId, path, data); },
-      async openDownloadStream(ctx, id, path, opts) { return await current().remoteBox.openDownloadStream(ctx, id ?? botId, path, opts); },
-      async uploadFileStream(ctx, id, path, chunks, opts) { return await current().remoteBox.uploadFileStream(ctx, id ?? botId, path, chunks, opts); },
+      async openDownloadStream(ctx, id, path, opts) { return await transferBoxFor('openDownloadStream').openDownloadStream(ctx, id ?? botId, path, opts); },
+      async uploadFileStream(ctx, id, path, chunks, opts) { return await transferBoxFor('uploadFileStream').uploadFileStream(ctx, id ?? botId, path, chunks, opts); },
       async applyEnvironment(ctx, update) { return await current().remoteBox.applyEnvironment?.(ctx, update); },
       async hibernate(ctx, id) { return await current().remoteBox.hibernate?.(ctx, id ?? botId); },
       async screenshot(ctx, opts) {
@@ -577,6 +591,23 @@ export class BotBoxRouter {
       },
       async execCommand(command, opts) { return await router.execForBot(botId, command, opts); },
     };
+    const defaultBoxNow = () => {
+      const box = current().remoteBox;
+      return box && box === router.defaultBox ? box : null;
+    };
+    return new Proxy(own, {
+      get(target, key, receiver) {
+        if (Reflect.has(target, key)) return Reflect.get(target, key, receiver);
+        const box = defaultBoxNow();
+        const value = box?.[key];
+        return typeof value === 'function' ? value.bind(box) : value;
+      },
+      has(target, key) {
+        if (Reflect.has(target, key)) return true;
+        const box = defaultBoxNow();
+        return box !== null && key in box;
+      },
+    });
   }
 
   /**

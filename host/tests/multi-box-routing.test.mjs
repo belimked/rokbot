@@ -814,3 +814,41 @@ test('getForeverBoxStatus rewrites per-Bot VNC tickets and routes remote/local/L
   });
   assert.equal(lanWs.status, 101);
 });
+
+test('a Bot on the built-in box works in the window its Bot computer shows: the kernel box seats it', async t => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'rokbot-builtin-desktop-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const registry = await loadBoxRegistry(dataDir, {
+    agentsRootDir: join(dataDir, 'host-data', 'agents'),
+    env: { ROKBOT_BOX_HOST: 'box', ROKBOT_BOX_TOKEN: 'local' },
+  });
+  const calls = [];
+  // forever-box's box: seats each Bot in a window of its own and shows that window in the viewer.
+  const kernelBox = {
+    async ensureReady(_ctx, agentId) { calls.push(['seat', agentId]); return { windowIndex: 9 }; },
+    getAgentWindowIndex: agentId => (agentId === 'bot-a' ? 9 : undefined),
+    maxWindows: () => 64,
+  };
+  // The SandBox built from a connection: the box's primary display, and streamed transfers.
+  const connectionBox = {
+    async ensureReady() { calls.push(['primary']); return { windowIndex: 1 }; },
+    async openDownloadStream(_ctx, agentId, path) { calls.push(['stream', agentId, path]); return { chunks: async function* () {} }; },
+  };
+  const router = createBotBoxRouter({ registry, createSandBoxForConnection: () => connectionBox });
+  router.defaultBox = kernelBox; // as host-extensions.mjs does once forever-box starts
+
+  const box = router.createBotSandBoxProxy('bot-a');
+  assert.deepEqual(await box.ensureReady({}), { windowIndex: 9 });
+  assert.equal(box.getAgentWindowIndex('bot-a'), 9, 'the kernel finds the Bot\'s window through its box');
+  assert.equal(box.maxWindows(), 64);
+  assert.equal('getAgentWindowIndex' in box, true);
+  await box.openDownloadStream({}, undefined, '/workspace/a.txt');
+  assert.deepEqual(calls, [['seat', 'bot-a'], ['stream', 'bot-a', '/workspace/a.txt']]);
+
+  // A Bot bound to a registered box keeps that box's own SandBox and nothing of the kernel box.
+  await registry.add({ id: 'local-2', name: 'Second', kind: 'local', endpoint: { host: '127.0.0.1', execPort: 1337 } });
+  await registry.setBotBinding('bot-b', 'local-2');
+  const other = router.createBotSandBoxProxy('bot-b');
+  assert.deepEqual(await other.ensureReady({}), { windowIndex: 1 });
+  assert.equal(other.getAgentWindowIndex, undefined);
+});

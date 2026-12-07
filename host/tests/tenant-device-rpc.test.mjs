@@ -14,7 +14,7 @@ import {
   deviceRpcPolicy,
   listedDeviceRpcMethods,
 } from "../server/device-rpc-policy.mjs";
-import { scopeEventFrame } from "../server/event-frame-filter.mjs";
+import { scopeEventFrame, scopeHostSettingsForUser } from "../server/event-frame-filter.mjs";
 import { PRIMARY_USER_ID } from "../server/tenants.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -141,12 +141,40 @@ test("/events frames are scoped by the shape the core really emits", () => {
   assert.equal(scopeEventFrame(authDone, primary), authDone);
   const settings = {
     channel: "host-settings",
-    payload: { osLocale: "zh-CN", pinnedAgentIds: [AGENT_A, AGENT_B], sidebarSections: [{ id: "s", agentIds: [AGENT_A, AGENT_B] }] },
+    payload: { osLocale: "zh-CN", pinnedAgentIds: [AGENT_A, AGENT_B], sidebarSections: [{ id: "s", title: "AdminGroup", agentIds: [AGENT_A, AGENT_B] }] },
   };
   const bobSettings = scopeEventFrame(settings, bob).payload;
-  assert.deepEqual(bobSettings.pinnedAgentIds, [AGENT_B]);
-  assert.deepEqual(bobSettings.sidebarSections[0].agentIds, [AGENT_B]);
+  assert.deepEqual(bobSettings.pinnedAgentIds, [], "member without overrides must not inherit primary pinned Bots");
+  assert.deepEqual(bobSettings.sidebarSections, [], "member without overrides must not inherit primary sidebarSections");
   assert.equal(bobSettings.osLocale, "zh-CN");
+
+  const bobWithOwnSections = scopeEventFrame(settings, {
+    ...bob,
+    userOverrides: { pinnedAgentIds: [AGENT_B, AGENT_A], sidebarSections: [{ id: "bob-sec", title: "Bob分组", agentIds: [AGENT_B, AGENT_A] }] },
+  }).payload;
+  assert.deepEqual(bobWithOwnSections.pinnedAgentIds, [AGENT_B]);
+  assert.deepEqual(bobWithOwnSections.sidebarSections, [{ id: "bob-sec", title: "Bob分组", agentIds: [AGENT_B] }]);
+
+  const primarySettings = scopeEventFrame(settings, primary).payload;
+  assert.deepEqual(primarySettings.pinnedAgentIds, [AGENT_A]);
+  assert.deepEqual(primarySettings.sidebarSections, [{ id: "s", title: "AdminGroup", agentIds: [AGENT_A] }]);
+
+  // Empty member account (0 Bots) must receive empty sidebarSections & pinnedAgentIds from scopeHostSettingsForUser
+  const emptyMember = scopeHostSettingsForUser(
+    {
+      osLocale: "zh-CN",
+      pinnedAgentIds: [AGENT_A],
+      sidebarSections: [
+        { id: "s1", title: "其他开发项目", agentIds: [AGENT_A] },
+        { id: "s2", title: "运维和工具", agentIds: [] },
+      ],
+    },
+    () => false,
+    { isPrimary: false, userOverrides: {} },
+  );
+  assert.deepEqual(emptyMember.sidebarSections, []);
+  assert.deepEqual(emptyMember.pinnedAgentIds, []);
+  assert.equal(emptyMember.osLocale, "zh-CN");
 
   const unknownChannel = { channel: "a-channel-a-future-core-adds", payload: { text: "unattributed" } };
   assert.equal(scopeEventFrame(unknownChannel, bob), null);
@@ -390,8 +418,18 @@ test("a member's device cannot reach another user's Bot through /api, /avatars o
   assert.equal((await call("countAgents", adminToken)).json, 1);
   const bobSettings = (await call("getHostSettings", bobToken)).json;
   assert.deepEqual(bobSettings.pinnedAgentIds, [AGENT_B]);
-  assert.deepEqual(bobSettings.sidebarSections[0].agentIds, [AGENT_B]);
+  assert.deepEqual(bobSettings.sidebarSections, [], "member without custom sidebarSections must not see admin's groups");
   assert.equal(bobSettings.osLocale, "zh-CN");
+
+  const bobSectionSave = await call("setHostSettings", bobToken, {
+    sidebarSections: [{ id: "bob-s", name: "Bob专属", agentIds: [AGENT_B] }],
+  });
+  assert.equal(bobSectionSave.status, 200);
+  assert.deepEqual(bobSectionSave.json.sidebarSections, [{ id: "bob-s", name: "Bob专属", agentIds: [AGENT_B] }]);
+  const bobAfterSectionSave = (await call("getHostSettings", bobToken)).json;
+  assert.deepEqual(bobAfterSectionSave.sidebarSections, [{ id: "bob-s", name: "Bob专属", agentIds: [AGENT_B] }]);
+  const adminAfterSectionSave = (await call("getHostSettings", adminToken)).json;
+  assert.deepEqual(adminAfterSectionSave.sidebarSections, [{ id: "s", agentIds: [AGENT_A] }]);
 
   // Files are named by path; the Bot is in the path.
   const adminFile = `/data/agents/${AGENT_A}/attachments/secret.pdf`;

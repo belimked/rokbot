@@ -142,6 +142,43 @@ public class TaskProgressHarness {
     eq(filtered.size(), 2, "filtered current tasks size");
     eq(filtered.get(0).key, "T-5", "filtered newest first");
     eq(filtered.get(1).key, "T-4", "filtered second");
+
+    // InlineHeaderLayout tests
+    TaskProgressModel.InlineHeaderLayout roomy = TaskProgressModel.computeInlineHeaderLayout(320, 6, 120, 84, 130, 86, 68, 78);
+    ok(roomy.fits, "roomy header fits");
+    eq(roomy.botPillWidth, 120, "roomy botPillWidth unchanged");
+    eq(roomy.capsuleWidth, 130, "roomy capsuleWidth unchanged");
+
+    TaskProgressModel.InlineHeaderLayout tight = TaskProgressModel.computeInlineHeaderLayout(230, 6, 170, 84, 136, 86, 68, 78);
+    ok(tight.fits, "tight header fits inline");
+    ok(tight.botPillWidth < 170, "tight botPillWidth shrinks");
+    ok(tight.capsuleWidth < 136, "tight capsuleWidth shrinks");
+    eq(tight.botPillWidth + 6 + tight.capsuleWidth, 230, "tight header fills row exactly");
+
+    TaskProgressModel.InlineHeaderLayout compact = TaskProgressModel.computeInlineHeaderLayout(186, 6, 170, 84, 136, 86, 68, 78);
+    ok(compact.fits, "compact 360dp header fits inline on 1 row");
+    eq(compact.botPillWidth + 6 + compact.capsuleWidth, 186, "compact header fills row exactly");
+
+    TaskProgressModel.InlineHeaderLayout shortBot = TaskProgressModel.computeInlineHeaderLayout(220, 6, 90, 84, 148, 86, 68, 78);
+    ok(shortBot.fits, "shortBot header fits");
+    ok(shortBot.botPillWidth >= 84, "shortBot keeps bot pill near natural width");
+    ok(148 - shortBot.capsuleWidth > 90 - shortBot.botPillWidth, "shortBot trims capsule more than short bot name");
+    eq(shortBot.botPillWidth + 6 + shortBot.capsuleWidth, 220, "shortBot fills row exactly");
+
+    TaskProgressModel.InlineHeaderLayout blocked = TaskProgressModel.computeInlineHeaderLayout(120, 6, 170, 84, 136, 86, 68, 78);
+    ok(!blocked.fits, "ultra-narrow header returns fits=false");
+
+    TaskProgressModel.InlineHeaderLayout normalBot = TaskProgressModel.computeInlineHeaderLayout(224, 6, 119, 84, 148, 98, 86, 68, 78);
+    ok(normalBot.fits, "normalBot header fits");
+    eq(normalBot.botPillWidth, 119, "normalBot keeps full untruncated pill width");
+    eq(normalBot.capsuleWidth, 99, "normalBot trims capsule down toward reserved width");
+    eq(normalBot.botPillWidth + 6 + normalBot.capsuleWidth, 224, "normalBot fills row exactly");
+
+    TaskProgressModel.InlineHeaderLayout longBot = TaskProgressModel.computeInlineHeaderLayout(230, 6, 170, 84, 136, 98, 86, 68, 78);
+    ok(longBot.fits, "longBot header fits");
+    ok(longBot.botPillWidth < 170, "longBot shrinks bot pill when reserved capsule width is reached");
+    ok(longBot.capsuleWidth < 136, "longBot shrinks capsule too");
+    eq(longBot.botPillWidth + 6 + longBot.capsuleWidth, 230, "longBot fills row exactly");
   }
 }`);
 
@@ -172,6 +209,15 @@ test('Android companion DEX and manifest register TaskProgressActivity and Proac
   assert.ok(overlayJava.includes('Storage.isTaskCapsuleEnabled'));
   assert.ok(!overlayJava.includes('renderProfilePill'), 'TaskProgressOverlay must not render bottom capsule pill on Bot profile');
   assert.match(overlayJava, /if\s*\(screen\.isBotProfile\)\s*\{\s*hideOverlay\(decor\);\s*removePopoverImmediate\(decor\);\s*return;\s*\}/);
+  assert.ok(!overlayJava.includes('dropBaseInDecor') && !overlayJava.includes('fitsInline'), 'TaskProgressOverlay must never drop capsule onto a second row');
+  assert.ok(overlayJava.includes('computeInlineHeaderLayout') && overlayJava.includes('applyPillShrink') && overlayJava.includes('restoreShrunkPill'),
+    'TaskProgressOverlay must allocate single-row header widths and shrink/restore Bot pill');
+  assert.ok(overlayJava.includes('hasVisibleButtonContent'),
+    'TaskProgressOverlay must verify visible button content before constraining rightControlLeft');
+  assert.ok(overlayJava.includes('RECEIPT_HEADER_RE') && overlayJava.includes('isModalOverlay'),
+    'TaskProgressOverlay must hide on voice-call receipt and modal overlays');
+  assert.ok(overlayJava.includes('VoiceCallOverlay.isCallScreenActive()') && overlayJava.includes('clsName.contains("ScreenStack")'),
+    'TaskProgressOverlay must preserve call-screen and ScreenStack isolation');
   const bridgeJava = fs.readFileSync(path.join(SRC, 'BotProfileCardBridge.java'), 'utf8');
   assert.ok(bridgeJava.includes('TaskProgressActivity.class') && bridgeJava.includes('ProactiveSettingsActivity.class'));
   const proactiveJava = fs.readFileSync(path.join(SRC, 'ProactiveSettingsActivity.java'), 'utf8');

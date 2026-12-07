@@ -15,6 +15,8 @@
 //   - Any card (Auto-review approval, tool permission, form, secret, ...) -> the member's 1:1 chat
 //     with the user, where it can be answered. The room only gets a text "waiting for approval"
 //     notice, so nobody can approve a merge, a release or a Host restart from inside the group.
+//     The card is stamped with the room (`groupRoomId`); its answer wakes the member back in that
+//     room (resumeMemberInRoom), so the work it was doing goes on there, not in the 1:1 chat.
 //   - Nothing sent / "(pass)"                      -> the member stays silent; no room message.
 //
 // Posting order: members of one wave run in parallel, but their replies are handed back in the
@@ -66,6 +68,36 @@ export function groupApprovalNotice(member, message) {
 }
 
 /**
+ * The hidden prompt a member gets in the room when the user answers, in its 1:1 chat, a card it raised
+ * during that room's work: the answer (`prompt`, what the 1:1 chat would have got) and where to go on.
+ */
+export function roomCardAnswerPrompt(prompt) {
+  return `${prompt}\n\nYou raised that card in your 1:1 chat while working in this group. Continue that work here `
+    + 'in the room: post your progress and results here, not in your 1:1 chat.';
+}
+
+/**
+ * Wake one member in `session` (a local group room) with `hiddenPrompt`, as the kernel wakes the author
+ * of a form answered in a room (UserFormResponses#wakeFormAuthor). The run queues behind the room's
+ * current one and takes its epoch only when it starts, so members still answering the earlier run are
+ * not cut off. False when the member is no longer in the room; nothing ran.
+ */
+export async function resumeMemberInRoom(tm, session, memberId, hiddenPrompt) {
+  const glue = tm?.groupChat;
+  if (typeof glue?.runGroupTurn !== 'function' || !tm.sendPipeline?.nextTurnEpoch) return false;
+  const dir = session?.dbPath ? dirname(session.dbPath) : null;
+  const memberIds = (dir ? glue.localGroupConfig?.(dir)?.memberIds : null) ?? [];
+  if (!memberIds.includes(memberId)) return false;
+  tm.runLifecycle?.beginSessionRun?.(session);
+  const run = () => glue.runGroupTurn(session, tm.sendPipeline.nextTurnEpoch(session),
+    { lane: 'user', addressed: { memberId, hiddenPrompt } });
+  await (tm.runLifecycle?.enqueueExclusiveRun
+    ? tm.runLifecycle.enqueueExclusiveRun(session.id, run, { lane: 'user', source: 'group' })
+    : run());
+  return true;
+}
+
+/**
  * Decide what happens to one send-message update of a member's group turn.
  * Returns 'room' (captured as a room post, not written to the 1:1) or 'direct' (written to the
  * member's 1:1 chat as usual; `approval` is true when it is a card the room must not hold).
@@ -103,9 +135,19 @@ export function createPostingOrder() {
   };
 }
 
-/** The attachments the room message carried, handed to every member turn unchanged. */
+/**
+ * The attachments the room message carried, as this member's own copy: members run in parallel on one
+ * room message, so none of them may edit the lists another member reads (#81).
+ */
 function memberAttachments(request) {
-  const attachments = request?.attachments;
+  const picked = pickAttachments(request?.attachments);
+  if (picked.selectedImages) picked.selectedImages = [...picked.selectedImages];
+  if (picked.attachedFilePaths) picked.attachedFilePaths = [...picked.attachedFilePaths];
+  if (picked.attachedFileSizes) picked.attachedFileSizes = new Map(picked.attachedFileSizes);
+  return picked;
+}
+
+function pickAttachments(attachments) {
   if (!attachments || typeof attachments !== 'object') return {};
   const picked = {};
   if (Array.isArray(attachments.selectedImages)) picked.selectedImages = attachments.selectedImages;
@@ -113,6 +155,46 @@ function memberAttachments(request) {
   if (attachments.attachedFileSizes instanceof Map) picked.attachedFileSizes = attachments.attachedFileSizes;
   if (attachments.attachedFilesOnBox !== undefined) picked.attachedFilesOnBox = attachments.attachedFilesOnBox;
   return picked;
+}
+
+const hasAttachments = (picked) => (picked.selectedImages?.length ?? 0) + (picked.attachedFilePaths?.length ?? 0) > 0;
+
+/**
+ * The attachments of a room's latest user message, for the member turns that answer it (#81).
+ *
+ * The bridge hands them to GroupChatGlue#runGroupTurn as `options.attachments`, but the kernel's
+ * runGroupTurn reads only `isAttachmentOnlyTurn` and `addressed` from its options and builds every
+ * member request itself, so they never reached a member: members saw "the user shared attachments"
+ * and could not open them. They are kept here per room instead and given to each member's first turn
+ * after that message, in whichever run it comes (a member @mentioned later in a relay too), once per
+ * member. The next user message replaces them; a user message without attachments clears them.
+ */
+export function createRoomAttachments() {
+  const rooms = new Map();
+  return {
+    /**
+     * Note a room run: a user message sets (or clears) the room's attachments; other runs keep them,
+     * including a run that wakes one member with its card's answer (`addressed`).
+     */
+    noteRun(roomId, options) {
+      if (options?.lane !== 'user' || options?.addressed) return;
+      const picked = pickAttachments(options?.attachments);
+      if (hasAttachments(picked)) rooms.set(roomId, { attachments: picked, delivered: new Set() });
+      else rooms.delete(roomId);
+    },
+    /** The request a member turn should run with: the room's attachments when this member has not had them. */
+    forMember(roomId, request) {
+      if (hasAttachments(pickAttachments(request?.attachments))) return request;
+      const room = rooms.get(roomId);
+      const memberId = request?.member?.id;
+      if (!room || !memberId || room.delivered.has(memberId)) return request;
+      return { ...request, attachments: room.attachments };
+    },
+    /** A member turn that was shown has seen them; a turn that failed gets them again on its retry. */
+    noteShown(roomId, memberId) {
+      rooms.get(roomId)?.delivered.add(memberId);
+    },
+  };
 }
 
 function memberPrompt(request) {
@@ -340,6 +422,7 @@ export function installLocalGroupTurns(GroupChatGlue, { runMember }) {
   if (!proto || typeof proto.runGroupMemberTurn !== 'function' || proto[PATCHED]) return false;
   const original = proto.runGroupMemberTurn;
   const order = createPostingOrder();
+  const attachments = createRoomAttachments();
   proto.runGroupMemberTurn = async function runGroupMemberTurn(roomSession, request, isRoomTurnCurrent) {
     let kind;
     try {
@@ -348,15 +431,19 @@ export function installLocalGroupTurns(GroupChatGlue, { runMember }) {
       return original.call(this, roomSession, request, isRoomTurnCurrent);
     }
     if (kind !== 'local') return original.call(this, roomSession, request, isRoomTurnCurrent);
-    return runLocalGroupMemberTurn(this, roomSession, request, isRoomTurnCurrent, {
-      order,
-      runMember: (memberId, prompt, capture, attachments) => runMember(this.tm, memberId, prompt, capture, attachments),
-    });
+    const outcome = await runLocalGroupMemberTurn(this, roomSession, attachments.forMember(roomSession?.id, request),
+      isRoomTurnCurrent, {
+        order,
+        runMember: (memberId, prompt, capture, files) => runMember(this.tm, memberId, prompt, capture, files),
+      });
+    if (outcome?.kind === 'shown') attachments.noteShown(roomSession?.id, request?.member?.id);
+    return outcome;
   };
   if (typeof proto.runGroupTurn === 'function') {
     const originalRun = proto.runGroupTurn;
     const relays = new Map();
     proto.runGroupTurn = async function runGroupTurn(session, epoch, options) {
+      attachments.noteRun(session?.id, options);
       const result = await originalRun.call(this, session, epoch, options);
       try {
         continueRoomRelay(this, session, epoch, relays, { log: (line) => this.tm?.hostLog?.(line, 'warn') });

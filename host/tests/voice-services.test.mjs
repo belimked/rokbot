@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { VoiceConfig, callVoicePreference } from '../server/voice-config.mjs';
 import { Voice } from '../server/voice.mjs';
-import { VoiceSynthesis } from '../server/voice-synthesis.mjs';
+import { INITIAL_BUFFER_BYTES, MIN_CHUNK_BYTES, VoiceSynthesis } from '../server/voice-synthesis.mjs';
 import { selectVoiceCandidate } from '../server/voice-selection.mjs';
 import { parseSampleRateHeader, PcmResampler, pcmWav, WavStreamDecoder } from '../server/voice-audio.mjs';
 
@@ -463,16 +463,31 @@ test('VoiceSynthesis caches wav-to-pcm fallback per provider/endpoint/model', as
   await value.synthesis.close();
 });
 
-test('VoiceSynthesis.stream coalesces tiny upstream PCM fragments into jitter-buffered chunks without losing bytes', async t => {
+test('VoiceSynthesis.stream coalesces tiny upstream PCM fragments into 960ms initial jitter-buffered chunks and flushes short streams', async t => {
+  assert.equal(INITIAL_BUFFER_BYTES, 46_080);
+  assert.equal(MIN_CHUNK_BYTES, 11_520);
   const value = await fixture(t);
-  // 60 tiny ~1368-byte chunks @ 44.1 kHz (total ~82080 bytes ≈ 0.93s ≈ 44640 bytes @ 24 kHz)
-  const full44 = sinePcm16({ freqHz: 440, sampleRate: 44_100, durationSec: 1.0 });
+  // 1.5s @ 44.1 kHz (total 132300 bytes -> ~72000 bytes @ 24 kHz)
+  const full44 = sinePcm16({ freqHz: 440, sampleRate: 44_100, durationSec: 1.5 });
+  const splitPoint = Math.floor(full44.length * 0.4) & ~1; // ~0.6s (< 960ms)
+  let releaseRest;
+  let shortStream = false;
   const origin = await upstream(t, async (_request, response) => {
+    if (shortStream) {
+      const short44 = sinePcm16({ freqHz: 440, sampleRate: 44_100, durationSec: 0.4 });
+      response.writeHead(200, { 'content-type': 'audio/pcm;rate=44100;channels=1' });
+      response.end(short44);
+      return;
+    }
     response.writeHead(200, { 'content-type': 'audio/pcm;rate=44100;channels=1' });
     const step = 1368;
-    for (let off = 0; off < full44.length; off += step) {
+    for (let off = 0; off < splitPoint; off += step) {
+      response.write(full44.subarray(off, Math.min(splitPoint, off + step)));
+    }
+    await new Promise((resolve) => { releaseRest = resolve; });
+    for (let off = splitPoint; off < full44.length; off += step) {
       response.write(full44.subarray(off, Math.min(full44.length, off + step)));
-      await new Promise(resolve => setTimeout(resolve, 1));
+      await new Promise((resolve) => setTimeout(resolve, 1));
     }
     response.end();
   });
@@ -480,10 +495,53 @@ test('VoiceSynthesis.stream coalesces tiny upstream PCM fragments into jitter-bu
     provider: 'openai', endpoint: `${origin}/v1/audio/speech`, apiKey: key, model: 'fish-audio/s3-pro:free', voice: 'v1',
   } });
 
-  const chunks = await Array.fromAsync(value.synthesis.stream('一段用于测试流式音频分包合并的示例文本。'));
+  const chunks = [];
+  const consumer = (async () => {
+    for await (const chunk of value.synthesis.stream('一段用于测试九百六十毫秒首包抗抖动缓冲的示例文本。')) {
+      chunks.push(chunk);
+    }
+  })();
+  while (!releaseRest) await new Promise((resolve) => setTimeout(resolve, 5));
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  // Upstream sent ~0.6s (< 960ms): consumer must wait before first chunk emits.
+  assert.equal(chunks.length, 0);
+
+  releaseRest();
+  await consumer;
   const totalOut = Buffer.concat(chunks).length;
   assert.ok(chunks.length < 10, `expected coalesced chunks < 10, got ${chunks.length}`);
-  assert.ok(chunks[0].length >= 11_520, `expected initial pre-buffer >= 11520 bytes, got ${chunks[0].length}`);
-  assert.ok(Math.abs(totalOut - 24_000 * 2 * 1.0) <= 4, `expected ~48000 bytes, got ${totalOut}`);
+  assert.ok(chunks.every((c) => c.length <= 24_000), 'expected all chunks <= 24000 bytes');
+  assert.ok(Math.abs(totalOut - 24_000 * 2 * 1.5) <= 6, `expected ~72000 bytes, got ${totalOut}`);
+
+  // Short audio (< 960 ms) still flushes cleanly at stream end.
+  shortStream = true;
+  const shortChunks = await Array.fromAsync(value.synthesis.stream('短句。'));
+  const shortTotal = Buffer.concat(shortChunks).length;
+  assert.ok(shortChunks.length >= 1);
+  assert.ok(Math.abs(shortTotal - 24_000 * 2 * 0.4) <= 6, `expected ~19200 bytes, got ${shortTotal}`);
+  await value.synthesis.close();
+});
+
+test('VoiceSynthesis.stream retries transient HTTP 429 before failing', async t => {
+  const value = await fixture(t);
+  let attempts = 0;
+  const origin = await upstream(t, (_request, response) => {
+    attempts += 1;
+    if (attempts === 1) {
+      response.writeHead(429, { 'retry-after': '0.01' }).end('rate limited');
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'audio/pcm;rate=24000;channels=1' });
+    response.end(pcm);
+  });
+  await value.config.save({ enabled: true, tts: {
+    provider: 'openai', endpoint: `${origin}/v1/audio/speech`, apiKey: key, model: 'fish-audio/s3-pro:free', voice: 'v1',
+  } });
+
+  const retrying = new VoiceSynthesis(value.config, { retryDelaysMs: [10, 20] });
+  const chunks = await Array.fromAsync(retrying.stream('重试限流测试。'));
+  assert.equal(attempts, 2);
+  assert.deepEqual(Buffer.concat(chunks), pcm);
+  await retrying.close();
   await value.synthesis.close();
 });

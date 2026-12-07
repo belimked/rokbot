@@ -98,6 +98,25 @@ public class ProfileActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(mNameInput);
 
+        String acctUser = Storage.getAccountUsername(this);
+        String acctRole = Storage.getAccountRole(this);
+        String roleText = "member".equalsIgnoreCase(acctRole)
+                ? Localize.t(this, "普通用户", "Member")
+                : ("admin".equalsIgnoreCase(acctRole) ? Localize.t(this, "管理员", "Admin") : "");
+        String identityLine = (!acctUser.isEmpty() && !roleText.isEmpty())
+                ? ("@" + acctUser + " · " + roleText)
+                : (!acctUser.isEmpty() ? "@" + acctUser : roleText);
+        if (!identityLine.isEmpty()) {
+            TextView acctTv = new TextView(this);
+            acctTv.setContentDescription("profile_account_identity");
+            acctTv.setText(identityLine);
+            acctTv.setTextColor(p.textSecondary);
+            acctTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            acctTv.setGravity(Gravity.CENTER);
+            acctTv.setPadding(0, UiChrome.dp(this, 8), 0, 0);
+            card.addView(acctTv);
+        }
+
         root.addView(card);
 
         addSpacing(root, 14);
@@ -110,6 +129,17 @@ public class ProfileActivity extends Activity {
                     mNameInput.getText().toString().trim(), null, UiChrome.dp(this, 84)));
             mStatus.setText(Localize.t(this, "头像已移除（点击保存生效）", "Photo removed (tap Save Profile to apply)"));
         }));
+
+        addSpacing(root, 8);
+        TextView switchBtn = UiChrome.makePillButton(this, Localize.t(this, "切换账号", "Switch Account"), false, p, v -> {
+            Intent i = new Intent(this, PairingActivity.class);
+            i.putExtra(PairingActivity.EXTRA_SHOW_SETTINGS, true);
+            i.putExtra(PairingActivity.EXTRA_FROM_RN_MODAL, true);
+            startActivity(i);
+            finish();
+        });
+        switchBtn.setContentDescription("switch_account_button");
+        root.addView(switchBtn);
 
         TextView foot = new TextView(this);
         foot.setText(Localize.t(this,

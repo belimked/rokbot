@@ -12,6 +12,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Noncommercial%201.0-f59e0b?style=flat-square" alt="Lisans: RokBot Ticari Olmayan Lisans 1.0" /></a>
   <a href="docs/clients.en.md"><img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android%20%7C%20Web-111827?style=flat-square" alt="Platformlar: macOS, Windows, Linux, iOS, Android, Web" /></a>
   <a href="#hızlı-başlangıç"><img src="https://img.shields.io/badge/Deploy-Docker%20Compose-0ea5e9?style=flat-square" alt="Dağıtım: Docker Compose" /></a>
+  <a href="https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT"><img src="https://img.shields.io/badge/HarmonyOS%20NEXT-Community%20Beta-0a59f7?style=flat-square" alt="HarmonyOS NEXT: Topluluk İstemcisi (Beta)" /></a>
 </p>
 
 <p align="center">
@@ -69,7 +70,8 @@ Kullanımı doğrudan belirleyen birkaç ayar `~/rokbot/.env` içinde durur; `py
 | `ROKBOT_LISTEN_ADDRESS` | `127.0.0.1` | Başka cihazlar bağlanacaksa sunucunun yerel ağ adresini yazın; güvenlik duvarı arkasında `0.0.0.0` çalışır, ama Docker'ın açtığı portlar ufw'yi atlar |
 | `ROKBOT_BOX_SHM_SIZE` | `1gb` | Botlar masaüstünde tarayıcı gibi ağır işler yaptığında artırın, aksi halde Chrome kolayca çöker |
 | `ROKBOT_BOX_MEM_LIMIT` | `0` (sınırsız) | Makinede başka şeyler de çalışıyorsa masaüstüne üst sınır koyun, örneğin `4g` |
-| `ROKBOT_PUBLIC_URL` / `ROKBOT_WEB_PUBLIC_URL` | boş | İstemcilerin kullanacağı adres; genellikle `init --public-url` bunları yazar |
+| `ROKBOT_PUBLIC_URL` | boş | İstemcilerin kullanacağı adres; `init --public-url` bunu yazar |
+| `ROKBOT_WEB_PUBLIC_URL` | boş | Web istemcisinin kendi adresi. `ROKBOT_PUBLIC_URL` ile aynı olamaz ve `--public-url` bunu yazmaz. Web istemcisi HTTPS ters vekil (Tailscale Serve dahil) üzerinden açılıyorsa, tarayıcıdaki web istemcisi adresine ayarlayın (yol olmadan; `init --web-public-url` bunu yazar); aksi halde web girişi 403 "Use the web client sign-in page" hatasıyla reddedilir |
 | `TZ` | `Asia/Singapore` | Kendi saat diliminizi yazın, örneğin `Asia/Shanghai` |
 
 `ROKBOT_BOX_CPU_LIMIT` diye bir değişken yok; CPU sınırlamak için `host/release/compose.yaml` içindeki `box` servisine `cpus` ekleyin.
@@ -176,11 +178,13 @@ Diğer seçenekler, çevrimdışı kurulum ve ayrı dağıtım için: [Dağıtı
 | Linux (x64 / arm64) | `node linux/patchers/desktop/patch.mjs --arch x64` | `.deb`, `.tar.gz` ve taşınabilir klasör `linux/output/` içine yazılır; arm64 için `--arch arm64` |
 | Android | `node android/release/patch-android.mjs --input-apk <resmî.xapk> --output-apk <çıktı.apk> --dev-signing --keystore <anahtar dosyanız>` | Resmî paketi kendiniz sağlarsınız; anahtar dosyası yoksa oluşturulur ve sonraki yükseltmelerde aynısı kullanılmalıdır |
 | iOS | `python3 ios/release/patch-ios.py --input <şifresi çözülmüş.ipa> --output <yeni klasör> --bundle-id dev.rokbot.local` | Şifresi çözülmüş resmî IPA'yı kendiniz sağlarsınız; çıktıyı kendi sertifikanızla imzalayıp kurarsınız |
+| HarmonyOS NEXT (Topluluk · Beta) | Bkz. [RokBot-for-HarmonyOS-NEXT](https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT) (DevEco Studio otomatik imzalama veya `ohpm` + `hvigorw` + `hdc`) | Topluluk tarafından bağımsız olarak sürdürülen saf yerel ArkTS istemcisi (API 26, resmî paket gerekmez); temel özellikler değiştirilmemiş Host ile çalışır, gelişmiş özellikler için isteğe bağlı `host-patch/` gerekir |
 
 - `--source` verilmediğinde masaüstü ve web araçları sabitlenmiş resmî yükleyiciyi indirir, boyutunu ve SHA-256 değerini doğrular. Masaüstü araçları Node.js 22.12+ ister.
 - Resmî Android ve iOS paketlerini kendiniz sağlarsınız: Android paketi [APKPure](https://apkpure.com/grok-bot/ai.x.grok.bot) üzerinden, iOS paketi (IPA) [IPA Filezone](https://ipafilezone.com/app/x-corp/grok-bot/6794501026) üzerinden edinilebilir.
 - İstemci kurulduktan sonra yönetici konsolunda **Computers & devices → Devices & pairing** altında 6 haneli eşleştirme kodu oluşturun ve istemciye Host adresini ve kodu girin.
 - Sonraki yükseltmeler Host üzerinden yapılabilir: yönetici yeni yükleyiciyi **Client updates** altında yükleyip yayımlar. Eşleştirilmiş masaüstü ve Android istemcileri kendiliğinden denetler, doğrular ve yükseltir; iOS, `itms-services` veya bir AltStore / SideStore kaynağı üzerinden kurulur.
+- **HarmonyOS NEXT (Topluluk sürümü):** `@qq124414` tarafından bağımsız olarak açık kaynak sürdürülen ([GitHub deposu](https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT) · [LINUX DO başlığı](https://linux.do/t/topic/3313512)) saf ArkTS istemcisidir (API 26; telefon, katlanabilir ve tablet desteği, resmî paket gerekmez). Şu anda Beta aşamasındadır (2026-11-30 tarihli 1.27.0 temel alınmıştır); kişisel kullanım için DevEco Studio (HarmonyOS SDK 26) ile otomatik imzalama önerilir. Temel sohbet ve yönetim işlevleri değiştirilmemiş Host ile çalışır; QR eşleştirme, satır içi VNC, Huawei Push Kit ve kendi sunucunuzdan `.hap` güncellemesi için deponun isteğe bağlı `host-patch/` yaması gerekir. Denemeden önce Host verilerinizi yedekleyin; hata bildirimleri ve PR'ları o depoya iletin.
 
 Desteklenen resmî sürümler, platforma göre seçenekler ve imzalama ayrıntıları için bkz. [İstemcileri Edinme](docs/clients.en.md).
 <!-- clients:end -->
@@ -459,7 +463,7 @@ Katılma bağlantısı: [rokbot topluluk grubuna katıl](https://qun.qq.com/univ
 
 ## Teşekkürler
 
-RokBot, [ProkBot](https://gitee.com/ahaduoduoduo/ProkBot) ve [ferretgeek/prokbot-plus](https://github.com/ferretgeek/prokbot-plus) üzerine kuruludur ve `rakazo`'nun kendi sunucuda barındırma dağıtımı çalışmasından yararlanmıştır. Hepsine teşekkür ederiz. Dostlar: [LINUX DO](https://linux.do).
+RokBot, [ProkBot](https://gitee.com/ahaduoduoduo/ProkBot) ve [ferretgeek/prokbot-plus](https://github.com/ferretgeek/prokbot-plus) üzerine kuruludur ve `rakazo`'nun kendi sunucuda barındırma dağıtımı çalışmasından yararlanmıştır. Hepsine ve topluluk HarmonyOS NEXT yerel istemcisini ([RokBot-for-HarmonyOS-NEXT](https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT)) bağımsız olarak sürdüren `@qq124414`'e teşekkür ederiz. Dostlar: [LINUX DO](https://linux.do).
 
 ## Sorumluluk Reddi
 

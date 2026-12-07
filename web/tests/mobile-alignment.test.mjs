@@ -10,6 +10,10 @@ import {
   classifySwipeGesture,
   computeDoubleTapScale,
   extractAccountDisplay,
+  formatPhoneModelDetail,
+  formatPhoneProactiveDetail,
+  formatPhoneTasksDetail,
+  formatPhoneUsageDetail,
   nextSettingsViewAfterBack,
   normalizeUnreadDividerText,
   resolveBotSubpageBackAction,
@@ -125,6 +129,13 @@ test('resolveBotSubpageBackAction returns to Bot Details Hub (never closes pane)
     doublePaneBack: false,
     shouldRefreshProfile: false,
   });
+  assert.deepEqual(resolveBotSubpageBackAction({ infoMode: 'proactive', infoReturn: null }), {
+    nextMode: 'profile',
+    nextReturn: null,
+    shouldClickPaneBack: false,
+    doublePaneBack: false,
+    shouldRefreshProfile: true,
+  });
 });
 
 test('classifySwipeGesture isolates left-edge swipe-back from message swipe-to-reply and peek', () => {
@@ -209,6 +220,7 @@ test('buildSettingsHubSections produces Android InsetGroup hierarchy with Sign O
   assert.ok(en[2].rows.some(r => r.id === 'avatar-style' && r.title === 'Bot Icon Style'));
   assert.ok(en[2].rows.some(r => r.id === 'input-suggestions' && r.title === 'Input Suggestions'));
   assert.ok(en[2].rows.some(r => r.id === 'about' && r.title === 'About & Disclaimer'));
+  assert.ok(en[4].rows.some(r => r.id === 'proactive' && r.title === 'Proactive Interaction'));
   assert.equal(en[5].rows[0].title, 'Sign Out');
   assert.equal(en[5].rows[0].danger, true);
 
@@ -280,4 +292,44 @@ test('layout.js and web-shell.js enforce Android Bot details, viewport tracking,
       assert.doesNotMatch(src.replace(new RegExp(`sand-${legacyWord}-bot-mark`, 'g'), ''), legacyRe, `${name} must contain zero legacy brand strings`);
     }
   }
+});
+
+test('phone Bot Details formatting helpers mirror Android BotProfileCardBridge', () => {
+  const cfg = {
+    ok: true,
+    config: {
+      profiles: [{ id: 'p1', name: '主力编程', model: 'sonnet' }],
+      defaultRoute: { profileId: 'p1', effort: 'high' },
+      botRoutes: { 'bot-1': { profileId: 'p1', effort: 'medium' } },
+    },
+  };
+  assert.equal(formatPhoneModelDetail(cfg, 'bot-1', true), '主力编程 · 中');
+  assert.equal(formatPhoneModelDetail(cfg, 'bot-2', true), '跟随默认模型（主力编程 · 高）');
+  assert.equal(formatPhoneModelDetail({ ok: false, status: 403 }, 'bot-1', true), '需管理员权限查看');
+
+  assert.equal(formatPhoneUsageDetail({ ok: true, totals: { total: 12345, requests: 6 } }, true), '今日 12k tokens · 6 次请求');
+  assert.equal(formatPhoneUsageDetail({ ok: true, periods: [{ id: 'today', total: 450, requests: 1 }] }, false), 'Today 450 tokens · 1 request');
+
+  assert.equal(formatPhoneTasksDetail({ workers: [{ status: 'running' }], tasks: [{ status: 'in_progress', title: 'Build' }] }, true), '执行中 · 1 个后台任务 · 1 项待办');
+  assert.equal(formatPhoneTasksDetail({ isRunning: true, tasks: [], workers: [] }, true), '任务进行中');
+  assert.equal(formatPhoneTasksDetail({ isRunning: false, tasks: [], workers: [] }, true), '暂无进行中的任务');
+
+  assert.equal(formatPhoneProactiveDetail({ defaults: { enabled: true, mode: 'full' }, bots: {} }, { persona: { labelZh: '执行助理' } }, 'bot-1', true), '已开启 · 完整互动 · 执行助理');
+  assert.equal(formatPhoneProactiveDetail({ defaults: { enabled: false, mode: 'full' }, bots: {} }, null, 'bot-1', true), '已关闭');
+});
+
+test('android.css and workspace.css enforce non-clipping Bot Details cards, full hero avatar sizing, and non-overlapping chat header', async () => {
+  const [androidCss, workspaceCss] = await Promise.all([
+    readFile(path.join(REPO, 'web/client/android.css'), 'utf8'),
+    readFile(path.join(REPO, 'mac/clients/desktop/workspace.css'), 'utf8'),
+  ]);
+  assert.match(androidCss, /\.rokbot-bot-profile__card\s*\{[^}]*flex:\s*none;/);
+  assert.match(androidCss, /\.rokbot-bot-profile__hub\s*>\s*\*,\s*[\r\n\s]*html\.rokbot-phone \.rokbot-bot-profile__proactive-view\s*>\s*\*\s*\{[^}]*flex:\s*none;/);
+  assert.match(androidCss, /\.rokbot-bot-profile__avatar\s*>\s*\*,[\s\S]*?\.sand-agent-avatar[\s\S]*?width:\s*100% !important;/);
+  assert.match(androidCss, /\.sand-prompt-shell:not\(#\\#\):not\(#\\#\):not\(#\\#\):not\(#\\#\)\s*\{[^}]*border:\s*0 !important;[^}]*outline:\s*0 !important;/);
+  assert.match(androidCss, /html\.rokbot-phone\[data-theme\*="light"\]\s*\{[^}]*--rokbot-paper:\s*#FFFFFF;[^}]*--rokbot-label:\s*#111111;[^}]*--rokbot-label-time:\s*#B5B5BA;/);
+  assert.match(androidCss, /\.sand-pinned-grid[\s\S]*?width:\s*88px !important;[\s\S]*?height:\s*88px !important;/);
+  assert.match(androidCss, /\.sand-agent-item__avatar[\s\S]*?width:\s*50px !important;[\s\S]*?height:\s*50px !important;/);
+  assert.match(workspaceCss, /html\.rokbot-phone \.sand-chat-header__identity-row:has\(> \.rokbot-task-capsule:not\(\[hidden\]\)\) > :not\(\.rokbot-task-capsule\)\s*\{[^}]*max-width:\s*calc\(100% - 110px\) !important;/);
+  assert.match(workspaceCss, /html\.rokbot-phone \.sand-chat-header__identity\s*\{[^}]*flex:\s*0 1 auto !important;/);
 });

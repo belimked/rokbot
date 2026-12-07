@@ -15,6 +15,9 @@ const DEFAULT_MAX_DIM = 1024;
 const DEFAULT_JPEG_QUALITY = 72;
 const MIN_COMPRESS_BYTES = 48 * 1024;
 const DEFAULT_MAX_IMAGE_BYTES = 160 * 1024;
+const DEFAULT_CURRENT_MAX_DIM = 2048;
+const DEFAULT_CURRENT_JPEG_QUALITY = 88;
+const DEFAULT_CURRENT_MAX_IMAGE_BYTES = Math.round(3.5 * 1024 * 1024); // ~4.89 MB base64 < 5 MB API cap
 const MAX_CACHE_ENTRIES = 256;
 const IMAGE_MAX_EDGE = 2048;
 const IMAGE_TILE_PIXELS = 512;
@@ -286,6 +289,28 @@ function selectEvictionsForGroup(groupLocations, messages, lastAssistantIndex, a
   return evictCount > 0 ? groupLocations.slice(0, evictCount) : [];
 }
 
+function findLastAssistantIndex(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'assistant') return i;
+  }
+  return -1;
+}
+
+function findCurrentUserTurnStart(messages) {
+  let start = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'user') {
+      start = i;
+      break;
+    }
+  }
+  if (start === -1) return -1;
+  while (start > 0 && messages[start - 1]?.role === 'user') {
+    start--;
+  }
+  return start;
+}
+
 /**
  * Evict older images in fixed batches (or atomically after enough image-free assistant turns)
  * so prompt prefixes stay identical across turns, preserving KV prompt caching.
@@ -302,13 +327,7 @@ export function pruneHistoricalImages(messages, options = {}) {
   const locations = collectImageLocations(messages);
   if (!locations.length) return messages;
 
-  let lastAssistantIndex = -1;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i]?.role === 'assistant') {
-      lastAssistantIndex = i;
-      break;
-    }
-  }
+  const lastAssistantIndex = findLastAssistantIndex(messages);
 
   const assistantPrefix = new Array(messages.length + 1).fill(0);
   for (let i = 0; i < messages.length; i++) {
@@ -378,7 +397,7 @@ function applyCompressedPayload(part, payload, compressed) {
   return { ...part, [payload.key]: encoded, mimeType: compressed.mimeType };
 }
 
-async function encodeJpegWithCanvas(bytes, { mimeType, maxDimension, jpegQuality, maxImageBytes }) {
+async function encodeJpegWithCanvas(bytes, { mimeType, maxDimension, jpegQuality, maxImageBytes, preferLosslessPng = false }) {
   const canvas = loadCanvas();
   if (!canvas) return null;
   const img = await canvas.loadImage(bytes);
@@ -406,9 +425,9 @@ async function encodeJpegWithCanvas(bytes, { mimeType, maxDimension, jpegQuality
 
   const steps = [
     [maxDimension, jpegQuality],
-    [Math.min(maxDimension, 896), Math.min(jpegQuality, 65)],
-    [Math.min(maxDimension, 768), Math.min(jpegQuality, 58)],
-    [Math.min(maxDimension, 640), Math.min(jpegQuality, 50)],
+    [Math.max(1, Math.round(maxDimension * 0.875)), Math.max(1, jpegQuality - 7)],
+    [Math.max(1, Math.round(maxDimension * 0.75)), Math.max(1, jpegQuality - 14)],
+    [Math.max(1, Math.round(maxDimension * 0.625)), Math.max(1, jpegQuality - 22)],
   ];
   let smallest = null;
   let prevDim;
@@ -433,7 +452,10 @@ async function encodeJpegWithCanvas(bytes, { mimeType, maxDimension, jpegQuality
       ? await surface.encode('png')
       : surface.toBuffer('image/png');
     const pngBuffer = Buffer.isBuffer(pngRaw) ? pngRaw : Buffer.from(pngRaw);
-    if (pngBuffer.length > 0 && pngBuffer.length < smallest.buffer.length) {
+    const keepPng = preferLosslessPng
+      ? pngBuffer.length > 0 && pngBuffer.length <= maxImageBytes
+      : pngBuffer.length > 0 && pngBuffer.length < smallest.buffer.length;
+    if (keepPng) {
       outBytes = pngBuffer;
       outMime = 'image/png';
     }
@@ -449,12 +471,12 @@ async function encodeJpegWithCanvas(bytes, { mimeType, maxDimension, jpegQuality
   };
 }
 
-async function compressCached(payload, { maxDimension, jpegQuality, maxImageBytes, minCompressBytes, compressImage }) {
+async function compressCached(payload, { maxDimension, jpegQuality, maxImageBytes, minCompressBytes, compressImage, preferLosslessPng = false }) {
   const dims = readImageDimensions(payload.bytes);
   const needsResize = dims !== null && Math.max(dims.width, dims.height) > maxDimension;
   if (payload.bytes.length <= minCompressBytes && !needsResize) return null;
   const digest = createHash('sha256').update(payload.bytes).digest('hex');
-  const key = `${digest}:${payload.mimeType}:${maxDimension}:${jpegQuality}:${maxImageBytes}`;
+  const key = `${digest}:${payload.mimeType}:${maxDimension}:${jpegQuality}:${maxImageBytes}:${preferLosslessPng ? 'png' : 'auto'}`;
   const cached = cacheGet(key);
   if (cached !== undefined) return cached;
 
@@ -464,6 +486,7 @@ async function compressCached(payload, { maxDimension, jpegQuality, maxImageByte
       maxDimension,
       jpegQuality,
       maxImageBytes,
+      preferLosslessPng,
     });
     const outBytes = result?.bytes
       ? (Buffer.isBuffer(result.bytes) ? result.bytes : Buffer.from(result.bytes))
@@ -501,13 +524,19 @@ async function compressCached(payload, { maxDimension, jpegQuality, maxImageByte
 }
 
 /**
- * Bound historical images in context and downscale/re-encode oversized or high-resolution inline images.
+ * Bound historical images in context and downscale/re-encode oversized or high-resolution inline images
+ * in earlier conversation turns (1024px / 160KB / q72).
+ * Current-turn images only apply an API safety guardrail (2048px / 3.5MB / q88, preserving lossless PNG
+ * when within cap) unless `compressCurrentTurn: true` or `ROKBOT_IMAGE_COMPRESS_CURRENT=1` is set.
  */
 export async function optimizeMessageImages(messages, options = {}) {
   if (!Array.isArray(messages) || !messages.length) return messages;
   const disabled = options.enabled === false || (options.enabled !== true && envValue('IMAGE_OPTIMIZE') === '0');
   if (disabled) return messages;
 
+  const compressCurrentTurn =
+    options.compressCurrentTurn === true ||
+    (options.compressCurrentTurn !== false && envValue('IMAGE_COMPRESS_CURRENT') === '1');
   const minKeep = positiveInt(options.minKeep ?? envValue('IMAGE_KEEP_MIN'), DEFAULT_KEEP_MIN);
   const batchSize = positiveInt(options.batchSize ?? envValue('IMAGE_PRUNE_BATCH'), DEFAULT_PRUNE_BATCH);
   const staleTurns = nonNegativeInt(options.staleTurns ?? envValue('IMAGE_STALE_TURNS'), DEFAULT_STALE_TURNS);
@@ -532,7 +561,31 @@ export async function optimizeMessageImages(messages, options = {}) {
         toolBatchSize,
         toolStaleTurns,
       });
+  const lastAssistantIndex = compressCurrentTurn ? pruned.length : findLastAssistantIndex(pruned);
+  const currentUserTurnStart = compressCurrentTurn ? pruned.length : findCurrentUserTurnStart(pruned);
   const compressOptions = { maxDimension, jpegQuality, maxImageBytes, minCompressBytes, compressImage };
+  const currentMaxDimension = positiveInt(
+    options.currentMaxDimension ?? envValue('IMAGE_CURRENT_MAX_DIM'),
+    DEFAULT_CURRENT_MAX_DIM,
+    16384,
+  );
+  const currentJpegQuality = clampQuality(
+    options.currentJpegQuality ?? envValue('IMAGE_CURRENT_JPEG_QUALITY'),
+    DEFAULT_CURRENT_JPEG_QUALITY,
+  );
+  const currentMaxImageBytes = positiveInt(
+    options.currentMaxImageBytes ?? envValue('IMAGE_CURRENT_MAX_BYTES'),
+    DEFAULT_CURRENT_MAX_IMAGE_BYTES,
+    100_000_000,
+  );
+  const currentCompressOptions = {
+    maxDimension: currentMaxDimension,
+    jpegQuality: currentJpegQuality,
+    minCompressBytes: currentMaxImageBytes,
+    maxImageBytes: currentMaxImageBytes,
+    compressImage,
+    preferLosslessPng: true,
+  };
 
   let anyMessageChanged = false;
   const output = new Array(pruned.length);
@@ -547,19 +600,23 @@ export async function optimizeMessageImages(messages, options = {}) {
     const nextContent = [...message.content];
 
     if (message.role === 'user') {
+      const isCurrentUserTurn = !compressCurrentTurn && currentUserTurnStart !== -1 && i >= currentUserTurnStart;
+      const activeUserOptions = isCurrentUserTurn ? currentCompressOptions : compressOptions;
       for (let j = 0; j < nextContent.length; j++) {
         const part = nextContent[j];
         if (!(part?.type === 'image' || (part?.type === 'file' && fileKind(part) === 'image'))) continue;
         const payload = extractImagePayload(part);
         if (!payload) continue;
         signal?.throwIfAborted();
-        const compressed = await compressCached(payload, compressOptions);
+        const compressed = await compressCached(payload, activeUserOptions);
         if (compressed) {
           nextContent[j] = applyCompressedPayload(part, payload, compressed);
           contentChanged = true;
         }
       }
     } else {
+      const isCurrentToolTurn = !compressCurrentTurn && i > lastAssistantIndex;
+      const activeToolOptions = isCurrentToolTurn ? currentCompressOptions : compressOptions;
       for (let j = 0; j < nextContent.length; j++) {
         const part = nextContent[j];
         if (part?.type !== 'tool-result' || !Array.isArray(part.experimental_content)) continue;
@@ -571,7 +628,7 @@ export async function optimizeMessageImages(messages, options = {}) {
           const payload = extractImagePayload(item);
           if (!payload) continue;
           signal?.throwIfAborted();
-          const compressed = await compressCached(payload, compressOptions);
+          const compressed = await compressCached(payload, activeToolOptions);
           if (compressed) {
             nextExp[k] = applyCompressedPayload(item, payload, compressed);
             expChanged = true;

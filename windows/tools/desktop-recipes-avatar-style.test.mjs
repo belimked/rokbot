@@ -150,8 +150,8 @@ test('RokGrokBotMark and RokGrokBotMarkMirror preserve mirror DOM structure, sha
   const shapes = [];
   const { context } = load({
     extra: {
-      xbt: (body) => {
-        shapes.push(body);
+      xbt: (frame, body) => {
+        shapes.push([frame, body]);
         return { body: 'M 10 10 L 90 10 L 50 90 Z' };
       },
       qr: s => `shape:${s}`,
@@ -174,7 +174,21 @@ test('RokGrokBotMark and RokGrokBotMarkMirror preserve mirror DOM structure, sha
   assert.equal(mirrorTree.props['data-rokbot-avatar-shape'], 'heart');
 
   assert.equal(context.rokResolveShapePathD('star'), 'M 10 10 L 90 10 L 50 90 Z');
-  assert.deepEqual(shapes, ['shape:star']);
+  assert.deepEqual(shapes, [['inner:shape:star', 'shape:star']]);
+});
+
+test('rokAvatarParse defaults to official on Android/Web (rokbot-android) and chassis on Desktop', () => {
+  const { context: desktopCtx } = load();
+  assert.equal(desktopCtx.rokAvatarParse(null).style, 'chassis');
+
+  const classes = new Set(['rokbot-android']);
+  const { context: webCtx } = load({
+    extra: {
+      document: { documentElement: { classList: { contains: c => classes.has(c) } } },
+    },
+  });
+  assert.equal(webCtx.rokAvatarParse(null).style, 'official');
+  assert.equal(webCtx.rokAvatarParse('{"style":"chassis"}').style, 'chassis');
 });
 
 test('a Bot without its own colour takes the theme ink, as the official GrokBotMark does', () => {

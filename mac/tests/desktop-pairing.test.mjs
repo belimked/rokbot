@@ -451,3 +451,37 @@ test('desktop credentialStore saves multiple accounts with encrypted tokens, swi
   assert.equal(await store.load(), null);
   assert.equal((await store.listAccounts()).length, 1);
 });
+
+test('desktop pair allocates distinct clientDeviceId for keepPrevious and preserves clientDeviceId in store', async t => {
+  const requests = [];
+  const fetcher = async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    requests.push({ url, body });
+    return new Response(JSON.stringify({
+      deviceId: `dev-${requests.length}`,
+      token: `tok-${requests.length}-0123456789abcdef`,
+      gatewayUrl: server,
+      user: { id: `u-${body.username || 'admin'}`, username: body.username || 'admin', displayName: body.username || 'Admin', role: 'member' },
+    }), { status: 201, headers: { 'content-type': 'application/json' } });
+  };
+
+  const first = await connection.pair(server, 'pass1', fetcher, { mode: 'password', username: 'admin' });
+  const second = await connection.pair(server, 'pass2', fetcher, { mode: 'password', username: 'huihui', keepPrevious: true });
+  const reused = await connection.pair(server, 'pass3', fetcher, { mode: 'password', username: 'huihui', keepPrevious: true, clientDeviceId: second.clientDeviceId });
+
+  assert.equal(requests[0].body.clientDeviceId, connection.clientDeviceId());
+  assert.match(second.clientDeviceId, /^desktop-acct-[0-9a-f]{24}$/);
+  assert.notEqual(second.clientDeviceId, requests[0].body.clientDeviceId);
+  assert.equal(reused.clientDeviceId, second.clientDeviceId);
+  assert.equal(requests[1].body.clientDeviceId, second.clientDeviceId);
+  assert.equal(requests[2].body.clientDeviceId, second.clientDeviceId);
+
+  const profile = await mkdtemp(path.join(tmpdir(), 'rokbot-cid-store-'));
+  t.after(() => rm(profile, { recursive: true, force: true }));
+  const storage = { isEncryptionAvailable: () => true, encryptString: s => Buffer.from(`enc:${s}`), decryptString: b => b.toString().replace(/^enc:/, '') };
+  const store = connection.credentialStore(profile, storage);
+  const id2 = await store.saveAccount({ ...second, publicServer: server, preferTailcat: false });
+  const listed = await store.listAccounts();
+  assert.equal(listed.find(a => a.id === id2).clientDeviceId, second.clientDeviceId);
+  assert.equal((await store.loadAccount(id2)).clientDeviceId, second.clientDeviceId);
+});

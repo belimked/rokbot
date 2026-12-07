@@ -2803,9 +2803,11 @@ export async function createSelfHostServer(options = {}) {
             if (value?.channel === "forever-box" && userPermissionsFor(found).virtualComputer === false) {
               return null;
             }
+            const subIsPrimary = (userId ?? PRIMARY_USER_ID) === tenants.primaryUserId;
             const scoped = scopeEventFrame(value, {
               canAccess: (id) => canAccessAgent(userId, id),
-              isPrimary: (userId ?? PRIMARY_USER_ID) === tenants.primaryUserId,
+              isPrimary: subIsPrimary,
+              userOverrides: subIsPrimary ? null : tenants.userHostSettings(userId ?? PRIMARY_USER_ID),
             });
             if (scoped === null) return null;
             return rewriteSharingUrls(tickets.rewrite(redactFields(scoped, vault.redactor()), found.id, vncOrigin), mainOrigin);
@@ -2891,8 +2893,9 @@ export async function createSelfHostServer(options = {}) {
         const saved = await tenants.saveUserHostSettings(callerId, input, USER_SCOPED_HOST_SETTINGS_KEYS);
         const hostBase = await internalHostClient(hostUrl, internalToken)("getHostSettings", {}).catch(() => ({}));
         const merged = scopeHostSettingsForUser(
-          { ...(hostBase && typeof hostBase === "object" ? hostBase : {}), ...saved },
+          hostBase && typeof hostBase === "object" ? hostBase : {},
           (id) => canAccessAgent(userId, id),
+          { isPrimary: false, userOverrides: saved },
         );
         return sendJson(response, 200, merged);
       }
@@ -3021,15 +3024,11 @@ export async function createSelfHostServer(options = {}) {
           return value.filter((item) => typeof item?.agentId === "string" && canSee(item.agentId));
         }
         if (rpcMethod === "getHostSettings") {
-          const base = scopeHostSettingsForUser(value, canSee);
-          const overrides = tenants.userHostSettings(callerId);
-          if (overrides && Object.keys(overrides).length > 0) {
-            return scopeHostSettingsForUser(
-              { ...(base && typeof base === "object" ? base : {}), ...overrides },
-              canSee,
-            );
-          }
-          return base;
+          const isPrimary = callerId === tenants.primaryUserId;
+          return scopeHostSettingsForUser(value, canSee, {
+            isPrimary,
+            userOverrides: isPrimary ? null : tenants.userHostSettings(callerId),
+          });
         }
         if (rpcMethod === "countAgents" && typeof value === "number") {
           return callerId === tenants.primaryUserId

@@ -56,24 +56,26 @@
 
   // Preferred order inside a group.
   const SECTION_ORDER = [
-    'general', 'account', 'appearance', 'theme', 'accent', 'bot', 'bot-color', 'language', 'timezone', 'spell-check',
+    'general', 'account', 'connection', 'appearance', 'theme', 'accent', 'avatar-style', 'list-arrangement',
+    'bot', 'bot-color', 'language', 'timezone', 'voice', 'spell-check',
     'microphone', 'network-debugger', 'hardware-acceleration', 'security', 'passkeys', 'security-keys',
     'selfie', 'input-suggestions',
     'notifications', 'notification-sound-enabled', 'notification-sound', 'proactive-interaction',
     'model', 'usage-and-billing', 'usage', 'plan', 'manage-plan', 'personal-usage', 'usage-limits', 'on-demand',
     'billing', 'usage-breakdown', 'bot-usage', 'cancel-trial', 'usage-resets', 'additional-usage', 'my-plan',
-    'computer', 'your-computer', 'computers', 'manage-devices', 'computer-use', 'bot-computer', 'computer-status',
+    'computer', 'remote-desktop', 'your-computer', 'computers', 'manage-devices', 'computer-use', 'bot-computer', 'computer-status',
     'local-execution', 'egress', 'integrations', 'connected-apps', 'messages', 'messages-send',
     'messages-send-without-asking', 'messages-allowed-recipients', 'update-computer', 'reset-computer',
     'migrate', 'data-sharing', 'import-memory', 'vault', 'permissions', 'threads', 'linked-numbers', 'contacts',
     'reference-photos', 'auto-review', 'auto-review-rules', 'team-bot-link-previews', 'always-ask-rules',
     'allow-without-asking-rules',
-    'update-status', 'updates', 'update-channel', 'automatic-updates', 'bot-updates', 'system', 'about',
+    'update-status', 'updates', 'rokbot-updates', 'update-channel', 'automatic-updates', 'bot-updates', 'system', 'about',
   ];
 
   const GROUP_KEYS = {
     general: [
-      'general', 'account', 'appearance', 'theme', 'accent', 'bot', 'bot-color', 'language', 'timezone', 'spell-check',
+      'general', 'account', 'connection', 'appearance', 'theme', 'accent', 'avatar-style', 'list-arrangement',
+      'bot', 'bot-color', 'language', 'timezone', 'voice', 'spell-check',
       'microphone', 'network-debugger', 'hardware-acceleration', 'hardware-acceleration-restart', 'security',
       'passkeys', 'security-keys', 'selfie', 'input-suggestions',
     ],
@@ -84,7 +86,7 @@
       'cancel-trial', 'usage-resets',
     ],
     computer: [
-      'computer', 'your-computer', 'computers', 'manage-devices', 'computer-use', 'bot-computer',
+      'computer', 'remote-desktop', 'your-computer', 'computers', 'manage-devices', 'computer-use', 'bot-computer',
       'computer-status', 'local-execution', 'egress', 'integrations', 'connected-apps', 'messages',
       'messages-send', 'messages-send-without-asking', 'messages-allowed-recipients', 'update-computer',
       'reset-computer',
@@ -95,7 +97,7 @@
       'allow-without-asking-rules', 'team-bot-connector-preferences', 'team-bot-connector-shared-space-allowlist',
     ],
     about: [
-      'update-status', 'updates', 'update-channel', 'automatic-updates', 'bot-updates', 'system', 'about',
+      'update-status', 'updates', 'rokbot-updates', 'update-channel', 'automatic-updates', 'bot-updates', 'system', 'about',
     ],
   };
 
@@ -564,6 +566,8 @@
     let detectedVirtualSections = new Set(); // 'notifications' | 'model' | 'usage' | 'data'
     let activeVirtualGroup = null;           // 'general' | 'notifications' | 'model' | 'usage' | 'data' | null
     let generalOfficialBtn = null;
+    let pendingRetryTimer = 0;
+    let scrollRetryTimer = 0;
     const isHidden = wasHidden || (el => el.hidden === true || el.hasAttribute?.('hidden') || el.style.display === 'none');
     const win = doc.defaultView || (typeof globalThis.window !== 'undefined' ? globalThis.window : null);
 
@@ -1043,6 +1047,37 @@
       report();
     }
 
+    function findAnchorElement(panel, anchor) {
+      if (!panel || !anchor) return null;
+      const direct = panel.querySelector?.(`[id="sand-setting-${anchor}"]`)
+        || panel.querySelector?.(`[data-setting-anchor="${anchor}"]`)
+        || panel.querySelector?.(`[data-rokbot-section="${anchor}"]`);
+      if (direct) return direct;
+      if (anchor === 'migrate') return panel.querySelector?.('[data-rokbot-migrate-settings="1"]');
+      if (anchor === 'avatar-style') return panel.querySelector?.('.rok-avatar-settings');
+      return null;
+    }
+
+    function scrollAnchorTarget(anchor, attempt = 0) {
+      if (scrollRetryTimer) {
+        win?.clearTimeout?.(scrollRetryTimer);
+        scrollRetryTimer = 0;
+      }
+      if (destroyed || !anchor) return;
+      const panel = panelOf(layoutOf());
+      const targetEl = findAnchorElement(panel, anchor);
+      if (targetEl) {
+        targetEl.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+        return;
+      }
+      if (attempt < 8 && typeof win?.setTimeout === 'function') {
+        scrollRetryTimer = win.setTimeout(() => {
+          scrollRetryTimer = 0;
+          scrollAnchorTarget(anchor, attempt + 1);
+        }, 50);
+      }
+    }
+
     function dispatchTargetFollowUp(target) {
       if (!win || !target) return;
       if (target.section === 'model' && target.agentId) {
@@ -1065,11 +1100,25 @@
           win.dispatchEvent?.(ev);
         } catch {}
       }
+      if (target.action === 'connection') {
+        const fire = () => {
+          try { win.dispatchEvent?.(new Event('rokbot-local:connect-request')); } catch {}
+        };
+        if (typeof win.requestAnimationFrame === 'function') win.requestAnimationFrame(fire);
+        else fire();
+      }
+      if (target.anchor) {
+        scrollAnchorTarget(target.anchor, 0);
+      }
     }
 
     function applyPendingTarget() {
       const target = win?.__rokbotPendingSettingsTarget;
       if (!target || !layoutOf()) return;
+      if (target.at && Date.now() - target.at > 2500) {
+        win.__rokbotPendingSettingsTarget = null;
+        return;
+      }
       const section = target.section || target.group;
       if (!section) {
         win.__rokbotPendingSettingsTarget = null;
@@ -1077,7 +1126,16 @@
       }
       const hasVirtual = virtualRows.has(section);
       const hasOfficial = [...rows.values()].some(c => c.key === section || (section === 'usage' && /^usage|^plan|^billing/.test(c.key)));
-      if (!hasVirtual && !hasOfficial && !groups.some(g => g.group === section)) return;
+      const hasGroup = groups.some(g => g.group === section);
+      if (!hasVirtual && !hasOfficial && !hasGroup) {
+        if (!pendingRetryTimer && typeof win?.setTimeout === 'function') {
+          pendingRetryTimer = win.setTimeout(() => {
+            pendingRetryTimer = 0;
+            if (!destroyed && win?.__rokbotPendingSettingsTarget && layoutOf()) sync();
+          }, 40);
+        }
+        return;
+      }
       win.__rokbotPendingSettingsTarget = null;
       if (!showSection(section)) showGroup(section);
       dispatchTargetFollowUp(target);
@@ -1092,6 +1150,8 @@
       if (destroyed) return;
       const layout = layoutOf();
       if (!layout) {
+        if (pendingRetryTimer) { win?.clearTimeout?.(pendingRetryTimer); pendingRetryTimer = 0; }
+        if (scrollRetryTimer) { win?.clearTimeout?.(scrollRetryTimer); scrollRetryTimer = 0; }
         const was = status.view;
         status = { view: 'closed', group: null, hidden: false };
         activeVirtualGroup = null;
@@ -1196,6 +1256,8 @@
       },
       destroy() {
         destroyed = true;
+        if (pendingRetryTimer) { win?.clearTimeout?.(pendingRetryTimer); pendingRetryTimer = 0; }
+        if (scrollRetryTimer) { win?.clearTimeout?.(scrollRetryTimer); scrollRetryTimer = 0; }
         win?.removeEventListener?.('rokbot-local:open-settings-target', onOpenSettingsTarget);
         setRootGrouped(false);
         const layout = layoutOf();

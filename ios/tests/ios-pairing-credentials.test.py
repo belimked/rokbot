@@ -84,6 +84,40 @@ int main(void) { @autoreleasepool {
   CHECK([resolved isEqual:@YES]);
   CHECK([RBCanvasOpened.path hasSuffix:@"044e3b41-0828-4466-9f6d-325569f828c6"]);
 
+  // Settings deep-link parsing, normalization, and native RokBot vs RN-native routing
+  CHECK([RBParseSettingsAnchor([NSURL URLWithString:@"grokbot://app/v1/settings?id=usage"]) isEqualToString:@"usage"]);
+  CHECK([RBParseSettingsAnchor([NSURL URLWithString:@"sand://app/v1/settings?id=Input-Suggestions"]) isEqualToString:@"input-suggestions"]);
+  CHECK([RBParseSettingsAnchor([NSURL URLWithString:@"rokbot-local://settings/proactive-interaction"]) isEqualToString:@"proactive-interaction"]);
+  CHECK(RBParseSettingsAnchor([NSURL URLWithString:@"grokbot://app/v1/chat?id=abc"]) == nil);
+
+  CHECK([RBNormalizeLocalURL([NSURL URLWithString:@"rokbot-local://settings/usage"]).absoluteString
+      isEqualToString:@"grokbot://app/v1/settings?id=usage"]);
+
+  CHECK([RBResolveSettingsTargetKey(@"usage") isEqualToString:@"usage"]);
+  CHECK([RBResolveSettingsTargetKey(@"usage-and-billing") isEqualToString:@"usage"]);
+  CHECK([RBResolveSettingsTargetKey(@"model") isEqualToString:@"model"]);
+  CHECK([RBResolveSettingsTargetKey(@"input-suggestions") isEqualToString:@"input-suggestions"]);
+  CHECK([RBResolveSettingsTargetKey(@"migrate") isEqualToString:@"migrate"]);
+  CHECK([RBResolveSettingsTargetKey(@"updates") isEqualToString:@"updates"]);
+  CHECK([RBResolveSettingsTargetKey(@"update-channel") isEqualToString:@"updates"]);
+  CHECK([RBResolveSettingsTargetKey(@"about") isEqualToString:@"about"]);
+  CHECK([RBResolveSettingsTargetKey(@"avatar-style") isEqualToString:@"avatar-style"]);
+  CHECK([RBResolveSettingsTargetKey(@"remote-desktop") isEqualToString:@"computers"]);
+  CHECK([RBResolveSettingsTargetKey(@"notifications") isEqualToString:@"notifications"]);
+  CHECK([RBResolveSettingsTargetKey(@"connection") isEqualToString:@"connection"]);
+  CHECK([RBResolveSettingsTargetKey(@"account") isEqualToString:@"account"]);
+  CHECK(RBResolveSettingsTargetKey(@"theme") == nil);
+  CHECK(RBResolveSettingsTargetKey(@"language") == nil);
+
+  CHECK(RBOpenSettingsURL([NSURL URLWithString:@"grokbot://app/v1/settings?id=usage"]));
+  CHECK(RBOpenSettingsURL([NSURL URLWithString:@"grokbot://app/v1/settings?id=model"]));
+  CHECK(!RBOpenSettingsURL([NSURL URLWithString:@"grokbot://app/v1/settings?id=theme"]));
+
+  __block id settingsResolved = nil;
+  RBRCTOpenURL(nil, NULL, [NSURL URLWithString:@"grokbot://app/v1/settings?id=input-suggestions"],
+               ^(id value) { settingsResolved = value; }, nil);
+  CHECK([settingsResolved isEqual:@YES]);
+
   puts("PASS: RBDeepLinks external URL blocking and scheme normalization");
   return 0;
 } }

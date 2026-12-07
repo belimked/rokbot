@@ -502,7 +502,7 @@ function collectInnerLocals(code, kind, topNames) {
     }
   }
   for (const m of allClean.matchAll(/(?<!\.)\bcatch\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)\s*\{/g)) locals.add(m[1]);
-  for (const m of allClean.matchAll(/\bfunction\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g)) locals.add(m[1]);
+  for (const m of allClean.matchAll(/\bfunction(?:\s*\*\s*|\s+)([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g)) locals.add(m[1]);
   for (const m of allClean.matchAll(/\b([A-Za-z_$][A-Za-z0-9_$]*)\s*=>/g)) locals.add(m[1]);
   for (const m of allClean.matchAll(/\(([^()]{1,120})\)\s*=>/g)) {
     for (const part of splitCommaTopLevel(m[1])) {
@@ -647,7 +647,7 @@ export function parseEsmModule(src) {
         continue;
       }
     }
-    const fnM = /^(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/.exec(trimmed);
+    const fnM = /^(?:async\s+)?function(?:\s*\*\s*|\s+)([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/.exec(trimmed);
     if (fnM) {
       nodes.push({ kind: 'fn', text: trimmed, names: [fnM[1]], order: nodes.length });
       continue;

@@ -840,6 +840,18 @@ ipcMain.handle('rokbot-local:pair', async (event, args) => {
       throw new Error(localText('更改 Host 地址需要重新登录或配对。', 'Sign in or enter a new pairing code to change the Host address.'));
     // Check the keychain before consuming a one-use pairing Key.
     if (!safeStorage.isEncryptionAvailable()) throw new Error(credentialUnavailableText());
+    const existingAccounts = editing ? [] : await store.listAccounts();
+    const requestedUser = typeof args.username === 'string' ? args.username.trim().toLowerCase() : '';
+    const targetPublicServer = explicitTailcat ? '' : normalizeServer(args.server);
+    const matchingExisting = (!editing && requestedUser)
+      ? existingAccounts.find(acc =>
+          acc?.clientDeviceId
+          && typeof acc?.user?.username === 'string'
+          && acc.user.username.trim().toLowerCase() === requestedUser
+          && (explicitTailcat ? acc.tailcat === true : acc.server === targetPublicServer))
+      : null;
+    const reuseClientDeviceId = matchingExisting?.clientDeviceId ?? '';
+    const keepPrevious = !editing && (args.keepPrevious === true || existingAccounts.length > 0);
     let nextTransport;
     let next;
     let reuse = false;
@@ -858,7 +870,13 @@ ipcMain.handle('rokbot-local:pair', async (event, args) => {
             nextTransport.server,
             mode === 'password' ? (args.password ?? args.key) : args.key,
             fetch,
-            { tunneled: true, mode, username: typeof args.username === 'string' ? args.username : '' },
+            {
+              tunneled: true,
+              mode,
+              username: typeof args.username === 'string' ? args.username : '',
+              keepPrevious,
+              clientDeviceId: reuseClientDeviceId,
+            },
           ),
           ...nextTransport,
           preferTailcat: true,
@@ -866,7 +884,7 @@ ipcMain.handle('rokbot-local:pair', async (event, args) => {
         await store.saveAccount(next);
       } catch (error) { if (!reuse) await nextTransport.close(); throw error; }
     } else {
-      const publicServer = normalizeServer(args.server);
+      const publicServer = targetPublicServer;
       let creds;
       if (editing) {
         if (config !== saved) throw new Error(localText('连接已更改，请重试。', 'Connection changed. Try again.'));
@@ -878,7 +896,13 @@ ipcMain.handle('rokbot-local:pair', async (event, args) => {
           publicServer,
           mode === 'password' ? (args.password ?? args.key) : args.key,
           fetch,
-          { tunneled: false, mode, username: typeof args.username === 'string' ? args.username : '' },
+          {
+            tunneled: false,
+            mode,
+            username: typeof args.username === 'string' ? args.username : '',
+            keepPrevious,
+            clientDeviceId: reuseClientDeviceId,
+          },
         );
       }
       nextTransport = await resolveTransportWithFallback({
@@ -914,7 +938,7 @@ ipcMain.handle('rokbot-local:accounts-switch', async (event, payload) => {
   if (!accountId) return { ok: false, error: localText('请选择要切换的账号。', 'Select an account to switch to.') };
   try {
     const saved = await store.loadAccount(accountId);
-    const nextTransport = saved.publicServer
+    let nextTransport = saved.publicServer
       ? await resolveTransportWithFallback({
           address: saved.publicServer,
           tryTailcat: saved.preferTailcat !== false,
@@ -927,8 +951,20 @@ ipcMain.handle('rokbot-local:accounts-switch', async (event, payload) => {
     try {
       await verifyDevice(nextTransport.server, saved);
     } catch (error) {
-      await nextTransport.close();
-      throw error;
+      const authRejected = error?.statusCode === 401 || error?.statusCode === 403;
+      if (!authRejected && nextTransport.tailcat === true && saved.publicServer) {
+        await nextTransport.close();
+        nextTransport = await openTransport(saved.publicServer, false, { binary: transportBinary });
+        try {
+          await verifyDevice(nextTransport.server, saved);
+        } catch (fallbackError) {
+          await nextTransport.close();
+          throw fallbackError;
+        }
+      } else {
+        await nextTransport.close();
+        throw error;
+      }
     }
     await store.switchAccount(accountId);
     const next = { ...saved, ...nextTransport };

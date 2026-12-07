@@ -12,6 +12,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Noncommercial%201.0-f59e0b?style=flat-square" alt="License: RokBot Noncommercial License 1.0" /></a>
   <a href="docs/clients.en.md"><img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android%20%7C%20Web-111827?style=flat-square" alt="Platforms: macOS, Windows, Linux, iOS, Android, Web" /></a>
   <a href="#quick-start"><img src="https://img.shields.io/badge/Deploy-Docker%20Compose-0ea5e9?style=flat-square" alt="Deploy: Docker Compose" /></a>
+  <a href="https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT"><img src="https://img.shields.io/badge/HarmonyOS%20NEXT-Community%20Beta-0a59f7?style=flat-square" alt="HarmonyOS NEXT: Community Client (Beta)" /></a>
 </p>
 
 <p align="center">
@@ -69,7 +70,8 @@ A few settings decide the footprint directly. They live in `~/rokbot/.env`, whic
 | `ROKBOT_LISTEN_ADDRESS` | `127.0.0.1` | Set it to the server's LAN address when other devices should connect; behind a firewall `0.0.0.0` works, but published Docker ports bypass ufw |
 | `ROKBOT_BOX_SHM_SIZE` | `1gb` | Raise it when Bots drive a browser or other heavy desktop work, otherwise Chrome tends to crash |
 | `ROKBOT_BOX_MEM_LIMIT` | `0` (unlimited) | Cap the execution desktop, for example `4g`, when the machine also runs other things |
-| `ROKBOT_PUBLIC_URL` / `ROKBOT_WEB_PUBLIC_URL` | empty | The address clients should use; `init --public-url` usually writes these |
+| `ROKBOT_PUBLIC_URL` | empty | The address clients should use; `init --public-url` writes it |
+| `ROKBOT_WEB_PUBLIC_URL` | empty | The web client's own address. It must differ from `ROKBOT_PUBLIC_URL`, and `--public-url` does not write it. When the web client is opened through an HTTPS reverse proxy (Tailscale Serve included), set it to the web client's address in the browser (no path; `init --web-public-url` writes it); otherwise web sign-in fails with 403 "Use the web client sign-in page" |
 | `TZ` | `Asia/Singapore` | Set your own zone, for example `Asia/Shanghai` |
 
 There is no `ROKBOT_BOX_CPU_LIMIT`; to limit CPU, add `cpus` to the `box` service in `host/release/compose.yaml`.
@@ -176,11 +178,13 @@ More options, offline installs and split deployments are in the [Deployment Guid
 | Linux (x64 / arm64) | `node linux/patchers/desktop/patch.mjs --arch x64` | `.deb`, `.tar.gz` and a portable folder go to `linux/output/`; use `--arch arm64` for arm64 |
 | Android | `node android/release/patch-android.mjs --input-apk <official.xapk> --output-apk <output.apk> --dev-signing --keystore <your key file>` | Bring the official package yourself; the key file is created if it does not exist, and later upgrades must use the same one |
 | iOS | `python3 ios/release/patch-ios.py --input <decrypted.ipa> --output <new folder> --bundle-id dev.rokbot.local` | Bring a decrypted official IPA yourself, then sign and install the output with your own certificate |
+| HarmonyOS NEXT (Community · Beta) | See [RokBot-for-HarmonyOS-NEXT](https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT) (DevEco Studio auto-signing or `ohpm` + `hvigorw` + `hdc`) | Community-maintained pure native client (ArkTS / API 26, no official package needed); core features work with unmodified Host, optional `host-patch/` unlocks full capabilities |
 
 - Without `--source`, the desktop and web tools download the pinned official installer and verify its size and SHA-256. The desktop tools need Node.js 22.12+.
 - You supply the official Android and iOS packages yourself: the Android package can be obtained from [APKPure](https://apkpure.com/grok-bot/ai.x.grok.bot) and the iOS package (IPA) from [IPA Filezone](https://ipafilezone.com/app/x-corp/grok-bot/6794501026).
 - Once a client is installed, create a 6-digit pairing code under **Computers & devices → Devices & pairing** in the admin console and enter the Host address and the code in the client.
 - Later upgrades can go through the Host: the admin uploads the new installer under **Client updates** and publishes it. Paired desktop and Android clients then check, verify and upgrade by themselves; iOS installs through `itms-services` or an AltStore / SideStore source.
+- **HarmonyOS NEXT (Community-maintained):** Independently maintained by `@qq124414` ([GitHub repo](https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT) · [LINUX DO post](https://linux.do/t/topic/3313512)) as a pure native ArkTS client (API 26) supporting phones, foldables, and tablets without any official binary. Currently in Beta (aligned with the 2026-11-30 1.27.0 baseline); for personal devices, clone in DevEco Studio (HarmonyOS SDK 26) with automatic signing enabled. Core chat and management features work directly against an unmodified Host, while enhanced capabilities (QR pairing, inline VNC, Huawei Push Kit, self-hosted `.hap` updates, etc.) require that repo's optional `host-patch/`. Back up your Host data before testing, and report issues or PRs in that repository.
 
 Supported official versions, per-platform options and signing details are in [Getting the Clients](docs/clients.en.md).
 <!-- clients:end -->
@@ -517,7 +521,7 @@ Join link: [Join the rokbot community group](https://qun.qq.com/universal-share/
 
 ## Acknowledgements
 
-RokBot builds on [ProkBot](https://gitee.com/ahaduoduoduo/ProkBot) and [ferretgeek/prokbot-plus](https://github.com/ferretgeek/prokbot-plus), and drew on `rakazo`'s work on self-hosted deployment. Our thanks to all of them. Friends: [LINUX DO](https://linux.do).
+RokBot builds on [ProkBot](https://gitee.com/ahaduoduoduo/ProkBot) and [ferretgeek/prokbot-plus](https://github.com/ferretgeek/prokbot-plus), and drew on `rakazo`'s work on self-hosted deployment. Our thanks to all of them, and to `@qq124414` for independently maintaining the community HarmonyOS NEXT native client [RokBot-for-HarmonyOS-NEXT](https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT). Friends: [LINUX DO](https://linux.do).
 
 ## Disclaimer
 

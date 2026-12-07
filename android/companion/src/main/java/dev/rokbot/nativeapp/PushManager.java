@@ -129,7 +129,7 @@ public class PushManager {
         payload.put("name", HostApiClient.deviceName(mContext));
         payload.put("kind", "desktop");
         payload.put("clientKind", "android");
-        payload.put("clientDeviceId", HostApiClient.clientDeviceId(mContext));
+        payload.put("clientDeviceId", Storage.getActiveClientDeviceId(mContext));
         payload.put("bundleId", mContext.getPackageName());
         payload.put("appVersion", "1.26.0");
         payload.put("pushCapable", true);

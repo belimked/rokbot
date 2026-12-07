@@ -12,6 +12,7 @@ export function createVoiceEditor({ api, toast, busy }) {
   const library = $('#voice-library'), libraryLoad = $('#voice-library-load'), libraryNext = $('#voice-library-next');
   const candidatesRoot = $('#voice-candidates');
   let candidates = [];
+  const catalogNames = new Map(); // 「读取音色」搜索结果：音色 ID → 名称
   const previewState = { key: null, label: '', loading: false, playing: false, sampleRate: null, abort: null, runId: 0 };
 
   $('#voice-library-language').value = locale.startsWith('zh') ? 'zh' : 'en';
@@ -273,6 +274,14 @@ export function createVoiceEditor({ api, toast, busy }) {
   function showCandidate(entry) {
     const current = entry ? structuredClone(entry) : { id: clientId('voice'), name: '', provider: fields.provider.value,
       referenceId: '', voice: '', keywords: [], languages: [] };
+    if (!entry) {
+      // 新建候选音色时默认带上当前默认音色 ID；该 ID 来自「读取音色」搜索结果时一并带上名称。
+      const fish = fields.provider.value === 'fish';
+      const defaultVoice = (fish ? fields.referenceId.value : fields.voice.value).trim();
+      if (fish) current.referenceId = defaultVoice; else current.voice = defaultVoice;
+      const searched = fish ? catalogNames.get(defaultVoice) : undefined;
+      if (searched) current.name = searched;
+    }
     const dialog = document.createElement('dialog'); dialog.className = 'dialog';
     const providerOptions = '<option value="fish">Fish Audio</option><option value="openai">OpenAI 兼容</option>';
     dialog.innerHTML = html(`<form><div class="dialog-head"><h2>${entry ? '编辑候选音色' : '添加候选音色'}</h2><button type="button" data-close class="icon-btn" aria-label="关闭">${iconButton('close', t('关闭')).innerHTML}</button></div>
@@ -453,6 +462,7 @@ export function createVoiceEditor({ api, toast, busy }) {
           apiKeySource: fields.reuseKey.checked ? 'speech' : 'own', clearApiKey: fields.clearApiKey.checked },
       } });
       catalogPage = data.page;
+      for (const voice of data.voices) catalogNames.set(voice.id, voice.name);
       library.replaceChildren(new Option(t('选择音色'), ''), ...data.voices.map(voice => new Option(voice.name, voice.id)));
       library.value = fields.referenceId.value;
       $('#voice-library-results').hidden = false; libraryNext.hidden = !data.hasMore;
@@ -494,7 +504,7 @@ export function createVoiceEditor({ api, toast, busy }) {
     load,
     setAsrConfigured(value) { asrConfigured = Boolean(value); updateGuide(); },
     reset() {
-      loaded = false; saved = undefined; dirty = false; asrConfigured = false; candidates = [];
+      loaded = false; saved = undefined; dirty = false; asrConfigured = false; candidates = []; catalogNames.clear();
       stopPreview(); form.reset(); candidatesRoot.replaceChildren(); controls();
     },
   };

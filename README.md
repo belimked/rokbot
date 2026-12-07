@@ -12,6 +12,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Noncommercial%201.0-f59e0b?style=flat-square" alt="License: RokBot Noncommercial License 1.0" /></a>
   <a href="docs/clients.md"><img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20iOS%20%7C%20Android%20%7C%20Web-111827?style=flat-square" alt="Platforms: macOS, Windows, Linux, iOS, Android, Web" /></a>
   <a href="#快速开始"><img src="https://img.shields.io/badge/Deploy-Docker%20Compose-0ea5e9?style=flat-square" alt="Deploy: Docker Compose" /></a>
+  <a href="https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT"><img src="https://img.shields.io/badge/HarmonyOS%20NEXT-Community%20Beta-0a59f7?style=flat-square" alt="HarmonyOS NEXT: 社区客户端（Beta）" /></a>
 </p>
 
 <p align="center">
@@ -69,7 +70,8 @@
 | `ROKBOT_LISTEN_ADDRESS` | `127.0.0.1` | 局域网其他设备要连时改成服务器的局域网 IP；经防火墙暴露可以用 `0.0.0.0`，但 Docker 发布的端口会绕过 ufw |
 | `ROKBOT_BOX_SHM_SIZE` | `1gb` | Bot 在桌面里跑浏览器等重负载时调大，否则 Chrome 容易崩 |
 | `ROKBOT_BOX_MEM_LIMIT` | `0`（不限） | 机器上还跑别的东西时给执行桌面设上限，比如 `4g`，防止它吃掉整台机器 |
-| `ROKBOT_PUBLIC_URL` / `ROKBOT_WEB_PUBLIC_URL` | 空 | 客户端要填的对外地址，一般 `init --public-url` 时一起写入 |
+| `ROKBOT_PUBLIC_URL` | 空 | 客户端要填的对外地址，`init --public-url` 写入 |
+| `ROKBOT_WEB_PUBLIC_URL` | 空 | 网页版自己的对外地址，必须和 `ROKBOT_PUBLIC_URL` 不同，`--public-url` 不会写入它。经 HTTPS 反向代理（包括 Tailscale Serve）打开网页版时，要设成浏览器里网页版的地址（不带路径，`init` 时用 `--web-public-url` 写入），否则网页版登录会返回 403「请从网页版登录页操作」 |
 | `TZ` | `Asia/Singapore` | 改成自己的时区，例如 `Asia/Shanghai` |
 
 没有 `ROKBOT_BOX_CPU_LIMIT` 这类变量，要限 CPU 就在 `host/release/compose.yaml` 的 `box` 服务上加 `cpus`。
@@ -176,11 +178,13 @@ rokbot --version
 | Linux（x64 / arm64） | `node linux/patchers/desktop/patch.mjs --arch x64` | `.deb`、`.tar.gz` 和便携目录输出到 `linux/output/`，arm64 用 `--arch arm64` |
 | Android | `node android/release/patch-android.mjs --input-apk <原版.xapk> --output-apk <输出.apk> --dev-signing --keystore <你的密钥文件>` | 需要自备原版安装包；密钥文件不存在时自动创建，以后升级要用同一个 |
 | iOS | `python3 ios/release/patch-ios.py --input <已解密.ipa> --output <新目录> --bundle-id dev.rokbot.local` | 需要自备已解密的原版 IPA，生成后用你自己的证书签名安装 |
+| HarmonyOS NEXT（社区版 · Beta） | 见 [RokBot-for-HarmonyOS-NEXT](https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT)（DevEco Studio 自动签名或 `ohpm` + `hvigorw` + `hdc` 构建） | 社区独立维护的纯鸿蒙原生客户端（ArkTS / API 26，无需原版安装包）；直连原版 Host 可用核心功能，增强能力可选装其 `host-patch/` |
 
 - 桌面端和网页版不带 `--source` 时，工具会自动下载锁定版本的官方安装包并校验大小和 SHA-256；桌面端需要 Node.js 22.12+。
 - Android 和 iOS 的原版安装包要自己准备：安卓可从 [APKPure](https://apkpure.com/grok-bot/ai.x.grok.bot) 获取，iOS（IPA）可从 [IPA Filezone](https://ipafilezone.com/app/x-corp/grok-bot/6794501026) 获取。
 - 装好后，在管理页「电脑与设备 → 设备与配对」创建 6 位配对码，在客户端里填 Host 地址和配对码即可接入。
 - 之后的升级可以交给 Host：管理员把新安装包上传到管理页「客户端更新」并发布，已配对的桌面端和安卓会自动检查、校验并升级，iOS 通过 `itms-services` 或 AltStore / SideStore 源安装。
+- **HarmonyOS NEXT（纯血鸿蒙，社区维护）**：由社区开发者 `@qq124414` 独立开源维护（[GitHub 仓库](https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT) · [LINUX DO 帖子](https://linux.do/t/topic/3313512)），纯原生 ArkTS 实现、无需自备原版安装包，支持手机、折叠屏与平板；当前为 Beta 版（协议参考 2026-11-30 的 1.27.0 基线），个人自用推荐用 DevEco Studio（HarmonyOS SDK 26）开启自动签名一键安装真机，直连原版 Host 即可使用核心对话与管理功能，扫码配对 / 内嵌 VNC / Huawei Push / `.hap` 自托管更新等增强能力需按该仓库说明安装 `host-patch/`。体验前请备份 Host 数据，问题反馈与 PR 请前往该仓库提交。
 
 支持的官方版本、各平台的参数和签名细节见[客户端构建与获取指南](docs/clients.md)。
 <!-- clients:end -->
@@ -296,6 +300,7 @@ rokbot --version
 - **回退缓存与音质平滑**：`VoiceSynthesis` 按服务与模型记住 WAV→PCM 回退结果，流式合并零散音频分片并做 `240 ms` 首包抖动缓冲；音色试听保留原生 WAV 采样率并支持逐条试听。
 - **VAD 滞回与麦克风 AGC**：`VoiceActivity` 采用起音/维持双阈值滞回防止句中截断，ASR 前对轻声非 AGC 录音做保守峰值限幅归一化；Desktop 与 Web 端默认开启浏览器原生 `autoGainControl: true`。
 - **通话栏实时调节与安卓入口**：通话栏齿轮可直接打开语音设置并按 Bot 实时切换音色和语速；安卓 1.27 默认开启语音通话入口。
+- **配置教程**：推荐使用 OpenRouter 接入 Fish Audio 免费语音模型，详细步骤见 [语音通话配置教程（OpenRouter Fish Audio）](docs/voice-call-setup.md)。
 
 <table>
   <tr>
@@ -450,7 +455,7 @@ rokbot --version
 
 </details>
 
-完整功能说明见 [docs/features.md](docs/features.md)，更多截图见 [界面截图](docs/screenshots.md)，最近的更新见 [2026-12-05 更新说明](docs/releases/2026-12-05.md)。
+完整功能说明见 [docs/features.md](docs/features.md)，语音通话配置见 [语音通话配置教程](docs/voice-call-setup.md)，更多截图见 [界面截图](docs/screenshots.md)，最近的更新见 [2026-12-06 更新说明](docs/releases/2026-12-06.md)。
 
 ## 新方向与路线图
 
@@ -492,6 +497,8 @@ rokbot --version
 | [docs/clients.md](docs/clients.md) | 支持版本、各端构建命令与 Host 分发 |
 | [docs/architecture-overview.md](docs/architecture-overview.md) | 架构概览 |
 | [docs/faq.md](docs/faq.md) | 常见问题与分发合规说明 |
+| [docs/voice-call-setup.md](docs/voice-call-setup.md) | 语音通话配置教程（推荐 OpenRouter Fish Audio） |
+| [docs/releases/2026-12-06.md](docs/releases/2026-12-06.md) | 2026-12-06 更新说明（桌面与网页 1.7.4、安卓 `1.27.0-rokbot.11`、iOS 重打、低延迟流式语音与多账号切换） |
 | [docs/releases/2026-12-05.md](docs/releases/2026-12-05.md) | 2026-12-05 更新说明（桌面与网页 1.7.0、流式语音通话与 AGC、任务进度胶囊与主动互动、多租户细粒度权限、Web 移动端对齐） |
 | [docs/releases/2026-12-03.md](docs/releases/2026-12-03.md) | 2026-12-03 更新说明（后台 5 组 24 页导航与视觉升级、多 Box 按 Bot 路由/No-Box、图片与上下文提速、客户端修复） |
 | [docs/releases/2026-12-02.md](docs/releases/2026-12-02.md) | 2026-12-02 更新说明（多租户、Box 三档、Instabox、外部 Tailcat 与客户端修复） |
@@ -517,7 +524,7 @@ rokbot --version
 
 ## 致谢
 
-本项目基于 [ProkBot](https://gitee.com/ahaduoduoduo/ProkBot) 和 [ferretgeek/prokbot-plus](https://github.com/ferretgeek/prokbot-plus) 开发，并受到 `rakazo` 在自托管部署方面工作的启发，在此致谢。友情链接：[LINUX DO](https://linux.do)。
+本项目基于 [ProkBot](https://gitee.com/ahaduoduoduo/ProkBot) 和 [ferretgeek/prokbot-plus](https://github.com/ferretgeek/prokbot-plus) 开发，并受到 `rakazo` 在自托管部署方面工作的启发，在此致谢。感谢社区开发者 `@qq124414` 独立维护纯鸿蒙原生客户端 [RokBot-for-HarmonyOS-NEXT](https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT)。友情链接：[LINUX DO](https://linux.do)。
 
 ## 免责声明
 

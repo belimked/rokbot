@@ -5,6 +5,13 @@
 // preserving 'official' as an in-app switchable option.
 const ROK_AVATAR_STORAGE_KEY = 'rokbot.avatarStyle.v1';
 const ROK_AVATAR_DEFAULT_STYLE = 'chassis';
+function rokDefaultAvatarStyle() {
+  try {
+    const cls = globalThis.document?.documentElement?.classList;
+    if (cls?.contains?.('rokbot-android') || cls?.contains?.('rokbot-phone')) return 'official';
+  } catch {}
+  return ROK_AVATAR_DEFAULT_STYLE;
+}
 const ROK_AVATAR_STYLES = [
   { id: 'chassis', zh: '机甲灵偶', en: 'RokBot Chassis', descZh: '全形状兼容 + 脉冲信号灯', descEn: 'Shape-aware + pulse beacon', defaultColor: 'cyan', previewShape: 'blob' },
   { id: 'antenna', zh: '双天线波波', en: 'Twin Antenna', descZh: '弹性双天线 + 玻璃面罩', descEn: 'Spring antennas + glass visor', defaultColor: 'violet', previewShape: 'cloud' },
@@ -54,7 +61,9 @@ function rokResolveShapePathD(rawShape) {
   try {
     if (typeof xbt === 'function' && typeof qr === 'function' && typeof WW === 'function') {
       const body = qr(key);
-      const built = xbt(body, WW(body), 100, typeof va === 'number' ? va : undefined);
+      const fillVal = typeof va === 'number' ? va : undefined;
+      const fill = typeof VW === 'function' ? VW(body, fillVal) : fillVal;
+      const built = xbt(WW(body), body, 100, fill);
       if (typeof built?.body === 'string' && built.body) d = built.body;
     }
   } catch {}
@@ -80,12 +89,13 @@ function rokAvatarParse(raw) {
   if (typeof raw === 'string' && rokAvatarIsValidStyle(raw.trim())) {
     return { style: raw.trim() };
   }
+  const fallback = rokDefaultAvatarStyle();
   try {
     const parsed = JSON.parse(raw ?? 'null');
-    const style = rokAvatarIsValidStyle(parsed?.style) ? parsed.style : ROK_AVATAR_DEFAULT_STYLE;
+    const style = rokAvatarIsValidStyle(parsed?.style) ? parsed.style : fallback;
     return { style };
   } catch {
-    return { style: ROK_AVATAR_DEFAULT_STYLE };
+    return { style: fallback };
   }
 }
 

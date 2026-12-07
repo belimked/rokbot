@@ -16,6 +16,7 @@ This repository does not provide client installers. Each client is obtained as s
 | Web | Browser; can be added to the home screen | Interface from Windows 1.3.0 (recommended); 1.2.3 and 0.71.2 also accepted | Build the bundle yourself and upload it to your Host | [`web/README.en.md`](../web/README.en.md) |
 | Android | Native APK (arm64-v8a) | 1.26.0 (build 3212) | Build it yourself / From your Host | [`android/README.en.md`](../android/README.en.md) |
 | iOS | IPA; bring your own decrypted official IPA | 1.27.0 (29519); 1.26.0 and 1.16.0 also accepted | Build and sign it yourself / From your Host | [`ios/README.en.md`](../ios/README.en.md) |
+| HarmonyOS NEXT (Community · Beta) | Pure native HAP (ArkTS / API 26; phone / foldable / tablet / 2-in-1) | No official package required (protocol based on 2026-11-30 / 1.27.0 baseline) | Community-maintained; build with DevEco Studio auto-signing | [Guide below](#community-maintained-client-harmonyos-next-beta) · [Community repo](https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT) |
 | Linux server | Docker: `host` (amd64 / arm64) and `box` (amd64) | Host baseline `7891cb0` | Build the images from source (default) / Image mode (bring your own images) | [`host/README.en.md`](../host/README.en.md) |
 
 See [Getting the clients](#getting-the-clients) below for both methods.
@@ -122,3 +123,40 @@ The administrator of a Host can publish the installers they built to the devices
    - iOS apps cannot replace themselves, so iOS installs through `itms-services` (HTTPS required), an AltStore / SideStore source, or by downloading the IPA and handing it to a signing tool.
 
 For the first install the client is not yet paired with the Host. How the installer reaches users is decided by, and is the responsibility of, the administrator of each Host. Publishing and API details are in [`docs/AGENT_DEPLOY.en.md`](AGENT_DEPLOY.en.md#5-publishing-signed-4-platform-releases--incremental-updates), and compliance notes are in [`docs/faq.en.md`](faq.en.md#distribution--compliance).
+
+### Community-Maintained Client: HarmonyOS NEXT (Beta)
+
+> [!NOTE]
+> This client is independently maintained in open source by community contributor `@qq124414` at [qq124414/RokBot-for-HarmonyOS-NEXT](https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT) (release post: [LINUX DO · topic/3313512](https://linux.do/t/topic/3313512)) under **RokBot Noncommercial License 1.0**. Built 100% natively in ArkTS + ArkUI V2 (HarmonyOS NEXT API 26), it supports phones, foldables, tri-folds, tablets, and 2-in-1 devices and **does not require any third-party closed-source installer**.
+
+#### 1. Building and installing (signing required on retail devices)
+
+Retail HarmonyOS NEXT devices require a valid signature and a debug profile containing the device UDID (or an official store release signature). Option 1 is recommended for personal use:
+
+1. **DevEco Studio automatic signing (recommended)**
+   - Install DevEco Studio with **HarmonyOS SDK `26.0.0` / `26.0.1`**;
+   - Clone and open the community repository: `git clone https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT.git`, and wait for OHPM dependencies to sync;
+   - Enable Developer Options and USB/wireless debugging on your device, then open **File → Project Structure → Project → Signing Configs**, check **Automatically generate signature**, and sign in with your personal Huawei account (if a bundle name conflict occurs, change `bundleName` in `AppScope/app.json5`);
+   - Click **Run (`entry`)** to compile and install directly onto your device.
+2. **CLI build + `hdc` install**
+   - Run `ohpm install --all` and `hvigorw --mode module -p module=entry@default -p product=default -p buildMode=release assembleHap --no-daemon`, then install the signed `.hap` via `hdc install -r`.
+3. **GitHub Actions cloud build**
+   - Fork the community repository and configure your Huawei signing secrets in Actions settings to automatically build signed `.hap` artifacts on pushes or `v*` tags.
+
+#### 2. Host compatibility & optional `host-patch/`
+
+- **Works out of the box with an unmodified RokBot Host:** 6-digit pairing / password login, LAN mDNS discovery, streaming chat, multi-protocol model & scenario routing, input suggestions, multi-Bot group chat, Canvas, library/memory/skills/routines, voice calls & text reader, usage statistics, and Bark / ntfy / Webhook push notifications.
+- **Optional [`host-patch/`](https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT/blob/main/host-patch/README.md) from the community repo (reversible via `--uninstall`):** unlocks 7 HarmonyOS-specific enhancements not yet built into the upstream Host:
+  1. `/admin` pairing QR code and `harmonyos` device identification;
+  2. ArkWeb inline VNC `Origin: null` handshake allowlisting;
+  3. Remote Box `/workspace` ranged file read & HTML preview fallback;
+  4. Credential vault (`/local/vault`) and global auto-approve rules (`/local/auto-approve-rules`);
+  5. **Huawei Push Kit** offline push and foreground SSE suppression;
+  6. `/local/updates/harmony.json` self-hosted `.hap` / `.app` update feed;
+  7. Merging background recovery task status into sub-agent listings.
+
+#### 3. Beta status & known limitations
+
+- **Baseline:** Currently `v0.1.0-beta.1`, aligned with the RokBot 2026-11-30 (Android/iOS 1.27.0) baseline; newer upstream changes after that date are not yet synced.
+- **Networking:** `libRokTailcat.so` is not pre-bundled, so `tailcat://` tunnels are unavailable by default (connect over LAN HTTP or an HTTPS reverse proxy, or cross-compile `libRokTailcat.so` per that repo's instructions).
+- **Backups & feedback:** Back up your Host data volumes (`python3 host/deploy.py backup`) before testing Beta builds, and submit bug reports or PRs to [qq124414/RokBot-for-HarmonyOS-NEXT](https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT).

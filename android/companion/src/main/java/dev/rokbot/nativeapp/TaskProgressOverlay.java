@@ -20,6 +20,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Handler;
@@ -51,10 +52,13 @@ import android.widget.Toast;
 import org.json.JSONObject;
 
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Pattern;
 
 /**
  * Non-invasive native DecorView overlay for Android React Native:
@@ -72,6 +76,9 @@ final class TaskProgressOverlay {
     private static final long POLL_IDLE_MS = 22_000L;
     private static final int OVERLAY_TAG = 0x524b5450; // "RKTP"
     private static final int POPOVER_TAG = 0x524b504f; // "RKPO"
+    private static final Pattern RECEIPT_HEADER_RE = Pattern.compile(
+            "^(?:语音聊天|Voice\\s*(?:call|chat))(?:\\s*[·•·]\\s*\\d{1,2}:\\d{2})?$",
+            Pattern.CASE_INSENSITIVE);
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final ExecutorService IO = Executors.newSingleThreadExecutor(r -> {
@@ -84,6 +91,8 @@ final class TaskProgressOverlay {
     private static final ConcurrentHashMap<String, Long> LAST_FETCH = new ConcurrentHashMap<>();
 
     private static WeakReference<Activity> sActivity = new WeakReference<>(null);
+    private static int sReactTestIdRes = -1;
+    private static boolean sReactTestIdResolved = false;
     private static volatile String sCurrentAgentId = "";
     private static volatile boolean sResumed = false;
     private static volatile boolean sPopoverOpen = false;
@@ -91,6 +100,8 @@ final class TaskProgressOverlay {
     private static long sLastScanAt = 0L;
     private static String sRenderedCapsuleKey = "";
     private static String sLastBotName = "";
+    private static boolean sApplyingShrink = false;
+    private static PillShrinkState sShrinkState = null;
 
     private static final Runnable SCAN = () -> {
         sScanScheduled = false;
@@ -146,6 +157,7 @@ final class TaskProgressOverlay {
         MAIN.removeCallbacks(SCAN);
         MAIN.removeCallbacks(POLL);
         sScanScheduled = false;
+        restoreShrunkPill();
         if (activity != null && activity.getWindow() != null) {
             View decor = activity.getWindow().getDecorView();
             hideOverlay(decor);
@@ -249,6 +261,7 @@ final class TaskProgressOverlay {
         ScreenState screen = inspectScreen(act, decor, topInset);
         if (!screen.botName.isEmpty()) sLastBotName = screen.botName;
         Log.i(TAG, "scan agent=" + agentId + " comp=" + screen.hasComposer + " hdr=" + screen.hasBotHeader
+                + " rightCtrl=" + screen.rightControlLeft
                 + " pill=[" + screen.botPillLeft + "," + screen.botPillTop + "-" + screen.botPillRight + "," + screen.botPillBottom + "]");
 
         if (screen.isSettingsSheet) {
@@ -258,6 +271,11 @@ final class TaskProgressOverlay {
         }
 
         if (screen.isBotProfile) {
+            hideOverlay(decor);
+            removePopoverImmediate(decor);
+            return;
+        }
+        if (screen.isModalOverlay || screen.hasBlockingCallIsland) {
             hideOverlay(decor);
             removePopoverImmediate(decor);
             return;
@@ -299,12 +317,17 @@ final class TaskProgressOverlay {
         boolean hasBotHeader = false;
         boolean isBotProfile = false;
         boolean isSettingsSheet = false;
+        boolean isModalOverlay = false;
+        boolean hasBlockingCallIsland = false;
         String botName = "";
+        View botPillView = null;
+        TextView botTitleView = null;
         int botPillLeft = 0;
         int botPillTop = 0;
         int botPillRight = 0;
         int botPillBottom = 0;
         boolean hasBotPillCandidate = false;
+        View pillCandidateView = null;
         int pillLeft = 0;
         int pillTop = 0;
         int pillRight = 0;
@@ -312,27 +335,90 @@ final class TaskProgressOverlay {
         int rightControlLeft = Integer.MAX_VALUE;
     }
 
+    private static String testIdOf(Context ctx, View v) {
+        if (ctx == null || v == null) return "";
+        if (!sReactTestIdResolved) {
+            sReactTestIdResolved = true;
+            try {
+                sReactTestIdRes = ctx.getResources().getIdentifier("react_test_id", "id", ctx.getPackageName());
+            } catch (Throwable ignored) {}
+        }
+        if (sReactTestIdRes > 0) {
+            Object tag = v.getTag(sReactTestIdRes);
+            if (tag instanceof String) return (String) tag;
+        }
+        Object viewTag = v.getTag();
+        return viewTag instanceof String ? (String) viewTag : "";
+    }
+
     private static ScreenState inspectScreen(Activity act, View root, int topInset) {
         ScreenState st = new ScreenState();
         int screenW = root.getWidth() > 0 ? root.getWidth() : act.getResources().getDisplayMetrics().widthPixels;
-        st.rightControlLeft = screenW - UiChrome.dp(act, 68);
+        int screenH = root.getHeight() > 0 ? root.getHeight() : act.getResources().getDisplayMetrics().heightPixels;
+        st.rightControlLeft = screenW - UiChrome.dp(act, 60);
         int headerMinY = Math.max(0, topInset - UiChrome.dp(act, 6));
         int headerMaxY = topInset + UiChrome.dp(act, 84);
         int[] profileHits = new int[1];
-        walkTree(act, root, st, profileHits, screenW, headerMinY, headerMaxY, 0);
+        walkTree(act, root, st, profileHits, screenW, screenH, headerMinY, headerMaxY, 0);
         if (!st.hasBotHeader && st.hasBotPillCandidate) {
             st.hasBotHeader = true;
             st.botPillLeft = st.pillLeft;
             st.botPillTop = st.pillTop;
             st.botPillRight = st.pillRight;
             st.botPillBottom = st.pillBottom;
+            st.botPillView = st.pillCandidateView;
+            st.botTitleView = findFirstVisibleTextView(st.pillCandidateView);
         }
         st.isBotProfile = !st.isSettingsSheet && profileHits[0] >= 2;
         return st;
     }
 
+    private static TextView findFirstVisibleTextView(View root) {
+        if (root == null || root.getVisibility() != View.VISIBLE || root.getAlpha() <= 0.05f) return null;
+        if (root instanceof TextView && !(root instanceof EditText)) {
+            CharSequence cs = ((TextView) root).getText();
+            if (cs != null && !cs.toString().trim().isEmpty()) return (TextView) root;
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                TextView found = findFirstVisibleTextView(vg.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasVisibleButtonContent(View v) {
+        if (v == null || v.getVisibility() != View.VISIBLE || v.getAlpha() <= 0.05f) return false;
+        if (v.getBackground() != null || v instanceof TextView || v instanceof android.widget.ImageView) {
+            return true;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                View c = vg.getChildAt(i);
+                if (c == null || c.getVisibility() != View.VISIBLE || c.getAlpha() <= 0.05f) continue;
+                if (c.getWidth() <= 0 || c.getHeight() <= 0) continue;
+                if (!(c instanceof ViewGroup) || hasVisibleButtonContent(c)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isSameOrDescendant(View child, View ancestor) {
+        if (child == null || ancestor == null) return false;
+        View cur = child;
+        while (cur != null) {
+            if (cur == ancestor) return true;
+            if (!(cur.getParent() instanceof View)) break;
+            cur = (View) cur.getParent();
+        }
+        return false;
+    }
+
     private static void walkTree(Activity act, View v, ScreenState st, int[] profileHits,
-                                 int screenW, int headerMinY, int headerMaxY, int depth) {
+                                 int screenW, int screenH, int headerMinY, int headerMaxY, int depth) {
         if (v == null || v.getVisibility() != View.VISIBLE || v.getAlpha() <= 0.05f || depth > 64) return;
         Object tag = v.getTag();
         if (Integer.valueOf(OVERLAY_TAG).equals(tag) || Integer.valueOf(POPOVER_TAG).equals(tag)) return;
@@ -341,7 +427,24 @@ final class TaskProgressOverlay {
         if (w <= 0 || h <= 0) return;
         int[] vLoc = new int[2];
         v.getLocationOnScreen(vLoc);
-        if (vLoc[0] + w <= 0 || vLoc[0] >= screenW || vLoc[1] + h <= 0) return;
+        if (vLoc[0] + w <= 0 || vLoc[0] >= screenW || vLoc[1] + h <= 0 || vLoc[1] >= screenH) return;
+
+        String testId = testIdOf(act, v);
+        if ("voice-call-island".equals(testId)) {
+            if (vLoc[1] <= headerMaxY) {
+                if (vLoc[0] >= screenW * 0.55f) {
+                    if (vLoc[0] < st.rightControlLeft) st.rightControlLeft = vLoc[0];
+                } else {
+                    st.hasBlockingCallIsland = true;
+                }
+            }
+            return;
+        }
+        if ("voice-call-head".equals(testId) || "voice-call-toolbar".equals(testId)
+                || "voice-call-settings".equals(testId) || "edit-bot-save".equals(testId)
+                || "voice-call-voice-save".equals(testId)) {
+            st.isModalOverlay = true;
+        }
 
         if (v instanceof EditText) {
             if (v.getHeight() > 0 && v.getWidth() > 0) st.hasComposer = true;
@@ -361,21 +464,23 @@ final class TaskProgressOverlay {
                         profileHits[0]++;
                     }
 
-                    // Locate top-bar Bot name pill: visible text in [headerMinY .. headerMaxY], left of center
-                    if (!st.hasBotHeader && v.getHeight() > 0 && v.getHeight() <= UiChrome.dp(act, 56)
+                    boolean inHeaderBand = vLoc[1] >= headerMinY && vLoc[1] <= headerMaxY;
+                    if (inHeaderBand && RECEIPT_HEADER_RE.matcher(text).matches()) {
+                        st.isModalOverlay = true;
+                    } else if (!st.hasBotHeader && v.getHeight() > 0 && v.getHeight() <= UiChrome.dp(act, 56)
                             && !"<".equals(text) && !"...".equals(text) && !"•••".equals(text)
                             && !text.matches("^\\d{1,2}:\\d{2}$")) {
-                        int[] loc = new int[2];
-                        v.getLocationOnScreen(loc);
-                        if (loc[1] >= headerMinY && loc[1] <= headerMaxY
-                                && loc[0] >= UiChrome.dp(act, 48)
-                                && loc[0] < screenW * 0.65f) {
+                        // Locate top-bar Bot name pill: visible text in [headerMinY .. headerMaxY], left of center
+                        if (inHeaderBand && vLoc[0] >= UiChrome.dp(act, 48)
+                                && vLoc[0] < screenW * 0.65f) {
                             View pill = findBoundingPillAncestor(act, v, screenW);
                             int[] pLoc = new int[2];
                             pill.getLocationOnScreen(pLoc);
-                            if (pLoc[0] + pill.getWidth() < screenW * 0.78f) {
+                            if (pLoc[0] + pill.getWidth() <= screenW - UiChrome.dp(act, 44)) {
                                 st.hasBotHeader = true;
                                 st.botName = text;
+                                st.botPillView = pill;
+                                st.botTitleView = (TextView) v;
                                 st.botPillLeft = pLoc[0];
                                 st.botPillTop = pLoc[1];
                                 st.botPillRight = pLoc[0] + pill.getWidth();
@@ -390,18 +495,21 @@ final class TaskProgressOverlay {
         // Geometric fallback for React Native Fabric top-bar Bot identity pill & right controls
         if (v.isClickable() && v.getWidth() >= UiChrome.dp(act, 24) && v.getHeight() >= UiChrome.dp(act, 28)
                 && v.getHeight() <= UiChrome.dp(act, 58)) {
-            int[] loc = new int[2];
-            v.getLocationOnScreen(loc);
-            if (loc[1] >= headerMinY && loc[1] <= headerMaxY) {
-                if (loc[0] >= UiChrome.dp(act, 48) && loc[0] + v.getWidth() <= screenW * 0.72f
+            if (vLoc[1] >= headerMinY && vLoc[1] <= headerMaxY) {
+                if (vLoc[0] >= UiChrome.dp(act, 48) && vLoc[0] + v.getWidth() <= screenW * 0.78f
                         && v.getWidth() >= UiChrome.dp(act, 52) && !st.hasBotPillCandidate) {
                     st.hasBotPillCandidate = true;
-                    st.pillLeft = loc[0];
-                    st.pillTop = loc[1];
-                    st.pillRight = loc[0] + v.getWidth();
-                    st.pillBottom = loc[1] + v.getHeight();
-                } else if (loc[0] >= screenW * 0.72f && v.getWidth() <= UiChrome.dp(act, 68)) {
-                    if (loc[0] < st.rightControlLeft) st.rightControlLeft = loc[0];
+                    st.pillCandidateView = v;
+                    st.pillLeft = vLoc[0];
+                    st.pillTop = vLoc[1];
+                    st.pillRight = vLoc[0] + v.getWidth();
+                    st.pillBottom = vLoc[1] + v.getHeight();
+                } else if (vLoc[0] >= screenW * 0.62f
+                        && v.getWidth() >= UiChrome.dp(act, 28)
+                        && v.getWidth() <= UiChrome.dp(act, 56)
+                        && !isSameOrDescendant(v, st.botPillView)
+                        && hasVisibleButtonContent(v)) {
+                    if (vLoc[0] < st.rightControlLeft) st.rightControlLeft = vLoc[0];
                 }
             }
         }
@@ -418,22 +526,51 @@ final class TaskProgressOverlay {
                 if (cw <= 0 || ch <= 0) continue;
                 int[] cLoc = new int[2];
                 child.getLocationOnScreen(cLoc);
-                if (cLoc[0] + cw <= 0 || cLoc[0] >= screenW) continue;
-                walkTree(act, child, st, profileHits, screenW, headerMinY, headerMaxY, depth + 1);
-                if (isScreenStack) break;
+                int cLeft = cLoc[0];
+                int cTop = cLoc[1];
+                int cRight = cLeft + cw;
+                int cBottom = cTop + ch;
+                if (cRight <= 0 || cLeft >= screenW || cBottom <= 0 || cTop >= screenH) continue;
+                walkTree(act, child, st, profileHits, screenW, screenH, headerMinY, headerMaxY, depth + 1);
+                boolean coversScreen = cw >= screenW * 0.85f && ch >= screenH * 0.72f
+                        && cLeft <= screenW * 0.15f && cRight >= screenW * 0.85f && cTop <= screenH * 0.20f;
+                boolean activeFullScreenContent = st.isModalOverlay || st.isSettingsSheet || st.isBotProfile;
+                if (isScreenStack
+                        || (coversScreen && activeFullScreenContent)
+                        || isOccludingFullScreenChild(child, cw, ch, cLeft, cTop, cRight, screenW, screenH)) {
+                    break;
+                }
             }
         }
+    }
+
+    private static boolean isOccludingFullScreenChild(
+            View child, int cw, int ch, int cLeft, int cTop, int cRight, int screenW, int screenH) {
+        Object tag = child.getTag();
+        if (Integer.valueOf(OVERLAY_TAG).equals(tag) || Integer.valueOf(POPOVER_TAG).equals(tag)) return false;
+        if (cw < screenW * 0.85f || ch < screenH * 0.72f) return false;
+        if (cLeft > screenW * 0.15f || cRight < screenW * 0.85f || cTop > screenH * 0.20f) return false;
+        if (child.getAlpha() < 0.90f) return false;
+        if (child.getClass().getSimpleName().contains("Screen")) return true;
+        if (child.isOpaque()) return true;
+        Drawable bg = child.getBackground();
+        if (bg instanceof ColorDrawable) {
+            return ((ColorDrawable) bg).getAlpha() >= 220;
+        }
+        return bg != null && bg.getOpacity() == PixelFormat.OPAQUE && bg.getAlpha() >= 220;
     }
 
     private static View findBoundingPillAncestor(Activity act, View leaf, int screenW) {
         View cur = leaf;
         int maxH = UiChrome.dp(act, 54);
-        int maxW = Math.round(screenW * 0.66f);
+        int maxW = Math.round(screenW * 0.76f);
         int minLeft = UiChrome.dp(act, 44);
+        int slack = UiChrome.dp(act, 10);
         for (int i = 0; i < 4; i++) {
             if (!(cur.getParent() instanceof View)) break;
             View parent = (View) cur.getParent();
             if (parent.getHeight() <= 0 || parent.getHeight() > maxH || parent.getWidth() > maxW) break;
+            if ((cur.isClickable() || cur.getBackground() != null) && parent.getWidth() > cur.getWidth() + slack) break;
             int[] loc = new int[2];
             parent.getLocationOnScreen(loc);
             if (loc[0] < minLeft) break;
@@ -476,6 +613,7 @@ final class TaskProgressOverlay {
     }
 
     private static void hideOverlay(View decor) {
+        restoreShrunkPill();
         if (decor == null) return;
         View existing = decor.findViewWithTag(OVERLAY_TAG);
         if (existing != null) existing.setVisibility(View.GONE);
@@ -487,6 +625,285 @@ final class TaskProgressOverlay {
         if (decor instanceof ViewGroup) {
             View pop = decor.findViewWithTag(POPOVER_TAG);
             if (pop != null) ((ViewGroup) decor).removeView(pop);
+        }
+    }
+
+    private static final class ShrunkNode {
+        final WeakReference<View> viewRef;
+        final int naturalWidth;
+        int appliedWidth;
+        final int origRightInset;
+        final boolean isTitle;
+        final TextUtils.TruncateAt origEllipsize;
+        final int origMaxLines;
+        final int origMaxWidth;
+
+        ShrunkNode(View view, int naturalWidth, int appliedWidth, int origRightInset,
+                   boolean isTitle, TextUtils.TruncateAt origEllipsize, int origMaxLines, int origMaxWidth) {
+            this.viewRef = new WeakReference<>(view);
+            this.naturalWidth = naturalWidth;
+            this.appliedWidth = appliedWidth;
+            this.origRightInset = origRightInset;
+            this.isTitle = isTitle;
+            this.origEllipsize = origEllipsize;
+            this.origMaxLines = origMaxLines;
+            this.origMaxWidth = origMaxWidth;
+        }
+    }
+
+    private static final class PillShrinkState {
+        final WeakReference<View> pillRef;
+        final WeakReference<TextView> titleViewRef;
+        final String botName;
+        int naturalPillWidth;
+        int appliedPillWidth;
+        View.OnLayoutChangeListener layoutGuard;
+        final List<ShrunkNode> nodes = new ArrayList<>();
+
+        PillShrinkState(View pill, TextView titleView, String botName, int naturalPillWidth, int appliedPillWidth) {
+            this.pillRef = new WeakReference<>(pill);
+            this.titleViewRef = new WeakReference<>(titleView);
+            this.botName = botName;
+            this.naturalPillWidth = naturalPillWidth;
+            this.appliedPillWidth = appliedPillWidth;
+        }
+
+        void detachListener() {
+            View pill = pillRef.get();
+            if (pill != null && layoutGuard != null) {
+                pill.removeOnLayoutChangeListener(layoutGuard);
+            }
+            layoutGuard = null;
+        }
+
+        boolean allMatchAppliedWidth() {
+            for (ShrunkNode n : nodes) {
+                View v = n.viewRef.get();
+                if (v == null || !v.isAttachedToWindow()) return false;
+                if (v.getWidth() != n.appliedWidth) return false;
+            }
+            return true;
+        }
+    }
+
+    private static int resolveNaturalPillWidth(View pill, String botName) {
+        if (pill == null) return 0;
+        PillShrinkState st = sShrinkState;
+        if (st != null && st.pillRef.get() == pill) {
+            String name = botName != null ? botName : "";
+            if (!name.equals(st.botName)) {
+                restoreShrunkPill();
+                return pill.getWidth();
+            }
+            if (pill.getWidth() == st.appliedPillWidth) {
+                return st.naturalPillWidth;
+            }
+            st.detachListener();
+            sShrinkState = null;
+            return pill.getWidth();
+        }
+        restoreShrunkPill();
+        return pill.getWidth();
+    }
+
+    private static List<View> buildPillChain(View pill, TextView titleView) {
+        List<View> chain = new ArrayList<>();
+        if (titleView != null && isSameOrDescendant(titleView, pill)) {
+            List<View> rev = new ArrayList<>();
+            View cur = titleView;
+            while (cur != null) {
+                rev.add(cur);
+                if (cur == pill) break;
+                if (!(cur.getParent() instanceof View)) break;
+                cur = (View) cur.getParent();
+            }
+            for (int i = rev.size() - 1; i >= 0; i--) {
+                chain.add(rev.get(i));
+            }
+        }
+        if (chain.isEmpty()) chain.add(pill);
+        return chain;
+    }
+
+    private static ShrunkNode findMatchingShrunkNode(PillShrinkState prev, View target) {
+        if (prev == null || target == null) return null;
+        for (ShrunkNode n : prev.nodes) {
+            if (n.viewRef.get() == target && target.getWidth() == n.appliedWidth) {
+                return n;
+            }
+        }
+        return null;
+    }
+
+    private static void collectFullBleedBgChildren(Activity act, ViewGroup parent, List<View> chain,
+                                                   PillShrinkState cur, int naturalPillW,
+                                                   List<View> out, int depth) {
+        if (parent == null || depth > 2) return;
+        int minFullW = naturalPillW - UiChrome.dp(act, 6);
+        int maxLeft = UiChrome.dp(act, 4);
+        for (int i = 0; i < parent.getChildCount(); i++) {
+            View child = parent.getChildAt(i);
+            if (child == null || child.getVisibility() != View.VISIBLE) continue;
+            if (chain.contains(child)) {
+                if (child instanceof ViewGroup) {
+                    collectFullBleedBgChildren(act, (ViewGroup) child, chain, cur, naturalPillW, out, depth + 1);
+                }
+                continue;
+            }
+            ShrunkNode old = findMatchingShrunkNode(cur, child);
+            int w = old != null ? old.naturalWidth : child.getWidth();
+            if (child.getLeft() <= maxLeft && w >= minFullW) {
+                out.add(child);
+                if (child instanceof ViewGroup) {
+                    collectFullBleedBgChildren(act, (ViewGroup) child, chain, cur, naturalPillW, out, depth + 1);
+                }
+            }
+        }
+    }
+
+    private static void applyPillShrink(Activity act, View pill, TextView titleView, String botName,
+                                        int naturalPillW, int targetPillW) {
+        if (pill == null || targetPillW <= 0 || naturalPillW <= 0) return;
+        String safeName = botName != null ? botName : "";
+        PillShrinkState cur = sShrinkState;
+        if (cur != null && cur.pillRef.get() == pill && safeName.equals(cur.botName)
+                && cur.titleViewRef.get() == titleView && cur.appliedPillWidth == targetPillW
+                && cur.allMatchAppliedWidth()) {
+            return;
+        }
+        if (cur != null && cur.pillRef.get() != pill) {
+            restoreShrunkPill();
+            cur = null;
+        } else if (cur != null) {
+            cur.detachListener();
+        }
+
+        List<View> chain = buildPillChain(pill, titleView);
+        List<View> bgChildren = new ArrayList<>();
+        if (pill instanceof ViewGroup) {
+            collectFullBleedBgChildren(act, (ViewGroup) pill, chain, cur, naturalPillW, bgChildren, 0);
+        }
+        List<View> targets = new ArrayList<>(chain.size() + bgChildren.size());
+        targets.addAll(chain);
+        targets.addAll(bgChildren);
+
+        int[] pillLoc = new int[2];
+        pill.getLocationOnScreen(pillLoc);
+        int origPillRight = pillLoc[0] + naturalPillW;
+        int pillNewRightOnScreen = pillLoc[0] + targetPillW;
+
+        PillShrinkState next = new PillShrinkState(pill, titleView, safeName, naturalPillW, targetPillW);
+
+        sApplyingShrink = true;
+        try {
+            for (int i = 0; i < targets.size(); i++) {
+                View node = targets.get(i);
+                ShrunkNode old = findMatchingShrunkNode(cur, node);
+                int[] nLoc = new int[2];
+                node.getLocationOnScreen(nLoc);
+
+                int nodeNatW = old != null ? old.naturalWidth : (node == pill ? naturalPillW : node.getWidth());
+                int origRightInset = old != null
+                        ? old.origRightInset
+                        : Math.max(0, origPillRight - (nLoc[0] + nodeNatW));
+                boolean isTitle = (node == titleView);
+                TextUtils.TruncateAt origEllipsize = old != null
+                        ? old.origEllipsize
+                        : (isTitle ? titleView.getEllipsize() : null);
+                int origMaxLines = old != null
+                        ? old.origMaxLines
+                        : (isTitle ? titleView.getMaxLines() : Integer.MAX_VALUE);
+                int origMaxWidth = old != null
+                        ? old.origMaxWidth
+                        : (isTitle ? titleView.getMaxWidth() : Integer.MAX_VALUE);
+
+                int newW;
+                int nh = node.getHeight();
+                if (node == pill) {
+                    newW = targetPillW;
+                    if (nh > 0) {
+                        node.measure(View.MeasureSpec.makeMeasureSpec(newW, View.MeasureSpec.EXACTLY),
+                                View.MeasureSpec.makeMeasureSpec(nh, View.MeasureSpec.EXACTLY));
+                        node.layout(node.getLeft(), node.getTop(), node.getLeft() + newW, node.getBottom());
+                        node.invalidate();
+                        node.invalidateOutline();
+                    }
+                } else if (isTitle) {
+                    int rightInset = Math.min(UiChrome.dp(act, 12), Math.max(UiChrome.dp(act, 8), origRightInset));
+                    newW = Math.min(nodeNatW, Math.max(UiChrome.dp(act, 20), (pillNewRightOnScreen - rightInset) - nLoc[0]));
+                    titleView.setMaxLines(1);
+                    titleView.setEllipsize(TextUtils.TruncateAt.END);
+                    titleView.setMaxWidth(newW);
+                    if (nh > 0) {
+                        titleView.measure(View.MeasureSpec.makeMeasureSpec(newW, View.MeasureSpec.EXACTLY),
+                                View.MeasureSpec.makeMeasureSpec(nh, View.MeasureSpec.EXACTLY));
+                        titleView.layout(titleView.getLeft(), titleView.getTop(), titleView.getLeft() + newW, titleView.getBottom());
+                        titleView.invalidate();
+                    }
+                } else {
+                    newW = Math.min(nodeNatW, Math.max(UiChrome.dp(act, 24), (pillNewRightOnScreen - origRightInset) - nLoc[0]));
+                    if (nh > 0 && newW != node.getWidth()) {
+                        node.measure(View.MeasureSpec.makeMeasureSpec(newW, View.MeasureSpec.EXACTLY),
+                                View.MeasureSpec.makeMeasureSpec(nh, View.MeasureSpec.EXACTLY));
+                        node.layout(node.getLeft(), node.getTop(), node.getLeft() + newW, node.getBottom());
+                        node.invalidate();
+                        node.invalidateOutline();
+                    }
+                }
+                next.nodes.add(new ShrunkNode(node, nodeNatW, newW, origRightInset, isTitle, origEllipsize, origMaxLines, origMaxWidth));
+            }
+        } finally {
+            sApplyingShrink = false;
+        }
+
+        View.OnLayoutChangeListener guard = (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (sApplyingShrink) return;
+            PillShrinkState st = sShrinkState;
+            if (st == null || st.pillRef.get() != v) return;
+            int w = right - left;
+            if (w > 0 && w != st.appliedPillWidth) {
+                st.naturalPillWidth = w;
+                sRenderedCapsuleKey = "";
+                if (sResumed) {
+                    MAIN.removeCallbacks(SCAN);
+                    sScanScheduled = true;
+                    MAIN.post(SCAN);
+                }
+            }
+        };
+        pill.addOnLayoutChangeListener(guard);
+        next.layoutGuard = guard;
+        sShrinkState = next;
+    }
+
+    private static void restoreShrunkPill() {
+        PillShrinkState st = sShrinkState;
+        if (st == null) return;
+        st.detachListener();
+        sShrinkState = null;
+        sApplyingShrink = true;
+        try {
+            for (int i = st.nodes.size() - 1; i >= 0; i--) {
+                ShrunkNode node = st.nodes.get(i);
+                View v = node.viewRef.get();
+                if (v == null || !v.isAttachedToWindow()) continue;
+                if (node.isTitle && v instanceof TextView) {
+                    TextView tv = (TextView) v;
+                    tv.setMaxWidth(node.origMaxWidth);
+                    tv.setMaxLines(node.origMaxLines);
+                    tv.setEllipsize(node.origEllipsize);
+                }
+                int h = v.getHeight();
+                if (h > 0 && node.naturalWidth > 0 && v.getWidth() == node.appliedWidth) {
+                    v.measure(View.MeasureSpec.makeMeasureSpec(node.naturalWidth, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY));
+                    v.layout(v.getLeft(), v.getTop(), v.getLeft() + node.naturalWidth, v.getBottom());
+                    v.invalidate();
+                    v.invalidateOutline();
+                }
+            }
+        } finally {
+            sApplyingShrink = false;
         }
     }
 
@@ -530,29 +947,66 @@ final class TaskProgressOverlay {
                                         ? (zh ? "后台运行中" : "Running")
                                         : (zh ? "推进中" : "Working");
 
+        Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        textPaint.setTypeface(Typeface.DEFAULT_BOLD);
+        textPaint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 11.5f, act.getResources().getDisplayMetrics()));
+        float headlineW = textPaint.measureText(headlineText);
+        textPaint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 9.5f, act.getResources().getDisplayMetrics()));
+        float stateW = textPaint.measureText(stateLabel) + UiChrome.dp(act, 10);
+        int desiredCapsuleW = Math.round(Math.max(headlineW, stateW)) + UiChrome.dp(act, 52);
+        desiredCapsuleW = Math.max(UiChrome.dp(act, 86), Math.min(UiChrome.dp(act, 148), desiredCapsuleW));
+
         int[] decorLoc = new int[2];
         decor.getLocationOnScreen(decorLoc);
         int screenW = decor.getWidth() > 0 ? decor.getWidth() : act.getResources().getDisplayMetrics().widthPixels;
-        int pillLeftInDecor = (screen.botPillRight > 0 ? screen.botPillRight : UiChrome.dp(act, 176)) - decorLoc[0] + UiChrome.dp(act, 8);
+        int rowLeft = (screen.botPillLeft > 0 ? screen.botPillLeft : UiChrome.dp(act, 64)) - decorLoc[0];
+        int rowRight = (screen.rightControlLeft < Integer.MAX_VALUE
+                ? (screen.rightControlLeft - decorLoc[0])
+                : (screenW - UiChrome.dp(act, 60))) - UiChrome.dp(act, 6);
+        int totalRowW = rowRight - rowLeft;
+        int gap = UiChrome.dp(act, 6);
+        int naturalPillW = screen.botPillView != null
+                ? resolveNaturalPillWidth(screen.botPillView, botName)
+                : (screen.botPillRight > screen.botPillLeft ? (screen.botPillRight - screen.botPillLeft) : UiChrome.dp(act, 112));
+        if (naturalPillW <= 0) naturalPillW = UiChrome.dp(act, 112);
+
+        TaskProgressModel.InlineHeaderLayout layout = TaskProgressModel.computeInlineHeaderLayout(
+                totalRowW, gap, naturalPillW, UiChrome.dp(act, 84),
+                desiredCapsuleW, UiChrome.dp(act, 98), UiChrome.dp(act, 86),
+                UiChrome.dp(act, 68), UiChrome.dp(act, 78));
+        if (!layout.fits) {
+            hideOverlay(decor);
+            removePopoverImmediate(decor);
+            return;
+        }
+
+        if (screen.botPillView != null && layout.botPillWidth < naturalPillW - 2) {
+            applyPillShrink(act, screen.botPillView, screen.botTitleView, botName, naturalPillW, layout.botPillWidth);
+        } else {
+            restoreShrunkPill();
+        }
+
         int detectedH = screen.botPillBottom > screen.botPillTop ? (screen.botPillBottom - screen.botPillTop) : 0;
         int pillHeight = detectedH > 0
-                ? Math.max(UiChrome.dp(act, 38), Math.min(UiChrome.dp(act, 46), detectedH))
-                : UiChrome.dp(act, 42);
+                ? Math.max(UiChrome.dp(act, 36), Math.min(UiChrome.dp(act, 44), detectedH))
+                : UiChrome.dp(act, 40);
         int centerYInDecor = (screen.botPillBottom > screen.botPillTop
                 ? (screen.botPillTop + screen.botPillBottom) / 2
                 : (topInset + UiChrome.dp(act, 30))) - decorLoc[1];
         int pillTopInDecor = Math.max(topInset + UiChrome.dp(act, 4), centerYInDecor - pillHeight / 2);
-        int maxAvailW = Math.max(UiChrome.dp(act, 76),
-                (screen.rightControlLeft - decorLoc[0]) - pillLeftInDecor - UiChrome.dp(act, 8));
+        int pillLeftInDecor = rowLeft + layout.botPillWidth + gap;
+        int maxAvailW = layout.capsuleWidth;
 
         String renderKey = agentId + "|" + phase + "|" + captionPhase + "|" + done + "/" + total + "|" + activeSweep
-                + "|" + headlineText + "|" + stateLabel + "|" + pillLeftInDecor + "|" + pillTopInDecor
-                + "|" + pillHeight + "|" + maxAvailW + "|" + p.dark + "|" + sPopoverOpen;
+                + "|" + headlineText + "|" + stateLabel + "|" + layout.botPillWidth + "|" + pillLeftInDecor
+                + "|" + pillTopInDecor + "|" + pillHeight + "|" + maxAvailW + "|" + p.dark + "|" + sPopoverOpen;
         LinearLayout box = ensureContainer(act, decor);
         if (renderKey.equals(sRenderedCapsuleKey) && box.getVisibility() == View.VISIBLE) {
             return;
         }
         sRenderedCapsuleKey = renderKey;
+        Log.i(TAG, "capsule natBotW=" + naturalPillW + " botW=" + layout.botPillWidth
+                + " capW=" + layout.capsuleWidth + " left=" + pillLeftInDecor + " rowRight=" + rowRight);
 
         box.setVisibility(View.VISIBLE);
         box.setGravity(Gravity.START);
@@ -575,6 +1029,14 @@ final class TaskProgressOverlay {
         flp.setMargins(pillLeftInDecor - shadowPad, pillTopInDecor - shadowPad, 0, 0);
         box.setLayoutParams(flp);
 
+        boolean compact = maxAvailW < UiChrome.dp(act, 96);
+        int padH = UiChrome.dp(act, compact ? 7 : 8);
+        int ringSize = UiChrome.dp(act, compact ? 16 : 18);
+        int ringGap = UiChrome.dp(act, compact ? 4 : 5);
+        int chevSize = UiChrome.dp(act, compact ? 8 : 9);
+        int chevGap = UiChrome.dp(act, compact ? 3 : 4);
+        int chromeW = padH * 2 + ringSize + ringGap + chevGap + chevSize;
+
         LinearLayout capsule = new LinearLayout(act);
         capsule.setOrientation(LinearLayout.HORIZONTAL);
         capsule.setGravity(Gravity.CENTER_VERTICAL);
@@ -585,12 +1047,11 @@ final class TaskProgressOverlay {
         capsule.setClipToOutline(false);
         capsule.setElevation(0f);
         capsule.setStateListAnimator(null);
-        capsule.setPadding(UiChrome.dp(act, 9), UiChrome.dp(act, 3), UiChrome.dp(act, 9), UiChrome.dp(act, 3));
+        capsule.setPadding(padH, UiChrome.dp(act, 3), padH, UiChrome.dp(act, 3));
 
-        int ringSize = UiChrome.dp(act, 19);
         AnimatedProgressRingView ring = new AnimatedProgressRingView(act, total > 0 ? (done / (float) total) : (activeSweep ? 0.35f : 1f), phase, activeSweep, p);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ringSize, ringSize);
-        rlp.rightMargin = UiChrome.dp(act, 6);
+        rlp.rightMargin = ringGap;
         capsule.addView(ring, rlp);
 
         // Two-line inner stack: concise task headline on top, state-animated micro-label underneath
@@ -598,7 +1059,7 @@ final class TaskProgressOverlay {
         textStack.setOrientation(LinearLayout.VERTICAL);
         textStack.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
 
-        int maxStackTextW = Math.max(UiChrome.dp(act, 60), Math.min(UiChrome.dp(act, 108), maxAvailW - UiChrome.dp(act, 56)));
+        int maxStackTextW = Math.max(UiChrome.dp(act, 24), maxAvailW - chromeW);
         TextView headlineTv = new TextView(act);
         headlineTv.setText(headlineText);
         headlineTv.setTextColor(p.textPrimary);
@@ -626,7 +1087,7 @@ final class TaskProgressOverlay {
         capTv.setIncludeFontPadding(false);
         capTv.setSingleLine(true);
         capTv.setEllipsize(TextUtils.TruncateAt.END);
-        capTv.setMaxWidth(Math.max(UiChrome.dp(act, 48), maxStackTextW - UiChrome.dp(act, 10)));
+        capTv.setMaxWidth(Math.max(UiChrome.dp(act, 18), maxStackTextW - UiChrome.dp(act, 10)));
         captionRow.addView(capTv, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -638,9 +1099,8 @@ final class TaskProgressOverlay {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         ChevronIconView chev = new ChevronIconView(act, p.textSecondary, sPopoverOpen);
-        int chevSize = UiChrome.dp(act, 10);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(chevSize, chevSize);
-        clp.leftMargin = UiChrome.dp(act, 5);
+        clp.leftMargin = chevGap;
         capsule.addView(chev, clp);
 
         applyTactilePressPhysics(capsule, () -> {

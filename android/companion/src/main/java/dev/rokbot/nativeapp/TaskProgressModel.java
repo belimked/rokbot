@@ -564,4 +564,110 @@ public final class TaskProgressModel {
         if (hasRunningWorker) return snap.workers.size() + (zh ? " 个后台任务" : " active worker(s)");
         return snap.isRunning ? (zh ? "正在处理中…" : "Working…") : "";
     }
+
+    public static final class InlineHeaderLayout {
+        public final boolean fits;
+        public final int botPillWidth;
+        public final int capsuleWidth;
+
+        public InlineHeaderLayout(boolean fits, int botPillWidth, int capsuleWidth) {
+            this.fits = fits;
+            this.botPillWidth = botPillWidth;
+            this.capsuleWidth = capsuleWidth;
+        }
+    }
+
+    public static InlineHeaderLayout computeInlineHeaderLayout(
+            int totalRowW,
+            int gap,
+            int naturalBotPillW,
+            int minBotPillW,
+            int desiredCapsuleW,
+            int minCapsuleW,
+            int ultraMinBotPillW,
+            int ultraMinCapsuleW) {
+        return computeInlineHeaderLayout(
+                totalRowW,
+                gap,
+                naturalBotPillW,
+                minBotPillW,
+                desiredCapsuleW,
+                minCapsuleW,
+                minCapsuleW,
+                ultraMinBotPillW,
+                ultraMinCapsuleW);
+    }
+
+    public static InlineHeaderLayout computeInlineHeaderLayout(
+            int totalRowW,
+            int gap,
+            int naturalBotPillW,
+            int minBotPillW,
+            int desiredCapsuleW,
+            int reservedCapsuleW,
+            int minCapsuleW,
+            int ultraMinBotPillW,
+            int ultraMinCapsuleW) {
+        int g = Math.max(0, gap);
+        int sharedW = totalRowW - g;
+        int natBot = Math.max(0, naturalBotPillW);
+        int minBot = Math.min(natBot, Math.max(0, minBotPillW));
+        int ultraBot = Math.min(minBot, Math.max(0, ultraMinBotPillW));
+        int minCap = Math.max(0, minCapsuleW);
+        int ultraCap = Math.min(minCap, Math.max(0, ultraMinCapsuleW));
+        int desCap = Math.max(minCap, desiredCapsuleW);
+
+        if (natBot <= 0 || sharedW < ultraBot + ultraCap) {
+            return new InlineHeaderLayout(false, natBot, 0);
+        }
+        if (natBot + desCap <= sharedW) {
+            return new InlineHeaderLayout(true, natBot, desCap);
+        }
+        if (sharedW >= minBot + minCap) {
+            int resCap = Math.max(minCap, Math.min(desCap, reservedCapsuleW));
+            int excess = (natBot + desCap) - sharedW;
+            int capFirstTrim = Math.min(excess, Math.max(0, desCap - resCap));
+            excess -= capFirstTrim;
+            int capCur = desCap - capFirstTrim;
+            if (excess == 0) {
+                return new InlineHeaderLayout(true, natBot, capCur);
+            }
+            int botSlack = Math.max(0, natBot - minBot);
+            int capSlack = Math.max(0, capCur - minCap);
+            int totalSlack = botSlack + capSlack;
+            int trimBot = totalSlack > 0 ? Math.round((float) excess * botSlack / totalSlack) : 0;
+            trimBot = Math.max(0, Math.min(botSlack, trimBot));
+            int trimCap = Math.max(0, Math.min(capSlack, excess - trimBot));
+            int rem = excess - trimBot - trimCap;
+            if (rem > 0) {
+                int dBot = Math.min(rem, botSlack - trimBot);
+                trimBot += dBot;
+                rem -= dBot;
+                if (rem > 0) {
+                    int dCap = Math.min(rem, capSlack - trimCap);
+                    trimCap += dCap;
+                }
+            }
+            return new InlineHeaderLayout(true, natBot - trimBot, capCur - trimCap);
+        }
+
+        int extra = sharedW - (ultraBot + ultraCap);
+        int botRoom = Math.max(0, minBot - ultraBot);
+        int capRoom = Math.max(0, minCap - ultraCap);
+        int totalRoom = botRoom + capRoom;
+        int addBot = totalRoom > 0 ? Math.round((float) extra * botRoom / totalRoom) : 0;
+        addBot = Math.max(0, Math.min(botRoom, addBot));
+        int addCap = Math.max(0, Math.min(capRoom, extra - addBot));
+        int rem = extra - addBot - addCap;
+        if (rem > 0) {
+            int dBot = Math.min(rem, botRoom - addBot);
+            addBot += dBot;
+            rem -= dBot;
+            if (rem > 0) {
+                int dCap = Math.min(rem, capRoom - addCap);
+                addCap += dCap;
+            }
+        }
+        return new InlineHeaderLayout(true, ultraBot + addBot, ultraCap + addCap);
+    }
 }

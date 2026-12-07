@@ -1,6 +1,6 @@
 import { rokText } from './i18n.mjs';
 import { normalizePairingCode } from './pairing-code.mjs';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -144,10 +144,15 @@ export function clientDeviceId() {
   return `desktop-${digest}`;
 }
 
-export async function pair(server, credential, fetcher = fetch, { tunneled = false, mode = 'code', username = '' } = {}) {
+export function accountClientDeviceId() {
+  return `desktop-acct-${randomBytes(12).toString('hex')}`;
+}
+
+export async function pair(server, credential, fetcher = fetch, { tunneled = false, mode = 'code', username = '', keepPrevious = false, clientDeviceId: explicitClientDeviceId = '' } = {}) {
   server = normalizeServer(server);
   const byPassword = mode === 'password';
-  const id = clientDeviceId();
+  const trimmedCid = typeof explicitClientDeviceId === 'string' ? explicitClientDeviceId.trim() : '';
+  const id = trimmedCid || (keepPrevious ? accountClientDeviceId() : clientDeviceId());
   let payload;
   let normalizedUsername = '';
   if (byPassword) {
@@ -208,6 +213,7 @@ export async function pair(server, credential, fetcher = fetch, { tunneled = fal
     server,
     deviceId: result.deviceId,
     token: result.token,
+    ...(id !== clientDeviceId() ? { clientDeviceId: id } : {}),
     ...(typeof result.tailcatLink === 'string' && result.tailcatLink ? { tailcatLink: result.tailcatLink } : {}),
     ...(result.user && typeof result.user === 'object' ? { user: result.user } : {}),
   };
@@ -220,7 +226,9 @@ export async function verifyDevice(server, { token, deviceId }, fetcher = fetch)
     const status = await response.json().catch(() => null);
     if (typeof deviceId === 'string' && status?.deviceId === deviceId) return;
   } else await response.body?.cancel();
-  throw new Error(rokText('无法验证此 Host 的设备凭据。', 'Could not verify this device with the Host.'));
+  const err = new Error(rokText('无法验证此 Host 的设备凭据。', 'Could not verify this device with the Host.'));
+  if (!response.ok) err.statusCode = response.status;
+  throw err;
 }
 
 export function accountKeyFor(config) {
@@ -252,6 +260,7 @@ export function credentialStore(profile, safeStorage) {
     };
     if (config.publicServer) record.publicServer = normalizeServer(config.publicServer);
     if (typeof config.preferTailcat === 'boolean') record.preferTailcat = config.preferTailcat;
+    if (typeof config.clientDeviceId === 'string' && config.clientDeviceId.trim()) record.clientDeviceId = config.clientDeviceId.trim();
     if (config.user && typeof config.user === 'object') record.user = config.user;
     if (config.tailcat) {
       record.encryptedNetwork = safeStorage.encryptString(JSON.stringify({
@@ -274,6 +283,7 @@ export function credentialStore(profile, safeStorage) {
       address: network?.tailcat ? tailcatLink(network.address) : normalizeServer(record.server),
       ...(publicServer ? { publicServer } : {}),
       ...(typeof record.preferTailcat === 'boolean' ? { preferTailcat: record.preferTailcat } : {}),
+      ...(typeof record.clientDeviceId === 'string' && record.clientDeviceId.trim() ? { clientDeviceId: record.clientDeviceId.trim() } : {}),
       ...(record.user && typeof record.user === 'object' ? { user: record.user } : {}),
       tailcat: network?.tailcat === true,
       networkIdentity: network?.identity,
@@ -334,6 +344,7 @@ export function credentialStore(profile, safeStorage) {
         out.push({
           id: item.id,
           deviceId: rec.deviceId,
+          clientDeviceId: rec.clientDeviceId ?? '',
           server: rec.publicServer || rec.server || '',
           publicServer: rec.publicServer || '',
           tailcat: Boolean(rec.encryptedNetwork),

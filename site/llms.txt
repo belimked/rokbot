@@ -17,8 +17,9 @@
 - [Features Guide (EN)](https://github.com/hongfaqiu/rokbot/blob/main/docs/features.en.md): English feature documentation.
 - [Deployment Guide (ZH)](https://github.com/hongfaqiu/rokbot/blob/main/docs/deployment.md): `host/deploy.py` flags, LAN/public URL setup, ARM64 / Apple Silicon notes, and model provider setup.
 - [Deployment Guide (EN)](https://github.com/hongfaqiu/rokbot/blob/main/docs/deployment.en.md): English deployment guide.
-- [Clients & Patchers (ZH)](https://github.com/hongfaqiu/rokbot/blob/main/docs/clients.md): Supported baseline versions, local patcher commands for all 6 clients, and Host-hosted delta updates.
-- [Clients & Patchers (EN)](https://github.com/hongfaqiu/rokbot/blob/main/docs/clients.en.md): English client build and distribution guide.
+- [Clients & Patchers (ZH)](https://github.com/hongfaqiu/rokbot/blob/main/docs/clients.md): Supported baseline versions, local patcher commands for all 6 clients, community HarmonyOS NEXT client guide, and Host-hosted delta updates.
+- [Clients & Patchers (EN)](https://github.com/hongfaqiu/rokbot/blob/main/docs/clients.en.md): English client build and distribution guide (including community HarmonyOS NEXT client).
+- [HarmonyOS NEXT Client (Community · Beta)](https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT): Independently maintained pure native ArkTS / API 26 client by `@qq124414` (no official binary needed; optional `host-patch/` unlocks full features).
 - [CLI Reference](https://github.com/hongfaqiu/rokbot/blob/main/docs/cli.md): `rokbot` (`npx rokbot`) commands for doctor, init, up, update, rollback, backup, and client packing.
 
 ## Architecture, Multi-Tenancy & Operations

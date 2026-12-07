@@ -435,6 +435,9 @@ globalThis.__rokbotProfile = Object.freeze({
   setNotify: (id, isEnabled) => gateway.command('setAgentNotifyOnUpdates', { id, isEnabled }),
   // Routines are the Host's automations; `getAgentWorkflows` lists the Bot's skills.
   getAutomations: id => gateway.command('getAgentAutomations', { id }),
+  getModelConfig: () => modelBridge.getModelConfig(),
+  getUsage: id => modelBridge.getUsage(id ? { report: { range: 'today', agent: id, limit: 0 } } : {}),
+  openSettings: () => emit('open-settings', {}),
 });
 installLayoutFixes();
 globalThis.RokBotBrandText?.installBrandTextRebrand?.({ document });
@@ -537,6 +540,7 @@ globalThis.RokBotBotProfile?.installBotProfile?.({
   usage: () => modelBridge.getUsage({}),
   modelConfig: () => modelBridge.getModelConfig(),
   connection: () => window.localBot.connectionStatus(),
+  openSettings: () => emit('open-settings', {}),
   getTaskProgress: id => window.localBot.tasksGet(id),
   getProactiveSettings: () => window.localBot.proactiveSettingsGet(),
   saveProactiveSettings: payload => window.localBot.proactiveSettingsPut(payload),

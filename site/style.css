@@ -1979,6 +1979,9 @@ html.motion .is-visible .usage-bars i { transform: none; }
 .code-wrap { border-color: rgba(255, 255, 255, 0.08); }
 .copy-btn.is-copied { background: #ECECEE; border-color: #ECECEE; color: #111113; }
 .notice-banner { border: 1px solid var(--line-strong); background: var(--surface); border-radius: var(--r-lg); margin-bottom: 24px; }
+.community-banner { margin-top: 24px; margin-bottom: 0; }
+.community-banner a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; transition: text-decoration-color .2s var(--ease); }
+.community-banner a:hover { text-decoration-color: currentColor; }
 .notice-ico { color: var(--ink); }
 .client-card { border-radius: var(--r-xl); padding: 32px; }
 .faq-card { border-radius: var(--r-lg); padding: 24px; transition: border-color .3s var(--ease); }

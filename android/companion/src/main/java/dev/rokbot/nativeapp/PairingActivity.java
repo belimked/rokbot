@@ -63,8 +63,9 @@ public class PairingActivity extends Activity {
     private boolean mTailcatMode = true;
     private boolean mUsePasswordMode = true;
     private boolean mEditingConnection = false;
-    /** "添加新连接": full pairing while another connection stays saved in the history. */
+    /** "添加新连接 / 登录其他账号": full pairing while other saved accounts stay in the history. */
     private boolean mAddingConnection = false;
+    private boolean mKeepPreviousAccount = false;
     private boolean mFromRnModal = false;
     private String mDraftHost = null;
     private String mDraftCode = null;
@@ -111,6 +112,7 @@ public class PairingActivity extends Activity {
             mDraftHost = savedInstanceState.getString("state_host");
             mDraftCode = savedInstanceState.getString("state_code");
             mAddingConnection = savedInstanceState.getBoolean("state_adding", false);
+            mKeepPreviousAccount = savedInstanceState.getBoolean("state_keep_prev", false);
         } else if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_ADD_CONNECTION, false)) {
             mAddingConnection = true;
         }
@@ -184,6 +186,7 @@ public class PairingActivity extends Activity {
         outState.putBoolean("state_pwd_mode", mUsePasswordMode);
         outState.putBoolean("state_editing", mEditingConnection);
         outState.putBoolean("state_adding", mAddingConnection);
+        outState.putBoolean("state_keep_prev", mKeepPreviousAccount);
         if (mHostInput != null && mHostInput.getText() != null) {
             outState.putString("state_host", mHostInput.getText().toString());
         }
@@ -382,7 +385,7 @@ public class PairingActivity extends Activity {
         mNeedsModelBanner.setVisibility(View.GONE);
         root.addView(mNeedsModelBanner);
 
-        root.addView(UiChrome.makeSectionLabel(this, Localize.t(this, "连接历史", "Connection history"), p));
+        root.addView(UiChrome.makeSectionLabel(this, Localize.t(this, "账号与连接历史", "Accounts & connection history"), p));
         root.addView(buildHistoryCard(p, true));
 
         root.addView(UiChrome.makeSectionLabel(this, Localize.t(this, "诊断", "Diagnostics"), p));
@@ -482,7 +485,9 @@ public class PairingActivity extends Activity {
         title.setText(mEditingConnection
                 ? Localize.t(this, "修改 Host 连接", "Edit Host Connection")
                 : (mAddingConnection
-                        ? Localize.t(this, "添加新连接", "Add a connection")
+                        ? (mKeepPreviousAccount
+                                ? Localize.t(this, "登录其他账号", "Sign in another account")
+                                : Localize.t(this, "添加新连接", "Add a connection"))
                         : Localize.t(this, "连接你的 RokBot", "Connect your RokBot")));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -491,9 +496,13 @@ public class PairingActivity extends Activity {
         root.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText(Localize.t(this,
-                "填写 Host 地址，再到 Host 管理页「设备与通知」生成 6 位配对码或输入管理员密码。",
-                "Enter the Host address, then pair automatically with the Host admin password or a six-character pairing code from Devices & Notifications."));
+        sub.setText((mAddingConnection && mKeepPreviousAccount)
+                ? Localize.t(this,
+                        "可直接使用当前 Host 地址登录其他账号，或修改地址连接其他 Host。原账号凭证会保留，可随时切回。",
+                        "Sign in with another account on this Host or enter a different Host. Your current account stays saved.")
+                : Localize.t(this,
+                        "填写 Host 地址，再到 Host 管理页「设备与通知」生成 6 位配对码或输入管理员密码。",
+                        "Enter the Host address, then pair automatically with the Host admin password or a six-character pairing code from Devices & Notifications."));
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         sub.setTextColor(p.textSecondary);
         sub.setPadding(0, 0, 0, UiChrome.dp(this, 16));
@@ -688,7 +697,7 @@ public class PairingActivity extends Activity {
 
         if (!Storage.isPaired(this) && !mEditingConnection && !ConnectionHistory.load(this).isEmpty()) {
             addSpacing(root, 16);
-            root.addView(UiChrome.makeSectionLabel(this, Localize.t(this, "已保存的连接（无需重新配对）", "Saved connections (no pairing needed)"), p));
+            root.addView(UiChrome.makeSectionLabel(this, Localize.t(this, "已保存的账号（点击直接切换）", "Saved accounts (tap to switch)"), p));
             root.addView(buildHistoryCard(p, false));
         }
 
@@ -717,6 +726,7 @@ public class PairingActivity extends Activity {
             TextView cancelBtn = UiChrome.makePillButton(this, Localize.t(this, "取消", "Cancel"), false, p, v -> {
                 mEditingConnection = false;
                 mAddingConnection = false;
+                mKeepPreviousAccount = false;
                 renderScreen();
             });
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -893,12 +903,15 @@ public class PairingActivity extends Activity {
 
                 // Keep the connection we are leaving (with its latest token) in the history.
                 ConnectionHistory.recordCurrent(this);
-                HostApiClient.PairResult res = HostApiClient.pair(this, rawHost, code, username, password, useTc);
+                String pairCid = ConnectionHistory.chooseClientDeviceIdForPairing(
+                        this, rawHost, useTc, username, mKeepPreviousAccount || mAddingConnection);
+                HostApiClient.PairResult res = HostApiClient.pair(this, rawHost, code, username, password, useTc, pairCid);
                 if (res.tailcat) {
                     Storage.saveTailcatCredentials(this, res.token, res.canonicalAddress, res.deviceId, res.networkIdentity, res.reportedGatewayUrl);
                 } else {
                     Storage.saveCredentials(this, res.token, res.gatewayUrl, res.deviceId, res.reportedGatewayUrl);
                 }
+                Storage.setAccountMeta(this, res.userId, res.username, res.userDisplayName, res.userRole, res.clientDeviceId);
 
                 try {
                     String resolved = HostApiClient.resolveServer(this);
@@ -913,6 +926,7 @@ public class PairingActivity extends Activity {
 
                 ConnectionHistory.recordCurrent(this);
                 mAddingConnection = false;
+                mKeepPreviousAccount = false;
                 NotificationService.sync(this, true);
                 PushManager.getInstance(this).syncDeviceAsync(RokBotBootstrap.isForeground(), true);
                 // New pairing: drop the previous Host's profile and fetch this Host's one.
@@ -988,8 +1002,23 @@ public class PairingActivity extends Activity {
         for (ConnectionHistory.Entry e : ConnectionHistory.load(this)) {
             if (ConnectionHistory.isCurrent(this, e)) { current = e; break; }
         }
-        String title = current != null ? current.displayName()
-                : (hostName != null ? hostName : ConnectionHistory.shortAddress(isTc ? ConnectionHistory.TYPE_TAILCAT : ConnectionHistory.TYPE_SERVER, Storage.getGatewayUrl(this)));
+        String accountName = HostProfile.displayName(this);
+        if (accountName == null || accountName.trim().isEmpty()) {
+            accountName = Storage.getAccountDisplayName(this);
+        }
+        String username = Storage.getAccountUsername(this);
+        if ((accountName == null || accountName.isEmpty()) && !username.isEmpty()) {
+            accountName = "@" + username;
+        }
+        String role = Storage.getAccountRole(this);
+        if (role.isEmpty() && current != null && current.userRole != null) role = current.userRole;
+        String roleLabel = "member".equalsIgnoreCase(role)
+                ? Localize.t(this, "普通用户", "Member")
+                : ("admin".equalsIgnoreCase(role) ? Localize.t(this, "管理员", "Admin") : "");
+        String title = (accountName != null && !accountName.isEmpty())
+                ? accountName
+                : (current != null ? current.accountTitle()
+                        : (hostName != null ? hostName : ConnectionHistory.shortAddress(isTc ? ConnectionHistory.TYPE_TAILCAT : ConnectionHistory.TYPE_SERVER, Storage.getGatewayUrl(this))));
         TextView nameTv = new TextView(this);
         nameTv.setText(title);
         nameTv.setTextColor(p.textPrimary);
@@ -997,6 +1026,20 @@ public class PairingActivity extends Activity {
         nameTv.setTypeface(Typeface.DEFAULT_BOLD);
         nameTv.setPadding(0, UiChrome.dp(this, 10), 0, 0);
         card.addView(nameTv);
+
+        List<String> accountMetaParts = new ArrayList<>();
+        if (!username.isEmpty()) accountMetaParts.add("@" + username);
+        if (!roleLabel.isEmpty()) accountMetaParts.add(roleLabel);
+        if (hostName != null && !hostName.isEmpty() && !hostName.equals(title)) accountMetaParts.add(hostName);
+        if (!accountMetaParts.isEmpty()) {
+            TextView acctMetaTv = new TextView(this);
+            acctMetaTv.setContentDescription("current_account_meta");
+            acctMetaTv.setText(String.join(" · ", accountMetaParts));
+            acctMetaTv.setTextColor(p.textSecondary);
+            acctMetaTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            acctMetaTv.setPadding(0, UiChrome.dp(this, 3), 0, 0);
+            card.addView(acctMetaTv);
+        }
 
         TextView addrTv = new TextView(this);
         addrTv.setText(Storage.getGatewayUrl(this));
@@ -1039,13 +1082,13 @@ public class PairingActivity extends Activity {
         if (connectedPage) {
             if (!first) card.addView(makeDivider(p));
             TextView add = new TextView(this);
-            add.setText(Localize.t(this, "＋  添加新连接", "＋  Add a connection"));
-            add.setContentDescription("add_connection_button");
+            add.setText(Localize.t(this, "＋  登录其他账号", "＋  Sign in another account"));
+            add.setContentDescription("add_account_button");
             add.setTextColor(p.blueAccent);
             add.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
             add.setTypeface(Typeface.DEFAULT_BOLD);
             add.setPadding(UiChrome.dp(this, 14), UiChrome.dp(this, 14), UiChrome.dp(this, 14), UiChrome.dp(this, 14));
-            add.setOnClickListener(v -> startAddConnection(null, false));
+            add.setOnClickListener(v -> startAddAccount());
             card.addView(add);
         }
         return card;
@@ -1080,7 +1123,7 @@ public class PairingActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setBackgroundColor(p.bgCard);
         row.setPadding(UiChrome.dp(this, 12), UiChrome.dp(this, 11), UiChrome.dp(this, 12), UiChrome.dp(this, 11));
-        row.setContentDescription((current ? "connection_row_current:" : "connection_row:") + e.displayName());
+        row.setContentDescription((current ? "connection_row_current:" : "connection_row:") + e.accountTitle());
 
         TextView check = new TextView(this);
         check.setText(current ? "✓" : "");
@@ -1093,7 +1136,7 @@ public class PairingActivity extends Activity {
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
         TextView name = new TextView(this);
-        name.setText(e.displayName());
+        name.setText(e.accountTitle());
         name.setTextColor(p.textPrimary);
         name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         name.setTypeface(Typeface.DEFAULT_BOLD);
@@ -1101,8 +1144,11 @@ public class PairingActivity extends Activity {
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         texts.addView(name);
         TextView sub = new TextView(this);
-        sub.setText((e.isTailcat() ? "Tailcat" : Localize.t(this, "服务器", "Server")) + " · "
-                + ConnectionHistory.shortAddress(e.type, e.address));
+        String acctMeta = e.accountMetaLine(this);
+        sub.setText(!acctMeta.isEmpty()
+                ? acctMeta
+                : (e.isTailcat() ? "Tailcat" : Localize.t(this, "服务器", "Server")) + " · "
+                        + ConnectionHistory.shortAddress(e.type, e.address));
         sub.setTextColor(p.textSecondary);
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         sub.setSingleLine(true);
@@ -1111,7 +1157,7 @@ public class PairingActivity extends Activity {
         TextView meta = new TextView(this);
         meta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         if (current) {
-            meta.setText(Localize.t(this, "当前连接 · 检测中…", "Current · checking…"));
+            meta.setText(Localize.t(this, "当前账号 · 检测中…", "Current account · checking…"));
             meta.setTextColor(p.blueAccent);
             mCurrentRowStatus = meta;
         } else {
@@ -1124,7 +1170,7 @@ public class PairingActivity extends Activity {
 
         row.setOnClickListener(v -> {
             if (current) {
-                Toast.makeText(this, Localize.t(this, "已是当前连接", "Already the current connection"), Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, Localize.t(this, "已是当前账号", "Already the active account"), Toast.LENGTH_SHORT).show();
             } else {
                 confirmSwitch(e);
             }
@@ -1240,17 +1286,17 @@ public class PairingActivity extends Activity {
 
     private void confirmSwitch(ConnectionHistory.Entry e) {
         new android.app.AlertDialog.Builder(this)
-                .setTitle(Localize.t(this, "切换连接", "Switch connection"))
+                .setTitle(Localize.t(this, "切换账号", "Switch account"))
                 .setMessage(Localize.t(this,
-                        "切换到「" + e.displayName() + "」？\n当前连接会保存在历史中，可随时切回。",
-                        "Switch to \"" + e.displayName() + "\"?\nThe current connection stays in the history."))
+                        "切换到「" + e.accountTitle() + "」？\n当前账号会保存在列表中，可随时切回。",
+                        "Switch to \"" + e.accountTitle() + "\"?\nThe current account stays saved so you can switch back anytime."))
                 .setNegativeButton(Localize.t(this, "取消", "Cancel"), null)
                 .setPositiveButton(Localize.t(this, "切换", "Switch"), (d, w) -> runSwitch(e))
                 .show();
     }
 
     private void runSwitch(ConnectionHistory.Entry e) {
-        showBusy(Localize.t(this, "正在切换到 " + e.displayName() + "…", "Switching to " + e.displayName() + "…"));
+        showBusy(Localize.t(this, "正在切换到 " + e.accountTitle() + "…", "Switching to " + e.accountTitle() + "…"));
         final Context app = getApplicationContext();
         new Thread(() -> {
             ConnectionHistory.SwitchException failure = null;
@@ -1271,9 +1317,14 @@ public class PairingActivity extends Activity {
                 hideBusy();
                 if (err == null) {
                     mLastStatus = null;
-                    Toast.makeText(this, Localize.t(this, "已切换到 ", "Switched to ") + (ok != null ? ok.displayName() : e.displayName()),
+                    String label = ok != null ? ok.accountTitle() : e.accountTitle();
+                    Toast.makeText(this, Localize.t(this, "已切换到 ", "Switched to ") + label,
                             Toast.LENGTH_SHORT).show();
-                    renderScreen();
+                    if (discoverOriginalReactActivity() != null) {
+                        returnToMainApp();
+                    } else {
+                        renderScreen();
+                    }
                     return;
                 }
                 android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(this)
@@ -1282,25 +1333,44 @@ public class PairingActivity extends Activity {
                         .setNegativeButton(Localize.t(this, "好", "OK"), null);
                 if (err.kind == ConnectionHistory.SwitchException.KIND_INVALID
                         || err.kind == ConnectionHistory.SwitchException.KIND_LOCKED) {
-                    b.setPositiveButton(Localize.t(this, "重新配对", "Pair again"), (d, w) -> startAddConnection(e.address, e.isTailcat()));
+                    String repairHost = (e.isTailcat() && e.reportedGatewayUrl != null && !e.reportedGatewayUrl.isEmpty())
+                            ? e.reportedGatewayUrl
+                            : e.address;
+                    b.setPositiveButton(Localize.t(this, "重新登录", "Sign in again"), (d, w) -> startAddConnection(repairHost, e.isTailcat()));
                 }
                 b.show();
             });
         }, "RokBotConnectionSwitch").start();
     }
 
-    private void startAddConnection(String prefillHost, boolean tailcat) {
+    private void beginAddFlow(String prefillHost, boolean tailcat, boolean passwordMode, boolean keepPrevious) {
         if (Storage.isPaired(this)) {
             final Context app = getApplicationContext();
             new Thread(() -> ConnectionHistory.recordCurrent(app), "RokBotHistorySave").start();
         }
         mAddingConnection = true;
         mEditingConnection = false;
-        mUsePasswordMode = false;
+        mUsePasswordMode = passwordMode;
+        mKeepPreviousAccount = keepPrevious;
         mDraftHost = prefillHost != null ? prefillHost : "";
         mDraftCode = "";
         mTailcatMode = tailcat;
         renderScreen();
+    }
+
+    private void startAddConnection(String prefillHost, boolean tailcat) {
+        beginAddFlow(prefillHost, tailcat, true, false);
+    }
+
+    private void startAddAccount() {
+        String prefill = "";
+        boolean tc = false;
+        if (Storage.isPaired(this)) {
+            String reported = Storage.getReportedGatewayUrl(this);
+            prefill = (reported != null && !reported.isEmpty()) ? reported : Storage.getGatewayUrl(this);
+            tc = Storage.isTailcatEnabled(this);
+        }
+        beginAddFlow(prefill, tc, true, true);
     }
 
     private void showBusy(String message) {
@@ -1521,7 +1591,7 @@ public class PairingActivity extends Activity {
             mStatusBadge.setTextColor(ok ? p.success : p.danger);
         }
         if (mCurrentRowStatus != null) {
-            mCurrentRowStatus.setText(Localize.t(this, "当前连接 · ", "Current · ") + text);
+            mCurrentRowStatus.setText(Localize.t(this, "当前账号 · ", "Current account · ") + text);
         }
         if (mDiagPath != null && st.tailcat) {
             String path = ConnectionProbe.PATH_DIRECT.equals(st.path) ? Localize.t(this, "直连（点对点）", "Direct (peer-to-peer)")

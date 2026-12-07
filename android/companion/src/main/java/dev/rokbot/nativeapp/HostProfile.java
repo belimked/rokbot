@@ -127,7 +127,7 @@ final class HostProfile {
             Storage.setProfileCache(context, profile);
         } catch (Throwable ignored) {}
         try {
-            ConnectionHistory.noteHostName(context, hostName(context));
+            ConnectionHistory.noteProfile(context, displayName(context), hostName(context));
         } catch (Throwable ignored) {}
         if (changed) notifyListener();
     }

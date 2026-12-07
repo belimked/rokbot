@@ -274,7 +274,115 @@ test('readImageDimensions and estimateImageTokens handle PNG, GIF, JPEG, WebP, a
   assert.equal(estimateImageTokens(Buffer.from('not-an-image')), 1024);
 });
 
-test('optimizeMessageImages compresses small-byte high-res PNGs and accepts downscaled output within maxImageBytes', async () => {
+test('optimizeMessageImages leaves current-turn images uncompressed and compresses only historical turns by default', async () => {
+  resetImageCache();
+  const largePng = Buffer.alloc(120 * 1024, 0x43);
+  const largeB64 = largePng.toString('base64');
+  const currentUserPng = Buffer.alloc(140 * 1024, 0x44);
+  const currentUserB64 = currentUserPng.toString('base64');
+  const toolShotPng = Buffer.alloc(130 * 1024, 0x45);
+  const toolShotB64 = toolShotPng.toString('base64');
+
+  let calls = 0;
+  const compressImage = async (bytes) => {
+    calls++;
+    return {
+      bytes: Buffer.from(`compressed-${bytes.length}`),
+      mimeType: 'image/jpeg',
+      origWidth: 1920,
+      origHeight: 1080,
+      width: 1024,
+      height: 576,
+    };
+  };
+
+  // 1) Single-turn user image stays uncompressed
+  const singleTurn = [
+    { role: 'user', content: [{ type: 'image', image: currentUserB64, mimeType: 'image/png' }] },
+  ];
+  const singleOut = await optimizeMessageImages(singleTurn, { compressImage });
+  assert.equal(calls, 0);
+  assert.equal(singleOut[0].content[0].mimeType, 'image/png');
+  assert.equal(singleOut[0].content[0].image, currentUserB64);
+
+  // 2) Consecutive trailing user messages belong to the current turn and stay uncompressed
+  const consecutiveUser = [
+    { role: 'user', content: [{ type: 'image', image: currentUserB64, mimeType: 'image/png' }] },
+    { role: 'user', content: [{ type: 'image', image: largeB64, mimeType: 'image/png' }] },
+  ];
+  const consecutiveOut = await optimizeMessageImages(consecutiveUser, { compressImage });
+  assert.equal(calls, 0);
+  assert.equal(consecutiveOut[0].content[0].image, currentUserB64);
+  assert.equal(consecutiveOut[1].content[0].image, largeB64);
+
+  // 3) Active tool loop for current user turn: user image + unseen tool screenshot stay uncompressed
+  const toolLoop = [
+    { role: 'user', content: [{ type: 'image', image: currentUserB64, mimeType: 'image/png' }] },
+    { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'c1', toolName: 'Screenshot', args: {} }] },
+    {
+      role: 'tool',
+      content: [{
+        type: 'tool-result',
+        toolCallId: 'c1',
+        toolName: 'Screenshot',
+        result: 'ok',
+        experimental_content: [{ type: 'image', data: toolShotB64, mimeType: 'image/png' }],
+      }],
+    },
+  ];
+  const toolLoopOut = await optimizeMessageImages(toolLoop, { compressImage });
+  assert.equal(calls, 0);
+  assert.equal(toolLoopOut[0].content[0].image, currentUserB64);
+  assert.equal(toolLoopOut[2].content[0].experimental_content[0].data, toolShotB64);
+
+  // 4) Follow-up turn: historical user image + historical tool screenshot ARE compressed,
+  // while current-turn user image stays uncompressed
+  const followUp = [
+    { role: 'user', content: [{ type: 'image', image: largeB64, mimeType: 'image/png' }] },
+    { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'c1', toolName: 'Screenshot', args: {} }] },
+    {
+      role: 'tool',
+      content: [{
+        type: 'tool-result',
+        toolCallId: 'c1',
+        toolName: 'Screenshot',
+        result: 'ok',
+        experimental_content: [{ type: 'image', data: toolShotB64, mimeType: 'image/png' }],
+      }],
+    },
+    { role: 'assistant', content: [{ type: 'text', text: 'here is what I found' }] },
+    { role: 'user', content: [{ type: 'image', image: currentUserB64, mimeType: 'image/png' }] },
+  ];
+  const followUpOut = await optimizeMessageImages(followUp, { compressImage });
+  assert.equal(calls, 2);
+  assert.equal(followUpOut[0].content[0].mimeType, 'image/jpeg');
+  assert.equal(followUpOut[2].content[0].experimental_content[0].mimeType, 'image/jpeg');
+  assert.equal(followUpOut[4].content[0].mimeType, 'image/png');
+  assert.equal(followUpOut[4].content[0].image, currentUserB64);
+
+  // 5) Opt-in via compressCurrentTurn: true or ROKBOT_IMAGE_COMPRESS_CURRENT=1 compresses current-turn images
+  resetImageCache();
+  calls = 0;
+  const optInOut = await optimizeMessageImages(toolLoop, { compressImage, compressCurrentTurn: true });
+  assert.equal(calls, 2);
+  assert.equal(optInOut[0].content[0].mimeType, 'image/jpeg');
+  assert.equal(optInOut[2].content[0].experimental_content[0].mimeType, 'image/jpeg');
+
+  resetImageCache();
+  calls = 0;
+  const prevEnv = process.env.ROKBOT_IMAGE_COMPRESS_CURRENT;
+  process.env.ROKBOT_IMAGE_COMPRESS_CURRENT = '1';
+  try {
+    const envOptInOut = await optimizeMessageImages(singleTurn, { compressImage });
+    assert.equal(calls, 1);
+    assert.equal(envOptInOut[0].content[0].mimeType, 'image/jpeg');
+  } finally {
+    if (prevEnv === undefined) delete process.env.ROKBOT_IMAGE_COMPRESS_CURRENT;
+    else process.env.ROKBOT_IMAGE_COMPRESS_CURRENT = prevEnv;
+  }
+});
+
+test('optimizeMessageImages compresses small-byte high-res PNGs in historical turns and skips current turn', async () => {
   resetImageCache();
   // Small byte length (< 48KB) but high resolution (2000x1500) in PNG IHDR header
   const smallHighResPng = Buffer.alloc(12 * 1024, 0);
@@ -282,6 +390,8 @@ test('optimizeMessageImages compresses small-byte high-res PNGs and accepts down
   smallHighResPng.write('IHDR', 12, 'ascii');
   smallHighResPng.writeUInt32BE(2000, 16);
   smallHighResPng.writeUInt32BE(1500, 20);
+  const currentHighResPng = Buffer.from(smallHighResPng);
+  currentHighResPng[currentHighResPng.length - 1] = 0x99;
 
   let calls = 0;
   const compressImage = async () => {
@@ -296,26 +406,38 @@ test('optimizeMessageImages compresses small-byte high-res PNGs and accepts down
     };
   };
 
-  const msgs = [{ role: 'user', content: [{ type: 'image', image: smallHighResPng.toString('base64'), mimeType: 'image/png' }] }];
+  const msgs = [
+    { role: 'user', content: [{ type: 'image', image: smallHighResPng.toString('base64'), mimeType: 'image/png' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'seen' }] },
+    { role: 'user', content: [{ type: 'image', image: currentHighResPng.toString('base64'), mimeType: 'image/png' }] },
+  ];
   const out = await optimizeMessageImages(msgs, { compressImage });
-  assert.equal(calls, 1, 'high-res PNG below 48KB must still be resized');
+  assert.equal(calls, 1, 'historical high-res PNG below 48KB must be resized while current turn stays untouched');
   assert.equal(out[0].content[0].mimeType, 'image/jpeg');
+  assert.equal(out[2].content[0].mimeType, 'image/png');
+  assert.equal(out[2].content[0].image, currentHighResPng.toString('base64'));
 });
 
-test('optimizeMessageImages compresses images >= 48KB and forwards maxImageBytes option/env', async () => {
+test('optimizeMessageImages compresses historical images >= 48KB and forwards maxImageBytes option/env', async () => {
   resetImageCache();
   const mediumPng = Buffer.alloc(50 * 1024, 0x42);
+  const currentPng = Buffer.alloc(50 * 1024, 0x43);
   const seen = [];
   const compressImage = async (bytes, opts) => {
     seen.push({ len: bytes.length, maxImageBytes: opts.maxImageBytes });
     return { bytes: Buffer.from('small-jpeg'), mimeType: 'image/jpeg' };
   };
-  const msgs = [{ role: 'user', content: [{ type: 'image', image: mediumPng.toString('base64'), mimeType: 'image/png' }] }];
+  const msgs = [
+    { role: 'user', content: [{ type: 'image', image: mediumPng.toString('base64'), mimeType: 'image/png' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+    { role: 'user', content: [{ type: 'image', image: currentPng.toString('base64'), mimeType: 'image/png' }] },
+  ];
   const out = await optimizeMessageImages(msgs, { compressImage, maxImageBytes: 120_000 });
   assert.equal(seen.length, 1);
   assert.equal(seen[0].len, mediumPng.length);
   assert.equal(seen[0].maxImageBytes, 120_000);
   assert.equal(out[0].content[0].mimeType, 'image/jpeg');
+  assert.equal(out[2].content[0].mimeType, 'image/png');
 
   const prevEnv = process.env.ROKBOT_IMAGE_MAX_BYTES;
   process.env.ROKBOT_IMAGE_MAX_BYTES = '90000';
@@ -329,10 +451,12 @@ test('optimizeMessageImages compresses images >= 48KB and forwards maxImageBytes
   }
 });
 
-test('optimizeMessageImages compresses large images, hits SHA-256 cache, skips tiny/remote/errors cleanly', async () => {
+test('optimizeMessageImages compresses historical images, hits SHA-256 cache, skips tiny/remote/errors cleanly', async () => {
   resetImageCache();
   const largePng = Buffer.alloc(120 * 1024, 0x41);
   const largeB64 = largePng.toString('base64');
+  const currentPng = Buffer.alloc(120 * 1024, 0x42);
+  const currentB64 = currentPng.toString('base64');
   const smallB64 = Buffer.from('AAAA').toString('base64');
   let calls = 0;
 
@@ -371,16 +495,20 @@ test('optimizeMessageImages compresses large images, hits SHA-256 cache, skips t
         ],
       }],
     },
+    { role: 'assistant', content: [{ type: 'text', text: 'next' }] },
+    { role: 'user', content: [{ type: 'image', image: `data:image/png;base64,${currentB64}`, mimeType: 'image/png' }] },
   ];
 
   const first = await optimizeMessageImages(messages, { compressImage });
-  assert.equal(calls, 1, 'same image payload in second message should hit SHA-256 cache');
+  assert.equal(calls, 1, 'same image payload in historical tool message should hit SHA-256 cache');
   assert.equal(first[0].content[0].image, smallB64, 'tiny image remains untouched');
   assert.equal(first[0].content[1].image, 'https://example.com/pic.png', 'remote URL remains untouched');
   assert.equal(first[0].content[2].mimeType, 'image/jpeg');
   assert.equal(first[0].content[2].image, `data:image/jpeg;base64,${Buffer.from('compressed-jpeg-bytes').toString('base64')}`);
   assert.equal(first[2].content[0].experimental_content[0].mimeType, 'image/jpeg');
   assert.equal(first[2].content[0].experimental_content[0].data, Buffer.from('compressed-jpeg-bytes').toString('base64'));
+  assert.equal(first[4].content[0].mimeType, 'image/png', 'current-turn image stays uncompressed');
+  assert.equal(first[4].content[0].image, `data:image/png;base64,${currentB64}`);
 
   // Repeat on next turn -> 0 additional compressImage calls.
   await optimizeMessageImages(messages, { compressImage });
@@ -464,7 +592,10 @@ test('createModelSession applies image pruning and compression across all 3 API 
 
     const serialized = JSON.stringify(capturedBody);
     const jpegMatches = serialized.match(/image\/jpeg;base64,/g) || serialized.match(/"media_type":"image\/jpeg"/g) || [];
-    assert.equal(jpegMatches.length, 3, `${apiFormat} should send 3 compressed JPEG images (9 - 6 evicted)`);
+    const pngMatches = serialized.match(/image\/png;base64,/g) || serialized.match(/"media_type":"image\/png"/g) || [];
+    assert.equal(jpegMatches.length, 2, `${apiFormat} should send 2 compressed historical JPEG images (9 - 6 evicted - 1 current)`);
+    assert.equal(pngMatches.length, 1, `${apiFormat} should keep the 1 current-turn PNG image uncompressed`);
+    assert.ok(serialized.includes(bigPng), `${apiFormat} should preserve the original current-turn image payload`);
     assert.ok(serialized.includes('Earlier image omitted from context'), `${apiFormat} should include omission marker`);
   }
 });
@@ -485,4 +616,177 @@ test('catalogContextPolicy scales summaryThresholdTokens proportionally for 1M a
     summaryThresholdTokens: 96_000,
     contextSource: 'provider',
   });
+});
+
+test('optimizeMessageImages enforces current-turn API safety guardrail (2048px / 3.5MB / q88) and env overrides', async () => {
+  const makePng = (width, height, byteLen, fill = 0x31) => {
+    const buf = Buffer.alloc(byteLen, fill);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+    buf.write('IHDR', 12, 'ascii');
+    buf.writeUInt32BE(width, 16);
+    buf.writeUInt32BE(height, 20);
+    return buf.toString('base64');
+  };
+
+  const expectedMaxBytes = Math.round(3.5 * 1024 * 1024);
+
+  // 1) Within bounds (2048x1536, 2MB) -> untouched (0 calls)
+  resetImageCache();
+  let calls = 0;
+  const withinBoundsPng = makePng(2048, 1536, 2 * 1024 * 1024, 0x32);
+  const withinOut = await optimizeMessageImages(
+    [{ role: 'user', content: [{ type: 'image', image: withinBoundsPng, mimeType: 'image/png' }] }],
+    {
+      compressImage: async () => {
+        calls++;
+        return { bytes: Buffer.from('should-not-run'), mimeType: 'image/png' };
+      },
+    },
+  );
+  assert.equal(calls, 0);
+  assert.equal(withinOut[0].content[0].mimeType, 'image/png');
+  assert.equal(withinOut[0].content[0].image, withinBoundsPng);
+
+  // 2) Exceeds 2048px (3024x1964, 500KB) -> triggers current-turn guardrail and keeps resized PNG
+  resetImageCache();
+  const seenRetina = [];
+  const retinaPng = makePng(3024, 1964, 500 * 1024, 0x33);
+  const resizedRetinaBytes = Buffer.from('resized-lossless-png');
+  const retinaOut = await optimizeMessageImages(
+    [{ role: 'user', content: [{ type: 'image', image: retinaPng, mimeType: 'image/png' }] }],
+    {
+      compressImage: async (_bytes, opts) => {
+        seenRetina.push(opts);
+        return {
+          bytes: resizedRetinaBytes,
+          mimeType: 'image/png',
+          origWidth: 3024,
+          origHeight: 1964,
+          width: 2048,
+          height: 1330,
+        };
+      },
+    },
+  );
+  assert.equal(seenRetina.length, 1);
+  assert.deepEqual(seenRetina[0], {
+    mimeType: 'image/png',
+    maxDimension: 2048,
+    jpegQuality: 88,
+    maxImageBytes: expectedMaxBytes,
+    preferLosslessPng: true,
+  });
+  assert.equal(retinaOut[0].content[0].mimeType, 'image/png');
+  assert.equal(retinaOut[0].content[0].image, resizedRetinaBytes.toString('base64'));
+
+  // 3) Exceeds 3.5MB (1600x1200, 4MB) -> triggers current-turn guardrail
+  resetImageCache();
+  const seenOversized = [];
+  const oversizedPng = makePng(1600, 1200, 4 * 1024 * 1024, 0x34);
+  const compressedOversized = Buffer.from('compressed-under-3.5mb');
+  const oversizedOut = await optimizeMessageImages(
+    [{ role: 'user', content: [{ type: 'image', image: oversizedPng, mimeType: 'image/png' }] }],
+    {
+      compressImage: async (_bytes, opts) => {
+        seenOversized.push(opts);
+        return {
+          bytes: compressedOversized,
+          mimeType: 'image/jpeg',
+          origWidth: 1600,
+          origHeight: 1200,
+          width: 1600,
+          height: 1200,
+        };
+      },
+    },
+  );
+  assert.equal(seenOversized.length, 1);
+  assert.deepEqual(seenOversized[0], {
+    mimeType: 'image/png',
+    maxDimension: 2048,
+    jpegQuality: 88,
+    maxImageBytes: expectedMaxBytes,
+    preferLosslessPng: true,
+  });
+  assert.equal(oversizedOut[0].content[0].mimeType, 'image/jpeg');
+  assert.equal(oversizedOut[0].content[0].image, compressedOversized.toString('base64'));
+
+  // 4) Current-turn tool screenshot > 2048px uses current guardrail, then same image in historical turn uses 1024/q72/160KB without cache collision
+  resetImageCache();
+  const seenTool = [];
+  const sharedOversizedShot = makePng(2880, 1800, 500 * 1024, 0x35);
+  const currentToolMsgs = [
+    { role: 'user', content: 'take shot' },
+    { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'c1', toolName: 'Screenshot', args: {} }] },
+    {
+      role: 'tool',
+      content: [{
+        type: 'tool-result',
+        toolCallId: 'c1',
+        toolName: 'Screenshot',
+        result: 'ok',
+        experimental_content: [{ type: 'image', data: sharedOversizedShot, mimeType: 'image/png' }],
+      }],
+    },
+  ];
+  const historicalToolMsgs = [
+    ...currentToolMsgs,
+    { role: 'assistant', content: [{ type: 'text', text: 'saw screenshot' }] },
+    { role: 'user', content: 'next question' },
+  ];
+  const toolCompress = async (_bytes, opts) => {
+    seenTool.push({ maxDimension: opts.maxDimension, jpegQuality: opts.jpegQuality, maxImageBytes: opts.maxImageBytes, preferLosslessPng: opts.preferLosslessPng });
+    return {
+      bytes: Buffer.from(`out-${opts.maxDimension}`),
+      mimeType: opts.preferLosslessPng ? 'image/png' : 'image/jpeg',
+      origWidth: 2880,
+      origHeight: 1800,
+      width: opts.maxDimension,
+      height: Math.round(1800 * (opts.maxDimension / 2880)),
+    };
+  };
+  const currentToolOut = await optimizeMessageImages(currentToolMsgs, { compressImage: toolCompress });
+  const historicalToolOut = await optimizeMessageImages(historicalToolMsgs, { compressImage: toolCompress });
+  assert.deepEqual(seenTool, [
+    { maxDimension: 2048, jpegQuality: 88, maxImageBytes: expectedMaxBytes, preferLosslessPng: true },
+    { maxDimension: 1024, jpegQuality: 72, maxImageBytes: 160 * 1024, preferLosslessPng: false },
+  ]);
+  assert.equal(currentToolOut[2].content[0].experimental_content[0].data, Buffer.from('out-2048').toString('base64'));
+  assert.equal(historicalToolOut[2].content[0].experimental_content[0].data, Buffer.from('out-1024').toString('base64'));
+
+  // 5) Env overrides ROKBOT_IMAGE_CURRENT_MAX_DIM / MAX_BYTES / JPEG_QUALITY
+  resetImageCache();
+  const seenEnv = [];
+  const prevDim = process.env.ROKBOT_IMAGE_CURRENT_MAX_DIM;
+  const prevBytes = process.env.ROKBOT_IMAGE_CURRENT_MAX_BYTES;
+  const prevQuality = process.env.ROKBOT_IMAGE_CURRENT_JPEG_QUALITY;
+  process.env.ROKBOT_IMAGE_CURRENT_MAX_DIM = '1600';
+  process.env.ROKBOT_IMAGE_CURRENT_MAX_BYTES = '1048576';
+  process.env.ROKBOT_IMAGE_CURRENT_JPEG_QUALITY = '92';
+  try {
+    const mediumPng = makePng(1800, 1200, 500 * 1024, 0x36);
+    await optimizeMessageImages(
+      [{ role: 'user', content: [{ type: 'image', image: mediumPng, mimeType: 'image/png' }] }],
+      {
+        compressImage: async (_bytes, opts) => {
+          seenEnv.push(opts);
+          return { bytes: Buffer.from('env-resized'), mimeType: 'image/png', origWidth: 1800, origHeight: 1200, width: 1600, height: 1067 };
+        },
+      },
+    );
+    assert.deepEqual(seenEnv, [{
+      mimeType: 'image/png',
+      maxDimension: 1600,
+      jpegQuality: 92,
+      maxImageBytes: 1_048_576,
+      preferLosslessPng: true,
+    }]);
+  } finally {
+    if (prevDim === undefined) delete process.env.ROKBOT_IMAGE_CURRENT_MAX_DIM;
+    else process.env.ROKBOT_IMAGE_CURRENT_MAX_DIM = prevDim;
+    if (prevBytes === undefined) delete process.env.ROKBOT_IMAGE_CURRENT_MAX_BYTES;
+    else process.env.ROKBOT_IMAGE_CURRENT_MAX_BYTES = prevBytes;
+    if (prevQuality === undefined) delete process.env.ROKBOT_IMAGE_CURRENT_JPEG_QUALITY;
+    else process.env.ROKBOT_IMAGE_CURRENT_JPEG_QUALITY = prevQuality;
+  }
 });

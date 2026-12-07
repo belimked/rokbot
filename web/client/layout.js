@@ -255,6 +255,7 @@ export function buildSettingsHubSections({
 
   const prefRows = [
     { id: 'notifications', icon: 'bell', title: t('通知', 'Notifications'), target: { navKey: notifyKey, anchor: 'notifications' } },
+    { id: 'proactive', icon: 'sparkles', title: t('主动互动', 'Proactive Interaction'), target: { navKey: 'proactive-interaction' } },
     { id: 'general-prefs', icon: 'sliders', title: t('通用偏好', 'Preferences'), target: { navKey: 'general', anchor: 'spell-check' } },
   ];
 
@@ -427,6 +428,7 @@ const phone = {
   settingsHubEl: null,
   settingsView: 'hub',
   settingsSectionTitle: '',
+  pendingSettingsTarget: null,
 };
 
 export function isPhone() {
@@ -484,10 +486,17 @@ function profileStrings() {
     back: '返回',
     more: '更多操作',
     edit: '编辑',
+    statusTitle: '模型与状态',
+    model: '模型',
+    usage: '用量',
+    tasks: '任务进度',
+    proactive: '主动互动',
+    proactiveTitle: '主动互动',
+    globalProactive: '全局主动互动设置',
     routines: '定时任务',
     library: '资料库',
     computer: '电脑',
-    instructions: '说明',
+    instructions: '指令',
     notify: '通知',
     notifyCaption: 'Bot完成任务或等你处理时通知你',
     activeCount: n => `${n}已开启`,
@@ -517,6 +526,13 @@ function profileStrings() {
     back: 'Back',
     more: 'More options',
     edit: 'Edit',
+    statusTitle: 'Model & Status',
+    model: 'Model',
+    usage: 'Usage',
+    tasks: 'Task Progress',
+    proactive: 'Proactive Interaction',
+    proactiveTitle: 'Proactive Interaction',
+    globalProactive: 'Global proactive settings',
     routines: 'Routines',
     library: 'Library',
     computer: 'Computer',
@@ -547,6 +563,127 @@ function profileStrings() {
     test: 'Test check-in',
     saved: 'Saved',
   };
+}
+
+function formatCompactCount(n) {
+  const value = Number(n);
+  if (!Number.isFinite(value) || value <= 0) return '0';
+  if (value >= 1e6) return `${(value / 1e6).toFixed(value >= 1e7 ? 0 : 1)}M`;
+  if (value >= 1e3) return `${(value / 1e3).toFixed(value >= 1e4 ? 0 : 1)}k`;
+  return String(Math.round(value));
+}
+
+function formatPhoneEffort(effort, zh) {
+  if (!effort || effort === 'default') return '';
+  if (!zh) return effort;
+  const map = {
+    none: '无推理',
+    minimal: '极低',
+    low: '低',
+    medium: '中',
+    high: '高',
+    xhigh: '极高',
+    max: '最大',
+  };
+  return map[effort] || effort;
+}
+
+/** Formats the Model row subtitle for the phone Bot Details hub (matching Android BotProfileCardBridge). */
+export function formatPhoneModelDetail(modelRes, agentId, zh = true) {
+  if (!modelRes || modelRes.ok === false) {
+    if (modelRes?.status === 403 || modelRes?.canConfigureModel === false || modelRes?.adminRequired) {
+      return zh ? '需管理员权限查看' : 'Admin permission required';
+    }
+    return zh ? '暂无法获取模型配置' : 'Model config unavailable';
+  }
+  const cfg = modelRes.config ?? modelRes;
+  if (cfg?.adminRequired === true) {
+    return zh ? '需管理员权限查看' : 'Admin permission required';
+  }
+  const profiles = new Map(
+    (Array.isArray(cfg?.profiles) ? cfg.profiles : [])
+      .filter(p => p && p.id)
+      .map(p => [p.id, p]),
+  );
+  const summarizeRoute = route => {
+    if (!route?.profileId) return '';
+    const pf = profiles.get(route.profileId);
+    const display = String(pf?.name || pf?.model || route.profileId).trim();
+    const effort = formatPhoneEffort(String(route.effort || '').trim(), zh);
+    return effort ? `${display} · ${effort}` : display;
+  };
+  const botRoute = agentId && cfg?.botRoutes && typeof cfg.botRoutes === 'object' ? cfg.botRoutes[agentId] : null;
+  const dedicated = summarizeRoute(botRoute);
+  if (dedicated) return dedicated;
+  const defSummary = summarizeRoute(cfg?.defaultRoute) || (typeof cfg?.model === 'string' ? cfg.model.trim() : '');
+  if (defSummary) return zh ? `跟随默认模型（${defSummary}）` : `Follow default (${defSummary})`;
+  return zh ? '未配置模型' : 'Model not configured';
+}
+
+/** Formats today's Usage row subtitle for the phone Bot Details hub (matching Android BotProfileCardBridge). */
+export function formatPhoneUsageDetail(usageRes, zh = true) {
+  if (!usageRes || usageRes.ok === false) {
+    if (usageRes?.status === 403) return zh ? '需管理员权限查看' : 'Admin permission required';
+    return zh ? '今日用量暂不可用' : "Today's usage unavailable";
+  }
+  const periods = Array.isArray(usageRes.periods) ? usageRes.periods : [];
+  const todayPeriod = periods.find(p => p && p.id === 'today');
+  const totals = usageRes.totals ?? todayPeriod ?? usageRes;
+  const total = Number.isFinite(totals?.total)
+    ? Math.max(0, totals.total)
+    : Math.max(0, Number(totals?.input || 0)) + Math.max(0, Number(totals?.output || 0));
+  const requests = Math.max(0, Math.round(Number(totals?.requests || 0)));
+  const tokText = formatCompactCount(total);
+  return zh
+    ? `今日 ${tokText} tokens · ${requests} 次请求`
+    : `Today ${tokText} tokens · ${requests} ${requests === 1 ? 'request' : 'requests'}`;
+}
+
+/** Formats the Task Progress row subtitle for the phone Bot Details hub (matching Android BotProfileCardBridge). */
+export function formatPhoneTasksDetail(snap, zh = true) {
+  if (!snap || typeof snap !== 'object') {
+    return zh ? '查看任务进度与后台状态' : 'View task progress & background status';
+  }
+  const workers = Array.isArray(snap.workers) ? snap.workers : [];
+  let runningWorkers = workers.filter(w => w && w.status === 'running').length;
+  if (runningWorkers === 0 && workers.length > 0) runningWorkers = workers.length;
+  const currentTasks = countCurrentTasksSnapshot(snap);
+  const open = Number.isFinite(snap.activeProgress?.open) ? Math.max(0, snap.activeProgress.open) : currentTasks;
+  const blocked = Number.isFinite(snap.activeProgress?.blocked)
+    ? Math.max(0, snap.activeProgress.blocked)
+    : (Array.isArray(snap.tasks) ? snap.tasks.filter(t => t && (t.status === 'for_review' || t.status === 'blocked')).length : 0);
+  if (runningWorkers > 0 && open > 0) {
+    return zh ? `执行中 · ${runningWorkers} 个后台任务 · ${open} 项待办` : `Running · ${runningWorkers} workers · ${open} open`;
+  }
+  if (runningWorkers > 0) {
+    return zh ? `执行中 · ${runningWorkers} 个后台任务` : `Running · ${runningWorkers} workers`;
+  }
+  if (snap.isRunning === true) return zh ? '任务进行中' : 'Task in progress';
+  if (blocked > 0) return zh ? `${open} 项待办 · ${blocked} 项受阻` : `${open} open · ${blocked} blocked`;
+  if (open > 0) return zh ? `${open} 项待完成` : `${open} open`;
+  return zh ? '暂无进行中的任务' : 'No active tasks';
+}
+
+/** Formats the Proactive Interaction row subtitle for the phone Bot Details hub. */
+export function formatPhoneProactiveDetail(proactiveAll, proactiveBot, agentId, zh = true) {
+  const defaults = proactiveAll?.defaults;
+  if (!defaults) return zh ? '管理主动互动与人格策略' : 'Manage proactive interactions';
+  const botCfg = (agentId && proactiveAll?.bots?.[agentId]) || proactiveBot || null;
+  const rawMode = String(botCfg?.mode || 'inherit').trim();
+  const effectiveMode = (!rawMode || rawMode === 'inherit') ? String(defaults.mode || 'full').trim() : rawMode;
+  if (defaults.enabled === false || effectiveMode === 'off') return zh ? '已关闭' : 'Off';
+  const modeLabel = effectiveMode === 'task_only'
+    ? (zh ? '仅任务节点' : 'Task milestones')
+    : (zh ? '完整互动' : 'Full proactive');
+  const styleMap = zh
+    ? { executive: '执行助理', companion: '温暖伙伴', coach: '督促教练', researcher: '情报研究', concise: '极简克制' }
+    : { executive: 'Executive', companion: 'Companion', coach: 'Coach', researcher: 'Researcher', concise: 'Minimal' };
+  const style = String(botCfg?.styleOverride || '').trim();
+  const personaText = (style && style !== 'auto')
+    ? (styleMap[style] || style)
+    : String((zh ? proactiveBot?.persona?.labelZh : proactiveBot?.persona?.labelEn) || '').trim();
+  const prefix = zh ? '已开启' : 'On';
+  return personaText ? `${prefix} · ${modeLabel} · ${personaText}` : `${prefix} · ${modeLabel}`;
 }
 
 function runBypassed(fn) {
@@ -589,7 +726,18 @@ function getAgentProfileEntry(agentId) {
       const saved = localStorage.getItem(`rokbot.notify.${agentId}`);
       if (saved === 'false') notify = false;
     } catch {}
-    entry = { notify, activeRoutines: null, openTasks: null, proactiveAll: null, proactiveBot: null, loadedFor: '', loading: false };
+    entry = {
+      notify,
+      activeRoutines: null,
+      openTasks: null,
+      taskSnap: null,
+      modelRes: null,
+      usageRes: null,
+      proactiveAll: null,
+      proactiveBot: null,
+      loadedFor: '',
+      loading: false,
+    };
     phone.profileState.set(agentId, entry);
   }
   return entry;
@@ -627,7 +775,10 @@ function ensurePhoneLiveSubscriptions() {
   lb.onTaskProgress?.(payload => {
     if (!payload?.agentId) return;
     const entry = getAgentProfileEntry(payload.agentId);
-    if (payload.snapshot) entry.openTasks = countCurrentTasksSnapshot(payload.snapshot);
+    if (payload.snapshot) {
+      entry.taskSnap = payload.snapshot;
+      entry.openTasks = countCurrentTasksSnapshot(payload.snapshot);
+    }
     if (phone.infoOpen && (phone.agent || currentAgentId()) === payload.agentId) renderBotProfile();
   });
   lb.onAutomations?.(payload => {
@@ -660,9 +811,11 @@ function refreshBotProfileData(agentId) {
   Promise.all([
     api.getAgent?.(agentId).catch(() => null),
     api.getAutomations?.(agentId).catch(() => null),
+    api.getModelConfig?.().catch(() => null),
+    api.getUsage?.(agentId).catch(() => null),
     globalThis.window?.localBot?.tasksGet?.(agentId).catch(() => null),
     globalThis.window?.localBot?.proactiveSettingsGet?.().catch(() => null),
-  ]).then(([agentRes, wfRes, taskRes, proactiveRes]) => {
+  ]).then(([agentRes, wfRes, modelRes, usageRes, taskRes, proactiveRes]) => {
     const agentObj = agentRes?.agent ?? agentRes;
     if (typeof agentObj?.notifyOnUpdatesEnabled === 'boolean') {
       entry.notify = agentObj.notifyOnUpdatesEnabled;
@@ -670,7 +823,12 @@ function refreshBotProfileData(agentId) {
     const list = Array.isArray(wfRes?.automations) ? wfRes.automations
       : Array.isArray(wfRes) ? wfRes : null;
     if (list) entry.activeRoutines = countActiveRoutines(list);
-    if (taskRes?.snapshot) entry.openTasks = countCurrentTasksSnapshot(taskRes.snapshot);
+    if (modelRes) entry.modelRes = modelRes;
+    if (usageRes) entry.usageRes = usageRes;
+    if (taskRes?.snapshot) {
+      entry.taskSnap = taskRes.snapshot;
+      entry.openTasks = countCurrentTasksSnapshot(taskRes.snapshot);
+    }
     if (proactiveRes?.settings) entry.proactiveAll = proactiveRes.settings;
     if (Array.isArray(proactiveRes?.bots)) {
       entry.proactiveBot = proactiveRes.bots.find(b => b?.agentId === agentId) ?? null;
@@ -719,9 +877,48 @@ function syncSubpageClasses() {
   classes.toggle('rokbot-subpage-computer', overview && phone.infoMode === 'computer');
 }
 
+function openPhoneSettingsTarget(target, sectionTitle = '') {
+  phone.pendingSettingsTarget = { ...target, title: sectionTitle, at: Date.now() };
+  globalThis.__rokbotPendingSettingsTarget = target;
+  try {
+    const ev = typeof CustomEvent === 'function'
+      ? new CustomEvent('rokbot-local:open-settings-target', { detail: target })
+      : new Event('rokbot-local:open-settings-target');
+    window.dispatchEvent(ev);
+  } catch {}
+  closeInfoPane();
+  setTimeout(() => {
+    if (document.querySelector('.sand-settings-layout')) {
+      syncSettingsHub();
+      return;
+    }
+    if (typeof globalThis.__rokbotProfile?.openSettings === 'function') {
+      globalThis.__rokbotProfile.openSettings();
+      return;
+    }
+    const isMac = /mac/i.test(String(navigator?.platform || ''));
+    window.dispatchEvent(new KeyboardEvent('keydown', {
+      key: ',',
+      code: 'Comma',
+      metaKey: isMac,
+      ctrlKey: !isMac,
+      bubbles: true,
+      cancelable: true,
+    }));
+  }, 70);
+}
+
 function openInfoSubpage(mode, { focusName = false } = {}) {
   const pane = document.querySelector('.sand-info-pane[data-open="true"]');
   if (!pane) return;
+  if (mode === 'proactive') {
+    phone.infoMode = 'proactive';
+    phone.infoReturn = null;
+    document.documentElement.classList.add('rokbot-bot-profile-open');
+    syncSubpageClasses();
+    renderBotProfile();
+    return;
+  }
   phone.infoMode = mode;
   phone.infoReturn = null;
   if (mode === 'library') phone.libraryDialogSeen = false;
@@ -795,125 +992,164 @@ function ensureBotProfile(inner) {
   root.className = 'rokbot-bot-profile';
   root.hidden = true;
   root.innerHTML = `
-    <div class="rokbot-bot-profile__topbar">
-      <button type="button" class="rokbot-bot-profile__icon-btn rokbot-bot-profile__back">${BACK_ICON}</button>
-      <div class="rokbot-bot-profile__right">
-        <button type="button" class="rokbot-bot-profile__icon-btn rokbot-bot-profile__more">${MORE_ICON}</button>
+    <div class="rokbot-bot-profile__hub">
+      <div class="rokbot-bot-profile__topbar">
+        <button type="button" class="rokbot-bot-profile__icon-btn rokbot-bot-profile__back">${BACK_ICON}</button>
+        <div class="rokbot-bot-profile__right">
+          <button type="button" class="rokbot-bot-profile__icon-btn rokbot-bot-profile__more">${MORE_ICON}</button>
+        </div>
       </div>
-    </div>
-    <div class="rokbot-bot-profile__hero">
-      <div class="rokbot-bot-profile__avatar"></div>
-      <h2 class="rokbot-bot-profile__name"></h2>
-      <button type="button" class="rokbot-bot-profile__edit" data-profile-action="edit"></button>
-    </div>
-    <div class="rokbot-bot-profile__card">
-      <button type="button" class="rokbot-bot-profile__row" data-profile-action="routines">
-        <span class="rokbot-bot-profile__row-left">
-          <span class="rokbot-bot-profile__row-icon">${CLOCK_ICON}</span>
-          <span data-profile-label="routines"></span>
-        </span>
-        <span class="rokbot-bot-profile__row-right">
-          <span data-profile-meta="routines"></span>
-          ${CHEVRON_ICON}
-        </span>
-      </button>
-      <button type="button" class="rokbot-bot-profile__row" data-profile-action="library">
-        <span class="rokbot-bot-profile__row-left">
-          <span class="rokbot-bot-profile__row-icon">${FOLDER_ICON}</span>
-          <span data-profile-label="library"></span>
-        </span>
-        <span class="rokbot-bot-profile__row-right">${CHEVRON_ICON}</span>
-      </button>
-      <button type="button" class="rokbot-bot-profile__row" data-profile-action="computer">
-        <span class="rokbot-bot-profile__row-left">
-          <span class="rokbot-bot-profile__row-icon">${MONITOR_ICON}</span>
-          <span data-profile-label="computer"></span>
-        </span>
-        <span class="rokbot-bot-profile__row-right">
-          <span data-profile-meta="computer"></span>
-          ${CHEVRON_ICON}
-        </span>
-      </button>
-    </div>
-    <div class="rokbot-bot-profile__card">
-      <button type="button" class="rokbot-bot-profile__row" data-profile-action="instructions">
-        <span class="rokbot-bot-profile__row-left">
-          <span class="rokbot-bot-profile__row-icon">${DOC_ICON}</span>
-          <span data-profile-label="instructions"></span>
-        </span>
-        <span class="rokbot-bot-profile__row-right">${CHEVRON_ICON}</span>
-      </button>
-    </div>
-    <div class="rokbot-bot-profile__card" data-mobile-proactive="card">
-      <button type="button" class="rokbot-bot-profile__row" data-profile-action="tasks">
-        <span class="rokbot-bot-profile__row-left">
-          <span class="rokbot-bot-profile__row-icon">${CLOCK_ICON}</span>
-          <span data-profile-label="tasks"></span>
-        </span>
-        <span class="rokbot-bot-profile__row-right">
-          <span class="rokbot-bot-profile__row-meta" data-profile-meta="tasks"></span>
-          ${CHEVRON_ICON}
-        </span>
-      </button>
-      <label class="rokbot-bot-profile__row">
-        <span class="rokbot-bot-profile__row-left">
-          <span data-profile-label="proactiveMode"></span>
-        </span>
-        <select class="rokbot-bot-profile__row-select" data-mobile-proactive="mode">
-          <option value="inherit"></option>
-          <option value="full"></option>
-          <option value="task_only"></option>
-          <option value="off"></option>
-        </select>
-      </label>
-      <label class="rokbot-bot-profile__row">
-        <span class="rokbot-bot-profile__row-left">
-          <span data-profile-label="proactiveStyle"></span>
-        </span>
-        <select class="rokbot-bot-profile__row-select" data-mobile-proactive="style">
-          <option value="auto"></option>
-          <option value="executive"></option>
-          <option value="companion"></option>
-          <option value="coach"></option>
-          <option value="researcher"></option>
-          <option value="concise"></option>
-        </select>
-      </label>
-      <label class="rokbot-bot-profile__row">
-        <span class="rokbot-bot-profile__row-left">
-          <span data-profile-label="proactiveQuiet"></span>
-        </span>
-        <select class="rokbot-bot-profile__row-select" data-mobile-proactive="quietMode">
-          <option value="inherit"></option>
-          <option value="custom"></option>
-          <option value="off"></option>
-        </select>
-      </label>
-      <div class="rokbot-bot-profile__quiet-times" data-mobile-proactive="quietTimes" hidden>
-        <input type="time" class="rokbot-bot-profile__time-input" data-mobile-proactive="quietStart" value="22:30" />
-        <span>–</span>
-        <input type="time" class="rokbot-bot-profile__time-input" data-mobile-proactive="quietEnd" value="08:00" />
+      <div class="rokbot-bot-profile__hero">
+        <div class="rokbot-bot-profile__avatar"></div>
+        <h2 class="rokbot-bot-profile__name"></h2>
+        <button type="button" class="rokbot-bot-profile__edit" data-profile-action="edit"></button>
       </div>
-      <div class="rokbot-bot-profile__proactive-actions">
-        <button type="button" class="rokbot-bot-profile__pill" data-mobile-proactive="test"></button>
-        <button type="button" class="rokbot-bot-profile__pill rokbot-bot-profile__pill--primary" data-mobile-proactive="save"></button>
-        <span class="rokbot-bot-profile__proactive-status" data-mobile-proactive="status"></span>
+      <div class="rokbot-bot-profile__group-label" data-profile-label="statusTitle"></div>
+      <div class="rokbot-bot-profile__card" data-profile-card="status">
+        <button type="button" class="rokbot-bot-profile__row" data-profile-action="model">
+          <span class="rokbot-bot-profile__row-stack">
+            <span class="rokbot-bot-profile__row-title" data-profile-label="model"></span>
+            <span class="rokbot-bot-profile__row-sub" data-profile-meta="model"></span>
+          </span>
+          <span class="rokbot-bot-profile__row-right">${CHEVRON_ICON}</span>
+        </button>
+        <button type="button" class="rokbot-bot-profile__row" data-profile-action="usage">
+          <span class="rokbot-bot-profile__row-stack">
+            <span class="rokbot-bot-profile__row-title" data-profile-label="usage"></span>
+            <span class="rokbot-bot-profile__row-sub" data-profile-meta="usage"></span>
+          </span>
+          <span class="rokbot-bot-profile__row-right">${CHEVRON_ICON}</span>
+        </button>
+        <button type="button" class="rokbot-bot-profile__row" data-profile-action="tasks">
+          <span class="rokbot-bot-profile__row-stack">
+            <span class="rokbot-bot-profile__row-title" data-profile-label="tasks"></span>
+            <span class="rokbot-bot-profile__row-sub" data-profile-meta="tasks"></span>
+          </span>
+          <span class="rokbot-bot-profile__row-right">${CHEVRON_ICON}</span>
+        </button>
+        <button type="button" class="rokbot-bot-profile__row" data-profile-action="proactive">
+          <span class="rokbot-bot-profile__row-stack">
+            <span class="rokbot-bot-profile__row-title" data-profile-label="proactive"></span>
+            <span class="rokbot-bot-profile__row-sub" data-profile-meta="proactive"></span>
+          </span>
+          <span class="rokbot-bot-profile__row-right">${CHEVRON_ICON}</span>
+        </button>
       </div>
+      <div class="rokbot-bot-profile__card">
+        <button type="button" class="rokbot-bot-profile__row" data-profile-action="routines">
+          <span class="rokbot-bot-profile__row-left">
+            <span class="rokbot-bot-profile__row-icon">${CLOCK_ICON}</span>
+            <span data-profile-label="routines"></span>
+          </span>
+          <span class="rokbot-bot-profile__row-right">
+            <span data-profile-meta="routines"></span>
+            ${CHEVRON_ICON}
+          </span>
+        </button>
+        <button type="button" class="rokbot-bot-profile__row" data-profile-action="library">
+          <span class="rokbot-bot-profile__row-left">
+            <span class="rokbot-bot-profile__row-icon">${FOLDER_ICON}</span>
+            <span data-profile-label="library"></span>
+          </span>
+          <span class="rokbot-bot-profile__row-right">${CHEVRON_ICON}</span>
+        </button>
+        <button type="button" class="rokbot-bot-profile__row" data-profile-action="computer">
+          <span class="rokbot-bot-profile__row-left">
+            <span class="rokbot-bot-profile__row-icon">${MONITOR_ICON}</span>
+            <span data-profile-label="computer"></span>
+          </span>
+          <span class="rokbot-bot-profile__row-right">
+            <span data-profile-meta="computer"></span>
+            ${CHEVRON_ICON}
+          </span>
+        </button>
+      </div>
+      <div class="rokbot-bot-profile__card">
+        <button type="button" class="rokbot-bot-profile__row" data-profile-action="instructions">
+          <span class="rokbot-bot-profile__row-left">
+            <span class="rokbot-bot-profile__row-icon">${DOC_ICON}</span>
+            <span data-profile-label="instructions"></span>
+          </span>
+          <span class="rokbot-bot-profile__row-right">${CHEVRON_ICON}</span>
+        </button>
+      </div>
+      <div class="rokbot-bot-profile__card">
+        <div class="rokbot-bot-profile__row" role="group">
+          <span class="rokbot-bot-profile__row-left">
+            <span data-profile-label="notify"></span>
+          </span>
+          <button type="button" role="switch" aria-checked="true" class="rokbot-bot-profile__switch" data-profile-toggle="notify">
+            <span class="rokbot-bot-profile__switch-thumb"></span>
+          </button>
+        </div>
+      </div>
+      <p class="rokbot-bot-profile__caption"></p>
     </div>
-    <div class="rokbot-bot-profile__card">
-      <div class="rokbot-bot-profile__row" role="group">
-        <span class="rokbot-bot-profile__row-left">
-          <span data-profile-label="notify"></span>
-        </span>
-        <button type="button" role="switch" aria-checked="true" class="rokbot-bot-profile__switch" data-profile-toggle="notify">
-          <span class="rokbot-bot-profile__switch-thumb"></span>
+    <div class="rokbot-bot-profile__proactive-view" hidden>
+      <div class="rokbot-bot-profile__topbar">
+        <button type="button" class="rokbot-bot-profile__icon-btn rokbot-bot-profile__proactive-back">${BACK_ICON}</button>
+        <h2 class="rokbot-bot-profile__proactive-title" data-profile-label="proactiveTitle"></h2>
+      </div>
+      <div class="rokbot-bot-profile__card" data-mobile-proactive="card">
+        <label class="rokbot-bot-profile__row">
+          <span class="rokbot-bot-profile__row-left">
+            <span data-profile-label="proactiveMode"></span>
+          </span>
+          <select class="rokbot-bot-profile__row-select" data-mobile-proactive="mode">
+            <option value="inherit"></option>
+            <option value="full"></option>
+            <option value="task_only"></option>
+            <option value="off"></option>
+          </select>
+        </label>
+        <label class="rokbot-bot-profile__row">
+          <span class="rokbot-bot-profile__row-left">
+            <span data-profile-label="proactiveStyle"></span>
+          </span>
+          <select class="rokbot-bot-profile__row-select" data-mobile-proactive="style">
+            <option value="auto"></option>
+            <option value="executive"></option>
+            <option value="companion"></option>
+            <option value="coach"></option>
+            <option value="researcher"></option>
+            <option value="concise"></option>
+          </select>
+        </label>
+        <label class="rokbot-bot-profile__row">
+          <span class="rokbot-bot-profile__row-left">
+            <span data-profile-label="proactiveQuiet"></span>
+          </span>
+          <select class="rokbot-bot-profile__row-select" data-mobile-proactive="quietMode">
+            <option value="inherit"></option>
+            <option value="custom"></option>
+            <option value="off"></option>
+          </select>
+        </label>
+        <div class="rokbot-bot-profile__quiet-times" data-mobile-proactive="quietTimes" hidden>
+          <input type="time" class="rokbot-bot-profile__time-input" data-mobile-proactive="quietStart" value="22:30" />
+          <span>–</span>
+          <input type="time" class="rokbot-bot-profile__time-input" data-mobile-proactive="quietEnd" value="08:00" />
+        </div>
+        <div class="rokbot-bot-profile__proactive-actions">
+          <button type="button" class="rokbot-bot-profile__pill" data-mobile-proactive="test"></button>
+          <button type="button" class="rokbot-bot-profile__pill rokbot-bot-profile__pill--primary" data-mobile-proactive="save"></button>
+          <span class="rokbot-bot-profile__proactive-status" data-mobile-proactive="status"></span>
+        </div>
+      </div>
+      <div class="rokbot-bot-profile__card">
+        <button type="button" class="rokbot-bot-profile__row" data-profile-action="global-proactive">
+          <span class="rokbot-bot-profile__row-left">
+            <span class="rokbot-bot-profile__row-icon">${SPARKLES_ICON}</span>
+            <span data-profile-label="globalProactive"></span>
+          </span>
+          <span class="rokbot-bot-profile__row-right">${CHEVRON_ICON}</span>
         </button>
       </div>
     </div>
-    <p class="rokbot-bot-profile__caption"></p>
   `;
 
   root.querySelector('.rokbot-bot-profile__back').addEventListener('click', closeInfoPane);
+  root.querySelector('.rokbot-bot-profile__proactive-back').addEventListener('click', () => popBotSubpageToHub());
   root.querySelector('.rokbot-bot-profile__more').addEventListener('click', () => {
     const controls = [...document.querySelectorAll('.sand-chat-header__controls button:not(.rokbot-chat-more-btn)')];
     if (controls.length >= 2) { triggerClick(controls[1]); return; }
@@ -922,8 +1158,22 @@ function ensureBotProfile(inner) {
   for (const actionBtn of root.querySelectorAll('[data-profile-action]')) {
     actionBtn.addEventListener('click', () => {
       const action = actionBtn.dataset.profileAction;
+      const agentId = phone.agent || currentAgentId();
+      const s = profileStrings();
+      const title = document.querySelector('.sand-chat-header__title')?.textContent?.trim() || 'Bot';
+      if (action === 'model') {
+        openPhoneSettingsTarget({ group: 'models', section: 'model', agentId: agentId || '', agentName: title }, s.model);
+        return;
+      }
+      if (action === 'usage') {
+        openPhoneSettingsTarget({ group: 'models', section: 'usage', agentId: agentId || '', agentName: title, range: 'today' }, s.usage);
+        return;
+      }
+      if (action === 'global-proactive') {
+        openPhoneSettingsTarget({ group: 'notifications', section: 'proactive-interaction' }, s.proactive);
+        return;
+      }
       if (action === 'tasks') {
-        const agentId = phone.agent || currentAgentId();
         closeInfoPane();
         if (agentId) globalThis.__rokbotTasksProactiveController?.openDrawer?.(agentId);
         return;
@@ -1065,18 +1315,35 @@ function renderBotProfile() {
     }
   }
   const root = ensureBotProfile(inner);
-  const showHub = phone.infoMode === 'profile' || (phone.infoMode === 'library' && phone.libraryDialogSeen);
+  const showHub = phone.infoMode === 'profile'
+    || phone.infoMode === 'proactive'
+    || (phone.infoMode === 'library' && phone.libraryDialogSeen);
   document.documentElement.classList.toggle('rokbot-bot-profile-open', showHub);
   syncSubpageClasses();
   if (root.hidden === showHub) root.hidden = !showHub;
   if (!showHub) return;
 
+  const hubEl = root.querySelector('.rokbot-bot-profile__hub');
+  const proactiveEl = root.querySelector('.rokbot-bot-profile__proactive-view');
+  const showProactiveView = phone.infoMode === 'proactive';
+  if (hubEl) hubEl.hidden = showProactiveView;
+  if (proactiveEl) proactiveEl.hidden = !showProactiveView;
+
   const s = profileStrings();
+  const zh = isZhLocale();
   const title = document.querySelector('.sand-chat-header__title')?.textContent?.trim() || 'Bot';
   setAttr(root.querySelector('.rokbot-bot-profile__back'), 'aria-label', s.back);
+  setAttr(root.querySelector('.rokbot-bot-profile__proactive-back'), 'aria-label', s.back);
   setAttr(root.querySelector('.rokbot-bot-profile__more'), 'aria-label', s.more);
   setText(root.querySelector('.rokbot-bot-profile__name'), title);
   setText(root.querySelector('.rokbot-bot-profile__edit'), s.edit);
+  setText(root.querySelector('[data-profile-label="statusTitle"]'), s.statusTitle);
+  setText(root.querySelector('[data-profile-label="model"]'), s.model);
+  setText(root.querySelector('[data-profile-label="usage"]'), s.usage);
+  setText(root.querySelector('[data-profile-label="tasks"]'), s.tasks);
+  setText(root.querySelector('[data-profile-label="proactive"]'), s.proactive);
+  setText(root.querySelector('[data-profile-label="proactiveTitle"]'), s.proactiveTitle);
+  setText(root.querySelector('[data-profile-label="globalProactive"]'), s.globalProactive);
   setText(root.querySelector('[data-profile-label="routines"]'), s.routines);
   setText(root.querySelector('[data-profile-label="library"]'), s.library);
   setText(root.querySelector('[data-profile-label="computer"]'), s.computer);
@@ -1117,6 +1384,13 @@ function renderBotProfile() {
       const clone = headerAvatar ? headerAvatar.cloneNode(true) : null;
       if (clone) {
         copyClonedCanvasBitmaps(headerAvatar, clone);
+        for (const el of clone.querySelectorAll?.('span, div') ?? []) {
+          if (el.closest?.('svg')) continue;
+          el.style.width = '100%';
+          el.style.height = '100%';
+          el.style.maxWidth = '100%';
+          el.style.maxHeight = '100%';
+        }
         const fill = [clone, ...(clone.matches?.('img, svg, canvas, video, picture') ? [clone] : []),
           ...(clone.querySelectorAll?.('img, svg, canvas, video, picture') ?? [])];
         for (const el of fill) {
@@ -1162,10 +1436,21 @@ function renderBotProfile() {
 
   setAttr(root.querySelector('[data-profile-toggle="notify"]'), 'aria-checked', String(entry ? entry.notify !== false : true));
 
-  setText(root.querySelector('[data-profile-label="tasks"]'), s.viewTasks);
+  setText(
+    root.querySelector('[data-profile-meta="model"]'),
+    entry?.modelRes ? formatPhoneModelDetail(entry.modelRes, agentId, zh) : (zh ? '加载中…' : 'Loading…'),
+  );
+  setText(
+    root.querySelector('[data-profile-meta="usage"]'),
+    entry?.usageRes ? formatPhoneUsageDetail(entry.usageRes, zh) : (zh ? '加载中…' : 'Loading…'),
+  );
   setText(
     root.querySelector('[data-profile-meta="tasks"]'),
-    typeof entry?.openTasks === 'number' ? s.tasksCount(entry.openTasks) : '',
+    formatPhoneTasksDetail(entry?.taskSnap, zh),
+  );
+  setText(
+    root.querySelector('[data-profile-meta="proactive"]'),
+    formatPhoneProactiveDetail(entry?.proactiveAll, entry?.proactiveBot, agentId, zh),
   );
   setText(root.querySelector('[data-profile-label="proactiveMode"]'), s.proactiveMode);
   setText(root.querySelector('[data-profile-label="proactiveStyle"]'), s.proactiveStyle);
@@ -1469,6 +1754,10 @@ function findOfficialSettingsTab(layout, key) {
   if (navRow) return navRow;
   if (key === 'input-suggestions') return layout.querySelector('[data-rokbot-suggestions-nav="1"]');
   const cleanKey = key.replace(/^virtual:/, '');
+  if (cleanKey === 'proactive' || cleanKey === 'proactive-interaction') {
+    const proactiveNav = layout.querySelector('[data-rokbot-proactive-nav]');
+    if (proactiveNav) return proactiveNav;
+  }
   if (cleanKey === 'about') {
     const aboutNav = layout.querySelector('[data-rokbot-about-nav="1"]');
     if (aboutNav) return aboutNav;
@@ -1504,10 +1793,11 @@ function scrollSettingsAnchorIntoView(layout, anchor) {
   const panel = layout.querySelector('.sand-settings-panel');
   if (!panel) return;
   const findTarget = () => {
-    if (anchor === 'avatar-style') return panel.querySelector('.rok-avatar-settings, [data-rokbot-section="avatar"]');
+    if (anchor === 'avatar-style') return panel.querySelector('.rok-avatar-settings, [data-rokbot-section="avatar"], #sand-setting-avatar-style');
     if (anchor === 'connection') return panel.querySelector('.rok-conn-card, [data-rokbot-connection]');
     if (anchor === 'rokbot-about') return panel.querySelector('[data-rokbot-about-settings="1"]');
-    return panel.querySelector(`[data-setting-anchor="${anchor}"], #sand-setting-${anchor}, section:has(#sand-setting-${anchor})`);
+    if (anchor === 'migrate') return panel.querySelector('#sand-setting-migrate, [data-setting-anchor="migrate"], [data-rokbot-migrate-settings="1"]');
+    return panel.querySelector(`[data-setting-anchor="${anchor}"], #sand-setting-${anchor}, [data-rokbot-section="${anchor}"], section:has(#sand-setting-${anchor})`);
   };
   waitForElement(findTarget, target => {
     target.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
@@ -1584,6 +1874,40 @@ function syncSettingsHub() {
     phone.settingsSectionTitle = '';
   }
 
+  if (!phone.pendingSettingsTarget && globalThis.__rokbotPendingSettingsTarget) {
+    phone.pendingSettingsTarget = { ...globalThis.__rokbotPendingSettingsTarget };
+  }
+  if (phone.pendingSettingsTarget) {
+    const pending = phone.pendingSettingsTarget;
+    if (Date.now() - (pending.at || 0) > 2500) {
+      phone.pendingSettingsTarget = null;
+    } else {
+      const VIRTUAL_HUB_SECTIONS = new Set(['model', 'usage', 'notifications', 'data']);
+      const targetKey = VIRTUAL_HUB_SECTIONS.has(pending.section)
+        ? `virtual:${pending.section}`
+        : pending.section;
+      const tab = (targetKey ? findOfficialSettingsTab(layout, targetKey) : null)
+        || (pending.section ? findOfficialSettingsTab(layout, pending.section) : null);
+      if (tab) {
+        phone.pendingSettingsTarget = null;
+        phone.settingsView = 'subpage';
+        phone.settingsSectionTitle = pending.title || '';
+        tab.click();
+        if (pending.action === 'connection') {
+          requestAnimationFrame(() => {
+            try { window.dispatchEvent(new Event('rokbot-local:connect-request')); } catch {}
+          });
+        }
+        if (pending.anchor) {
+          requestAnimationFrame(() => scrollSettingsAnchorIntoView(layout, pending.anchor));
+        }
+      } else if (!pending.waiting) {
+        pending.waiting = true;
+        requestAnimationFrame(() => syncSettingsHub());
+      }
+    }
+  }
+
   const view = phone.settingsView === 'subpage' ? 'subpage' : 'hub';
   layout.setAttribute('data-rokbot-settings-view', view);
   document.documentElement.classList.toggle('rokbot-settings-hub', view === 'hub');
@@ -1657,7 +1981,7 @@ function syncSettingsHub() {
   if (hub.dataset.sig === sig) return;
   hub.dataset.sig = sig;
 
-  const appVersion = globalThis.__rokbotAndroidBoot?.appVersion || '1.2.3';
+  const appVersion = globalThis.__rokbotAndroidBoot?.appVersion || '1.7.0';
   hub.textContent = '';
 
   const topbar = document.createElement('div');
@@ -2721,6 +3045,15 @@ export function installLayoutFixes() {
     schedule();
   }).observe(document.documentElement,
     { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'aria-current', 'data-open', 'title'] });
+  addEventListener('rokbot-local:open-settings-target', event => {
+    if (!isPhone()) return;
+    const detail = event?.detail;
+    if (!detail || typeof detail !== 'object') return;
+    phone.pendingSettingsTarget = { ...detail, at: Date.now() };
+    if (document.querySelector('.sand-settings-layout')) {
+      syncSettingsHub();
+    }
+  });
   addEventListener('resize', schedule);
   addEventListener('focusin', schedule, true);
   schedule();

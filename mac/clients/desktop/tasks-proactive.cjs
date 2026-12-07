@@ -696,7 +696,7 @@
         : (doc.querySelector?.('.sand-chat-header__identity') || null);
       const rect = anchorEl?.getBoundingClientRect?.() ?? null;
       const targetW = vw <= 640
-        ? Math.min(282, Math.max(240, vw - 88))
+        ? Math.min(340, Math.max(260, vw - 24))
         : Math.min(308, vw - 32);
       popoverEl.style.width = `${targetW}px`;
 

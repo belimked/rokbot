@@ -903,15 +903,37 @@ html[data-theme*="dark"] .rokbot-task-capsule {
 }
 
 /* Mobile Web phone bar parity: match exact `.sand-chat-header__identity` 44px soft glass pill */
+html.rokbot-phone .sand-chat-header__identity-row {
+  gap: 6px !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+}
+html.rokbot-phone .sand-chat-header__identity-row > :not(.rokbot-task-capsule) {
+  display: inline-flex !important;
+  align-items: center !important;
+  flex: 0 1 auto !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+}
+html.rokbot-phone .sand-chat-header__identity-row:has(> .rokbot-task-capsule:not([hidden])) > :not(.rokbot-task-capsule) {
+  max-width: calc(100% - 110px) !important;
+}
 html.rokbot-phone .sand-chat-header__identity {
-  flex: 0 0 auto !important;
+  flex: 0 1 auto !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  overflow: hidden !important;
 }
 html.rokbot-phone .rokbot-task-capsule {
   --cap-reveal: 1;
   height: 44px;
   padding: 0 10px 0 8px;
   gap: 5px;
-  max-width: 146px;
+  flex: 0 1 auto;
+  min-width: 92px;
+  max-width: 148px;
+  box-sizing: border-box;
+  overflow: hidden;
   border-radius: 22px;
   border: 0;
   background: var(--tp-glass);
@@ -936,6 +958,11 @@ html.rokbot-phone[data-theme*="dark"] .rokbot-task-capsule {
   min-width: 0;
   flex: 0 1 auto;
 }
+html.rokbot-phone .rokbot-task-capsule__stack {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
 .rokbot-task-capsule__headline {
   flex: none;
   font-weight: 600;
@@ -950,7 +977,7 @@ html.rokbot-phone[data-theme*="dark"] .rokbot-task-capsule {
 html.rokbot-phone .rokbot-task-capsule__headline {
   font-size: 11.5px;
   line-height: 13.5px;
-  max-width: 86px;
+  max-width: 100%;
 }
 
 /* State-aware micro-label placed cleanly inside the capsule below the headline */
@@ -966,7 +993,7 @@ html.rokbot-phone .rokbot-task-capsule__headline {
   min-width: 0;
 }
 html.rokbot-phone .rokbot-task-capsule__caption {
-  max-width: 82px;
+  max-width: 100%;
   font-size: 9.5px;
   line-height: 11px;
 }
@@ -1196,6 +1223,10 @@ html[data-theme*="dark"] .rokbot-task-popover {
   gap: 6px;
   padding: 6px 10px;
   border-top: 1px solid var(--tp-border);
+}
+html.rokbot-phone .rokbot-task-popover__footer {
+  gap: 4px;
+  flex-wrap: wrap;
 }
 .rokbot-task-popover__pct {
   margin-left: auto;
@@ -1681,6 +1712,14 @@ html[data-theme*="dark"] .rokbot-proactive-select-menu {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+html.rokbot-phone .rokbot-sug-settings__row:has(.rokbot-proactive-time-range, .rokbot-proactive-select) {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+html.rokbot-phone .rokbot-proactive-select {
+  min-width: 124px;
+  max-width: 100%;
 }
 
 /* Call settings tray (voice-call-settings.cjs): RokBot's panel replaces the original voice

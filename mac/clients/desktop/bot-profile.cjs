@@ -344,6 +344,12 @@
       // cloneNode(true) leaves every cloned <canvas> with an empty transparent bitmap; copy the
       // rendered pixels synchronously so custom-style avatars never appear as a grey empty box.
       copyCanvasBitmaps(mark, clone);
+      const wrappers = clone.querySelectorAll?.('span, div') ?? [];
+      for (const el of wrappers) {
+        if (!el?.style || el.closest?.('svg')) continue;
+        el.style.width = '100%';
+        el.style.height = '100%';
+      }
       const pictures = [...(clone.matches?.(MARK_MEDIA) ? [clone] : []), ...(clone.querySelectorAll?.(MARK_MEDIA) ?? [])];
       const fill = [clone, ...pictures];
       for (const el of fill) {

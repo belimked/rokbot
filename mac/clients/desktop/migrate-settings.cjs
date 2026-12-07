@@ -59,7 +59,9 @@
     const officialPane = findOfficialPane(panel);
     const look = extractLook(officialPane);
     const section = document.createElement('section');
+    section.id = 'sand-setting-migrate';
     section.className = `${look.section || ''} rokbot-sug-settings__section rokbot-migrate-settings`.trim();
+    section.setAttribute('data-setting-anchor', 'migrate');
     section.setAttribute('data-rokbot-migrate-settings', '1');
     section.setAttribute('data-rokbot-migrate-locale', isZh() ? 'zh' : 'en');
     const headingText = tr('迁移', 'Migration');

@@ -2,6 +2,11 @@ import { join } from 'node:path';
 import { readJson, writePrivate } from '../server/storage.mjs';
 import { promptDigest, promptId, promptRoles, validatePrompt } from '../server/prompt-settings.mjs';
 import { rebrandPromptText } from './recovered-prompt-tools.mjs';
+import {
+  ROKBOT_APP_UI_DIRECTIVE_MARKER,
+  buildRokBotAppUiDirective,
+  rewriteRokBotSettingsGuidance,
+} from './rokbot-settings-catalog.mjs';
 
 function memoryAccessDirective(memoryRoot) {
   const root = memoryRoot.replace(/\/+$/, '') || '/';
@@ -39,6 +44,7 @@ export async function installLocalPromptPolicy(directory, library, {
   memoryRoot = process.env.SAND_DATA_ROOT ?? '/data/runtime/host-data',
   memoryMounts = (process.env.ROKBOT_HOST_MEMORY_MOUNTS ?? process.env.GROKBOT_HOST_MEMORY_MOUNTS) === '1',
   taskProgressGuide = (process.env.ROKBOT_TASK_PROGRESS_PROMPT ?? '1') !== '0' && Boolean(library),
+  appUiGuide = (process.env.ROKBOT_APP_UI_PROMPT ?? '1') !== '0' && Boolean(library),
   modelIdentity = null,
 } = {}) {
   const settingsPath = join(directory, 'prompt-settings.json'), catalogPath = join(directory, 'prompt-catalog.json');
@@ -100,10 +106,12 @@ export async function installLocalPromptPolicy(directory, library, {
         if (selected !== undefined) {
           try { rendered = validatePrompt(selected); } catch { rendered = normalized; }
         }
+        rendered = rewriteRokBotSettingsGuidance(rendered);
         const directives = [];
         if (typeof modelIdentity === 'string' && modelIdentity && (role === 'parent' || role === 'automation')) directives.push(modelIdentity);
         if (role === 'parent' && memoryMounts) directives.push(memoryAccessDirective(memoryRoot));
         if (role === 'parent' && taskProgressGuide) directives.push(taskProgressDirective());
+        if (role === 'parent' && appUiGuide && !rendered.includes(ROKBOT_APP_UI_DIRECTIVE_MARKER)) directives.push(buildRokBotAppUiDirective());
         if (role === 'parent' && voice) directives.push(VOICE_CALL_DIRECTIVE);
         for (const directive of directives) {
           try {

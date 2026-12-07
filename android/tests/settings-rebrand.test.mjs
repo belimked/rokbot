@@ -120,7 +120,7 @@ test(
     assert.equal(meta.templateSha256, crypto.createHash('sha256').update(paired.gatewayTemplateHbc).digest('hex'));
     assert.notEqual(meta.templateSha256, JSON.parse(plain.gatewayTemplateJson.toString('utf8')).templateSha256);
     assert.equal(meta.bodyOffset, 38303476);
-    assert.equal(meta.bodyLengthOffset, 38330684);
+    assert.equal(meta.bodyLengthOffset, 38330784);
     assert.ok(footerOk(paired.gatewayTemplateHbc));
     assert.ok(footerOk(paired.buffer));
     for (const buf of [paired.buffer, paired.gatewayTemplateHbc]) {
@@ -217,7 +217,7 @@ test(
     const meta = JSON.parse(paired.gatewayTemplateJson.toString('utf8'));
     assert.equal(meta.templateSha256, crypto.createHash('sha256').update(paired.gatewayTemplateHbc).digest('hex'));
     assert.equal(meta.bodyOffset, 41996148);
-    assert.equal(meta.bodyLengthOffset, 42023404);
+    assert.equal(meta.bodyLengthOffset, 42023456);
     assert.ok(footerOk(paired.gatewayTemplateHbc));
     assert.ok(footerOk(paired.buffer));
 

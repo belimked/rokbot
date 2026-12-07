@@ -4,7 +4,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { withLocalLibraryRunner } from './host-library-files.mjs';
-import { captureGroupSend, installLocalGroupTurns, isLocalGroupRoom, runRoomRoutine } from './local-group-turns.mjs';
+import {
+  captureGroupSend, installLocalGroupTurns, isLocalGroupRoom, resumeMemberInRoom, roomCardAnswerPrompt, runRoomRoutine,
+} from './local-group-turns.mjs';
 import { BackgroundRecovery, pendingWakeFilePath, resolveBackgroundRecoveryConfig } from './background-recovery.mjs';
 import {
   promisesLaterReport,
@@ -437,7 +439,7 @@ export async function prepareTurnAttachments(attachmentPaths, { attachmentsExt, 
       } catch {}
 
       if (typeof attachmentsExt?.readImage === 'function') {
-        const rendered = await attachmentsExt.readImage({ path: resolvedPath });
+        const rendered = await attachmentsExt.readImage({ path: resolvedPath, rendition: 'original' });
         const parsed = parseDataUrlBytes(rendered?.dataUrl);
         if (parsed) {
           selectedImages.push({ data: parsed.data, path: resolvedPath, mimeType: parsed.mimeType });
@@ -1074,11 +1076,15 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
             ...(update.boxHandoff.reason != null ? { boxReason: update.boxHandoff.reason } : {}),
           } : {}),
           ...(update.userForm?.requestId ? { formRequestId: update.userForm.requestId } : {}),
+          // A card raised in a group turn: its answer wakes this Bot in that room (resumeRoomCard).
+          ...(routed?.approval && groupTurn.room?.id ? { groupRoomId: groupTurn.room.id } : {}),
         };
         persistTranscriptEntry(tm, session, entry);
         lastSentMessageId = sendId;
         if (update.message?.type === 'user-form' || update.message?.type === 'widget') {
           tm.rokbotTaskProgress?.noteActivity?.(agentId, { kind: 'form', label: '等待用户确认表单/选项' });
+        } else if (update.message?.type === 'secret-request') {
+          tm.rokbotTaskProgress?.noteActivity?.(agentId, { kind: 'form', label: '等待用户输入密钥' });
         } else if (update.message?.type === 'auto-review-approval') {
           tm.rokbotTaskProgress?.noteActivity?.(agentId, { kind: 'approval', label: '等待操作审批' });
         } else if (typeof update.message?.content === 'string' && update.message.content.trim()) {
@@ -1621,6 +1627,104 @@ export async function runBackgroundWake(
 }
 
 const USER_FORM_RESUME_WRAPPED = Symbol('rokbot.userFormResumeWrapped');
+const USER_FORM_PORT_GUARDED = Symbol('rokbot.userFormPortGuarded');
+const DEFAULT_USER_FORM_FILL_TIMEOUT_MS = 20_000;
+
+/**
+ * Status-only ack prompt delivered to a local bot after the user submits a `secret-request` card.
+ * Never includes the secret value itself; only names the label and where the value was stored.
+ */
+export function buildSecretSubmittedAck(secretRequest) {
+  const label = String(secretRequest?.label ?? '').trim() || 'secret';
+  const target = secretRequest?.target;
+  let location = 'saved to the secret store';
+  if (target?.kind === 'box-env' && typeof target.name === 'string' && target.name) {
+    location = `saved to the box environment as ${target.name} (available as process.env.${target.name} in new box processes)`;
+  } else if (target?.kind === 'channel-credential' && typeof target.platform === 'string' && target.platform) {
+    location = `saved as the ${target.platform} connector credential${target.field ? ` (${target.field})` : ''}`;
+  }
+  return `[The user submitted the secret "${label}". It has been ${location}. The secret value is never shown in chat or returned to you. Continue the task now.]`;
+}
+
+function driverUnavailableFillResult(values, submitAfterFill, stage = 'ensure_ready') {
+  const list = Array.isArray(values) ? values : [];
+  const outcomes = list.map((entry) => (
+    entry?.field?.target != null
+      ? { id: entry.field.id, filled: false, fillFailed: true }
+      : { id: entry.field.id, filled: false }
+  ));
+  const kinds = Object.fromEntries(
+    list
+      .filter((entry) => entry?.field?.target != null)
+      .map((entry) => [entry.field.id, 'driver_unavailable']),
+  );
+  return {
+    outcomes,
+    ...(Object.keys(kinds).length > 0 ? { fillFailureKinds: kinds, driverFailureStage: stage } : {}),
+    ...(submitAfterFill === true ? { submit: { attempted: false } } : {}),
+  };
+}
+
+/**
+ * Guard `tm.userFormPort` so submitting a `RequestUserForm` card never hangs for 180s on an
+ * unreachable box before stamping `formResolution` and waking the Bot.
+ *
+ * Also disables `holdForRemap`: RokBot's `createLocalUserFormPort` has no remap write path, so
+ * refusing remap holds guarantees `settleSubmittedForm` runs cleanly before the Bot resumes.
+ */
+export function installLocalUserFormPortGuard(tm, runtimeCtx, { timeoutMs } = {}) {
+  const port = tm?.userFormPort;
+  if (!port || typeof port.fill !== 'function') return false;
+  if (port[USER_FORM_PORT_GUARDED]) return true;
+  const origFill = port.fill.bind(port);
+  const envTimeout = Number(process.env.ROKBOT_USER_FORM_FILL_TIMEOUT_MS);
+  const limitMs = Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? timeoutMs
+    : (Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : DEFAULT_USER_FORM_FILL_TIMEOUT_MS);
+
+  port.fill = async (agentId, values, consentedHost, submitAfterFill) => {
+    const list = Array.isArray(values) ? values : [];
+    const hasTargets = consentedHost != null || list.some((entry) => entry?.field?.target != null);
+    if (!hasTargets) {
+      return {
+        outcomes: list.map((entry) => ({ id: entry.field.id, filled: false })),
+      };
+    }
+    const boxRouter = runtimeCtx?.extensions?.('box-router') ?? tm.boxRouter;
+    if (typeof boxRouter?.resolveSandBoxForBot === 'function') {
+      const resolved = boxRouter.resolveSandBoxForBot(agentId);
+      if (resolved?.mode === 'none' || resolved?.mode === 'unavailable') {
+        return driverUnavailableFillResult(list, submitAfterFill, 'ensure_ready');
+      }
+    }
+    let timer;
+    let timedOut = false;
+    const fillPromise = Promise.resolve().then(() => origFill(agentId, values, consentedHost, submitAfterFill));
+    const timeoutPromise = new Promise((resolveTimeout) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        resolveTimeout(undefined);
+      }, limitMs);
+      timer.unref?.();
+    });
+    try {
+      const result = await Promise.race([fillPromise, timeoutPromise]);
+      if (timedOut) {
+        fillPromise.catch(() => {});
+        tm.hostLog?.(`[rokbot:user-form] fill timed out after ${limitMs}ms for ${agentId}; settling so the bot can resume`, 'warn');
+        return driverUnavailableFillResult(list, submitAfterFill, 'ensure_ready');
+      }
+      return result;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  if (typeof port.holdForRemap === 'function') {
+    port.holdForRemap = () => false;
+  }
+  port[USER_FORM_PORT_GUARDED] = true;
+  return true;
+}
 
 /**
  * Resume a local 1:1 bot after the user submits or dismisses its RequestUserForm card (T-58).
@@ -1639,6 +1743,7 @@ const USER_FORM_RESUME_WRAPPED = Symbol('rokbot.userFormResumeWrapped');
  * through the woken turn.
  */
 export function installLocalUserFormResume(tm, runtimeCtx, { library } = {}) {
+  installLocalUserFormPortGuard(tm, runtimeCtx);
   const hostFlowBindings = library?.getHostFlowRecoveryBindings?.() ?? {};
   const entries = {
     nextEntryId: hostFlowBindings.nextEntryId ?? fallbackNextEntryId,
@@ -1653,7 +1758,17 @@ export function installLocalUserFormResume(tm, runtimeCtx, { library } = {}) {
     const agentId = located?.session?.id;
     if (typeof agentId !== 'string' || !agentId || typeof prompt !== 'string' || !prompt.trim()) return;
     if (tm.sessions?.isServerHostedAgent?.(agentId)) return await original(located, prompt);
-    void runUserFormResumeTurn(tm, runtimeCtx, agentId, prompt, entries).catch((error) => {
+    const isCard = (entry) => entry?.kind === 'send-message' && located.requestId != null
+      && entry.formRequestId === located.requestId;
+    void (async () => {
+      if (await resumeRoomCard(tm, located.session, isCard, prompt)) return;
+      await runCardResumeTurn(tm, runtimeCtx, agentId, prompt, {
+        ...entries,
+        source: 'user-form',
+        requestSource: 'user-form',
+        label: 'user form',
+      });
+    })().catch((error) => {
       tm.hostLog?.(`user form resume turn failed: ${error?.message ?? error}`, 'error');
     });
   };
@@ -1662,18 +1777,51 @@ export function installLocalUserFormResume(tm, runtimeCtx, { library } = {}) {
   return true;
 }
 
-async function runUserFormResumeTurn(tm, runtimeCtx, agentId, prompt, { nextEntryId, createSendMessageEntry }) {
+/**
+ * A card a member raised during a group room turn sits in its 1:1 chat stamped with that room
+ * (`groupRoomId`, see transport.onUpdate). Resuming it in the 1:1 chat ended the room's work there:
+ * the member's replies stayed private and its tools (the room's routines, for one) no longer reached
+ * the room. Its answer wakes the member in the room instead, with `prompt`, what the 1:1 chat would
+ * have got. Resolves false, having run nothing, when the card was not raised in a room or the room
+ * or the member is gone; the caller then resumes the 1:1 chat as before.
+ */
+async function resumeRoomCard(tm, memberSession, isCard, prompt) {
+  const entry = readSessionTranscriptEntries(tm, memberSession).find(isCard);
+  const roomId = entry?.groupRoomId;
+  if (typeof roomId !== 'string' || !roomId || tm.disposed || tm.sessions?.isAgentGone?.(roomId)) return false;
+  memberSession.db?.setAwaitingUserResponse?.(null);
+  void tm.roster?.emitAgentUpdate?.(memberSession.id);
+  return await withBackgroundSessionLease(tm.sessions, roomId,
+    (room) => resumeMemberInRoom(tm, room, memberSession.id, roomCardAnswerPrompt(prompt)));
+}
+
+/** What a member is told of the user's answer to its choice card (the 1:1 chat gets the bare value). */
+function widgetAnswerPrompt(entry, value) {
+  const question = String(entry?.message?.widget?.prompt ?? '').replace(/\s+/g, ' ').trim();
+  return question ? `The user answered your question "${question}": ${value}` : `The user answered your question: ${value}`;
+}
+
+async function runCardResumeTurn(
+  tm,
+  runtimeCtx,
+  agentId,
+  prompt,
+  { nextEntryId, createSendMessageEntry, source = 'user-form', requestSource = 'user-form', label = 'user form' },
+) {
+  if (tm.disposed || tm.sessions?.isAgentGone?.(agentId)) return undefined;
   return await withBackgroundSessionLease(tm.sessions, agentId, async (session) => {
     const runner = tm.ensureRunnerRegistry(runtimeCtx).getRunner(session);
     const task = async () => {
       tm.runLifecycle?.beginSessionRun?.(session);
       session.db?.setAwaitingUserResponse?.(null);
       const entryIdsBeforeRun = new Set(readSessionTranscriptEntries(tm, session).map((e) => e?.id));
+      const epoch = tm.sendPipeline?.nextTurnEpoch?.(session);
       try {
         const result = await runner.run(prompt, {
           hidden: true,
           agentId,
-          requestSource: 'user-form',
+          ...(epoch !== undefined ? { epoch } : {}),
+          requestSource,
         }, { kind: 'all' });
         // The user is waiting on this turn, so a plain-text answer must still reach the chat.
         const fallbackText = !result?.aborted && !result?.pausedForUpgrade && !result?.awaitingUserSelection
@@ -1686,14 +1834,30 @@ async function runUserFormResumeTurn(tm, runtimeCtx, agentId, prompt, { nextEntr
             persistTranscriptEntry(tm, session, createSendMessageEntry(sendId, { type: 'text', content: fallbackText }, Date.now()));
           }
         }
+        if (settledNormally(result)) {
+          await followUpUnbackedPromise(tm, session, runner, result, entryIdsBeforeRun, { nextEntryId, createSendMessageEntry })
+            .catch((error) => tm.hostLog?.(`follow-up check failed: ${error?.message ?? error}`, 'error'));
+        }
         return result;
+      } catch (error) {
+        tm.hostLog?.(`${label} resume turn failed: ${error?.message ?? error}`, 'error');
+        if (error?.name !== 'AbortError' && !tm.disposed && !tm.sessions?.isAgentGone?.(agentId)) {
+          try {
+            tm.trayErrors?.pushError?.({
+              agentId,
+              title: 'Bot failed to respond',
+              titleKind: 'bot_failed_to_respond',
+            });
+          } catch {}
+        }
+        return undefined;
       } finally {
         tm.runLifecycle?.endSessionRun?.(session);
         await tm.roster?.emitAgentUpdate?.(agentId);
       }
     };
     if (tm.runLifecycle?.enqueueExclusiveRun) {
-      return await tm.runLifecycle.enqueueExclusiveRun(agentId, task, { lane: 'user', source: 'user-form' });
+      return await tm.runLifecycle.enqueueExclusiveRun(agentId, task, { lane: 'user', source });
     }
     return await task();
   });
@@ -2555,6 +2719,23 @@ export function decorateHostExtensionsFor2bb5e41(extension, api, { context, libr
             api.hostLog?.(`bot resource removal widget failed: ${error?.message ?? error}`, 'error');
           }
         }
+        // A choice card a member raised in a group room turn: the answer goes on in that room.
+        if (entryId && trimmed && trimmed !== 'bot-resource:remove') {
+          await api.sessions.ensureActionTarget(agentId);
+          const memberSession = api.sessions.activeSession;
+          const card = memberSession ? readSessionTranscriptEntries(api, memberSession).find((e) => e?.id === entryId) : undefined;
+          if (typeof card?.groupRoomId === 'string') {
+            if (!api.widgetResponses.recordWidgetResponse?.(entryId, trimmed)) return { accepted: false };
+            const memberId = memberSession.id;
+            const prompt = widgetAnswerPrompt(card, trimmed);
+            // Not awaited: the client's call must not wait for a whole room turn.
+            void withBackgroundSessionLease(api.sessions, memberId,
+              (session) => resumeRoomCard(api, session, (e) => e?.id === entryId, prompt))
+              .then((resumed) => resumed || api.sendPrompt(prompt, { agentId: memberId }))
+              .catch((error) => api.hostLog?.(`group card answer failed: ${error?.message ?? error}`, 'error'));
+            return { accepted: true };
+          }
+        }
         // Read at answer time so a settings change applies to the next answer without a restart.
         let showBubble = true;
         try {
@@ -2572,7 +2753,28 @@ export function decorateHostExtensionsFor2bb5e41(extension, api, { context, libr
     }
     // Bind card actions to the Bot they came from (after the respondToWidget wrapper above, so it
     // runs inside the same hold).
-    installAgentBoundCards(api, { library, vaultCard });
+    installAgentBoundCards(api, {
+      library,
+      vaultCard,
+      onSecretSubmitted: ({ agentId, entryId, secretRequest }) => {
+        if (typeof agentId !== 'string' || !agentId) return;
+        if (api.sessions?.isServerHostedAgent?.(agentId)) return;
+        const prompt = buildSecretSubmittedAck(secretRequest);
+        void (async () => {
+          const inRoom = await withBackgroundSessionLease(api.sessions, agentId,
+            (session) => resumeRoomCard(api, session, (e) => e?.id === entryId, prompt));
+          if (inRoom) return;
+          await runCardResumeTurn(api, runtimeCtx, agentId, prompt, {
+            ...wakeEntries,
+            source: 'secret-request',
+            requestSource: 'secret-request',
+            label: 'secret',
+          });
+        })().catch((error) => {
+          api.hostLog?.(`secret resume turn failed: ${error?.message ?? error}`, 'error');
+        });
+      },
+    });
     if (api.backgroundWakes?.agentToAgent && typeof api.backgroundWakes.agentToAgent.runAgentInboundWake !== 'function') {
       // Ensure prototype or instance has runAgentInboundWake
       api.backgroundWakes.agentToAgent.runAgentInboundWake = async (agentId, messages) => {

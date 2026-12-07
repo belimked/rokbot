@@ -158,19 +158,27 @@ final class SpeedTest {
             String address = tailcat ? Storage.getTailcatLink(context) : Storage.getGatewayUrl(context);
             String type = tailcat ? ConnectionHistory.TYPE_TAILCAT : ConnectionHistory.TYPE_SERVER;
             if (address != null && !address.isEmpty()) {
-                String key = ConnectionHistory.keyOf(type, address);
+                String key = ConnectionHistory.hostKeyOf(type, address);
                 String kind = tailcat ? KIND_TAILCAT : kindOfServer(address);
-                ConnectionHistory.Entry known = ConnectionHistory.findByKey(saved, key);
-                String label = known != null ? known.displayName() : ConnectionHistory.shortAddress(type, address);
+                ConnectionHistory.Entry known = null;
+                for (ConnectionHistory.Entry candidate : saved) {
+                    if (ConnectionHistory.isCurrent(context, candidate)) { known = candidate; break; }
+                }
+                if (known == null) {
+                    for (ConnectionHistory.Entry candidate : saved) {
+                        if (key.equals(candidate.hostKey())) { known = candidate; break; }
+                    }
+                }
+                String label = known != null ? known.hostLabel() : ConnectionHistory.shortAddress(type, address);
                 out.put(key, new Target(key, kind, label, address, true, null));
             }
         }
         for (ConnectionHistory.Entry e : saved) {
             if (out.size() >= MAX_TARGETS) break;
-            String key = e.key();
+            String key = e.hostKey();
             if (out.containsKey(key) || e.address == null || e.sealedToken == null) continue;
             String kind = e.isTailcat() ? KIND_TAILCAT : kindOfServer(e.address);
-            out.put(key, new Target(key, kind, e.displayName(), e.address, false, e));
+            out.put(key, new Target(key, kind, e.hostLabel(), e.address, false, e));
         }
         return new ArrayList<>(out.values());
     }

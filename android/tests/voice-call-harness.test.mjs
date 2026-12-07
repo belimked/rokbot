@@ -142,3 +142,22 @@ test('VoiceCallOverlay and TaskProgressOverlay isolate occluded screens, replace
   assert.ok(taskSrc.includes('VoiceCallOverlay.isCallScreenActive()'), 'TaskProgressOverlay must hide when call screen is active');
   assert.ok(taskSrc.includes('clsName.contains("ScreenStack")'), 'TaskProgressOverlay must filter hidden ScreenStack children');
 });
+
+test('Per-Bot Host voice preferences replace Bot Edit voice settings cleanly', () => {
+  const storageSrc = fs.readFileSync(path.join(COMPANION_DIR, 'Storage.java'), 'utf8');
+  assert.ok(storageSrc.includes('"voicePreferencesByAgent"'), 'Storage.java must persist per-Bot voicePreferencesByAgent');
+  assert.ok(storageSrc.includes('getVoicePreferenceId(Context context, String agentId)'), 'Storage.java must expose per-Bot getVoicePreferenceId');
+  assert.ok(storageSrc.includes('saveVoicePreference(Context context, String agentId, String voiceId, float speed)'), 'Storage.java must expose per-Bot saveVoicePreference');
+
+  const routerSrc = fs.readFileSync(path.join(COMPANION_DIR, 'GatewayEndpointRouter.java'), 'utf8');
+  assert.ok(routerSrc.includes('Storage.getVoicePreferenceObject(context, agentId)'), 'GatewayEndpointRouter must resolve per-Bot voice preference');
+
+  const voiceSrc = fs.readFileSync(path.join(COMPANION_DIR, 'VoiceCallOverlay.java'), 'utf8');
+  assert.ok(voiceSrc.includes('EDIT_VOICE_CARD_TAG'), 'VoiceCallOverlay must define EDIT_VOICE_CARD_TAG');
+  assert.ok(voiceSrc.includes('DROPDOWN_LAYER_TAG'), 'VoiceCallOverlay must define DROPDOWN_LAYER_TAG');
+  assert.ok(voiceSrc.includes('UpDownChevronView'), 'VoiceCallOverlay must draw native UpDownChevronView');
+  assert.ok(voiceSrc.includes('HIDDEN_EDIT_VOICE_CHILDREN'), 'VoiceCallOverlay must track hidden Bot Edit voice children non-destructively');
+  assert.ok(voiceSrc.includes('"edit-bot-save"') && voiceSrc.includes('"voice-settings-row-slot"'), 'VoiceCallOverlay must recognize Bot Edit screen markers');
+  assert.ok(voiceSrc.includes('Storage.getVoicePreferenceId(act, agentId)'), 'VoiceCallOverlay must read per-Bot voice id');
+  assert.ok(voiceSrc.includes('Storage.saveVoicePreference(act, cleanAgent, voiceId, speed)'), 'VoiceCallOverlay must save per-Bot voice preference');
+});

@@ -8,7 +8,7 @@ import java.lang.reflect.Proxy;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
@@ -22,7 +22,7 @@ public final class R8OkHttpHook126 {
     private static volatile Tl.B sHookedClient;
     private static volatile Tl.B sHookedFsClient;
     private static final ExecutorService sSharedPool = new ThreadPoolExecutor(
-            0, 64, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(),
+            0, Integer.MAX_VALUE, 60L, TimeUnit.SECONDS, new SynchronousQueue<>(),
             r -> {
                 Thread t = new Thread(r, "RokBotOkHttpDispatcher");
                 t.setDaemon(false);
@@ -308,13 +308,47 @@ public final class R8OkHttpHook126 {
                 dispField.setAccessible(true);
                 dispatcher = dispField.get(client);
             }
-            if (dispatcher != null) {
-                Field execField = dispatcher.getClass().getDeclaredField("d");
-                execField.setAccessible(true);
-                if (execField.get(dispatcher) != sNonShutdownExecutor) {
-                    execField.set(dispatcher, sNonShutdownExecutor);
-                }
+            if (dispatcher == null) {
+                Log.w(TAG, "Unable to guard Dispatcher executor: no dispatcher on " + callerHint());
+                return;
             }
-        } catch (Throwable ignored) {}
+            Field execField = dispatcher.getClass().getDeclaredField("d");
+            execField.setAccessible(true);
+            if (execField.get(dispatcher) != sNonShutdownExecutor) {
+                execField.set(dispatcher, sNonShutdownExecutor);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Unable to guard Dispatcher executor on " + callerHint(), t);
+        }
+    }
+
+    /**
+     * Names the client whose dispatcher we could not take over, so the warning above is
+     * actionable. Only consulted on failure, where reflection cost does not matter.
+     */
+    private static String callerHint() {
+        Field primary = staticClientField("L9.f", "b");
+        if (primary != null) {
+            try {
+                if (primary.get(null) instanceof Tl.B) return "L9.f.b";
+            } catch (Throwable ignored) {}
+        }
+        Field standalone = staticClientField("Zg.k", "a");
+        if (standalone != null) {
+            try {
+                if (standalone.get(null) instanceof Tl.B) return "Zg.k.a";
+            } catch (Throwable ignored) {}
+        }
+        return "unknown client";
+    }
+
+    private static Field staticClientField(String className, String fieldName) {
+        try {
+            Field field = Class.forName(className).getDeclaredField(fieldName);
+            field.setAccessible(true);
+            return field;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 }

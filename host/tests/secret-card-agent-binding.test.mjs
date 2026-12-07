@@ -14,12 +14,26 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { installAgentBoundCards, installOwnWriteSecretStatus } from '../runtime/agent-bound-cards.mjs';
+import { buildSecretSubmittedAck } from '../runtime/local-harness-bridge.mjs';
 import { createExtensionStarter } from '../runtime/host-extensions.mjs';
 import { loadRecoveredHostCore } from '../runtime/recovered-host-core.mjs';
 import { defaultPolicy } from '../runtime/model-policy.mjs';
 
 const HOST_DIR = resolve(import.meta.dirname, '..');
 const tick = (ms) => new Promise((r) => setTimeout(r, ms));
+const textOf = (body) => (body.messages ?? [])
+  .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '')))
+  .join('\n');
+
+async function waitFor(predicate, { timeoutMs = 20_000, label = 'condition' } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await predicate();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+    await tick(100);
+  }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Deterministic model of the kernel: one global active session + mirror, a slow switch, and the
@@ -188,6 +202,53 @@ test('box secret status: an overlapped write that reached the box is not reporte
   assert.equal(second.isApplied, true);
 });
 
+test('onSecretSubmitted fires once with metadata only on successful submitSecret, never on empty/duplicate/failed', async () => {
+  const { tm } = fakeHost({
+    A: [secretCard('t0s0', 'PW_A'), secretCard('t1s0', 'PW_FAIL')],
+    B: [{ kind: 'send-message', id: 't0s0', message: { type: 'text', content: 'hi' } }],
+  });
+  const callbacks = [];
+  const origRoute = tm.widgetResponses.routeSecret.bind(tm.widgetResponses);
+  tm.widgetResponses.routeSecret = async (agentId, target, value) => {
+    if (target.name === 'PW_FAIL') return false;
+    return origRoute(agentId, target, value);
+  };
+  installAgentBoundCards(tm, { onSecretSubmitted: (info) => callbacks.push(info) });
+
+  await tm.widgetResponses.submitSecret('t0s0', '   ', 'A');
+  assert.equal(callbacks.length, 0, 'empty value does not trigger callback');
+
+  await assert.rejects(tm.widgetResponses.submitSecret('t0s0', 'pw-wrong-bot', 'B'), /not in this Bot/);
+  assert.equal(callbacks.length, 0, 'wrong bot card does not trigger callback');
+
+  await assert.rejects(tm.widgetResponses.submitSecret('t1s0', 'pw-fail', 'A'));
+  assert.equal(callbacks.length, 0, 'failed routeSecret does not trigger callback');
+
+  await tm.widgetResponses.submitSecret('t0s0', 'super-secret-value', 'A');
+  assert.equal(callbacks.length, 1);
+  assert.equal(callbacks[0].agentId, 'A');
+  assert.equal(callbacks[0].entryId, 't0s0');
+  assert.deepEqual(callbacks[0].target, { kind: 'box-env', name: 'PW_A' });
+  assert.equal(JSON.stringify(callbacks[0]).includes('super-secret-value'), false, 'secret value must never reach callback');
+
+  await tm.widgetResponses.submitSecret('t0s0', 'super-secret-value-2', 'A');
+  assert.equal(callbacks.length, 1, 'duplicate submit does not trigger a second callback');
+});
+
+test('buildSecretSubmittedAck formats box-env, channel-credential, and fallback targets without leaking secrets', () => {
+  const envAck = buildSecretSubmittedAck({ label: 'GitHub Token', target: { kind: 'box-env', name: 'GITHUB_TOKEN' } });
+  assert.match(envAck, /\[The user submitted the secret "GitHub Token"\./);
+  assert.match(envAck, /process\.env\.GITHUB_TOKEN/);
+
+  const chanAck = buildSecretSubmittedAck({ label: 'Slack Bot Token', target: { kind: 'channel-credential', platform: 'slack', field: 'token' } });
+  assert.match(chanAck, /\[The user submitted the secret "Slack Bot Token"\./);
+  assert.match(chanAck, /slack connector credential \(token\)/);
+
+  const fallbackAck = buildSecretSubmittedAck({ label: '' });
+  assert.match(fallbackAck, /\[The user submitted the secret "secret"\./);
+  assert.match(fallbackAck, /saved to the secret store/);
+});
+
 // ---------------------------------------------------------------------------------------------
 // The same through the real 2bb5e41 kernel (needs ROKBOT_TEST_HOST_SEED or ROKBOT_TEST_HOST_ARCHIVE).
 
@@ -227,19 +288,25 @@ function sse(res, delta) {
 
 async function bootHost(t) {
   const stateDir = await mkdtemp(join(tmpdir(), 'rokbot-secret-binding-'));
-  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  t.after(() => rm(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const { workSeed, reliableDir } = await materializeSeed(stateDir);
   const tokenFile = join(stateDir, 'internal-host-token');
   await writeFile(tokenFile, '0123456789abcdef0123456789abcdef0123456789abcdef\n', { mode: 0o600 });
   let call = 0;
+  const requests = [];
   const modelServer = createServer(async (req, res) => {
     if (req.method === 'POST' && req.url === '/v1/chat/completions') {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
-      const last = JSON.parse(Buffer.concat(chunks).toString('utf8')).messages?.at(-1);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      requests.push(body);
+      const fullText = textOf(body);
+      const last = body.messages?.at(-1);
       const text = typeof last?.content === 'string' ? last.content : JSON.stringify(last?.content ?? '');
       const asked = last?.role === 'user' && text.match(/ask secret ([A-Z0-9_]+)/);
-      if (asked) {
+      if (fullText.includes('[The user submitted the secret')) {
+        sse(res, { content: 'Got the secret, continuing now.' });
+      } else if (asked) {
         call += 1;
         sse(res, { tool_calls: [{ index: 0, id: `call_secret_${call}`, type: 'function', function: { name: 'SendToUser', arguments: JSON.stringify({ type: 'secret-request', secret: { label: `Password ${asked[1]}`, name: asked[1] } }) } }] });
       } else {
@@ -299,7 +366,7 @@ async function bootHost(t) {
   const box = host.hostExtensions.api('forever-box').box;
   let applies = 0;
   box.applyEnvironment = async () => { applies += 1; await tick(10 + (applies % 3) * 15); };
-  return { host, api: host.getApi(), dataRoot };
+  return { host, api: host.getApi(), dataRoot, requests };
 }
 
 const transcriptOf = async (api, id) => {
@@ -339,5 +406,49 @@ if (configuredSeed || configuredArchive) {
     // D has no secret card with that id (its entry with the same id is a plain reply).
     await assert.rejects(api.submitSecret({ agentId: bots.D, entryId: cards.A.id, value: 'test-pw-9' }));
     assert.deepEqual(Object.keys(await savedCard(dataRoot)).sort(), ['PW_A', 'PW_B', 'PW_C'], 'nothing new is saved');
+    await Promise.all(['A', 'B', 'C'].map((n) => host.transcript.runLifecycle.drainExclusiveRuns(bots[n])));
+  });
+
+  test('real 2bb5e41 host: submitting a secret-request card saves the secret and automatically resumes the 1:1 bot', async (t) => {
+    const { host, api, dataRoot, requests } = await bootHost(t);
+    const created = await api.createAgent({ name: 'Secret Resume Bot', description: 'resumes after secret' });
+    const agentId = created.agent.id;
+    await api.openAgent({ id: agentId });
+    await api.sendPrompt({ agentId, prompt: 'please ask secret PW_RESUME', clientNonce: 'secret-resume-1' });
+    await host.transcript.runLifecycle.drainExclusiveRuns(agentId);
+
+    const card = (await transcriptOf(api, agentId)).find((e) => e?.kind === 'send-message' && e.message?.type === 'secret-request');
+    assert.ok(card, 'SendToUser must post a secret-request card');
+    const requestsBeforeSubmit = requests.length;
+
+    await api.submitSecret({ agentId, entryId: card.id, value: 'super-secret-value-42' });
+
+    const saved = await savedCard(dataRoot);
+    assert.equal(saved.PW_RESUME, 'super-secret-value-42');
+
+    const resumed = await waitFor(
+      () => requests.slice(requestsBeforeSubmit).find((body) => textOf(body).includes('[The user submitted the secret')),
+      { label: 'bot resumed after secret submission' },
+    );
+    assert.ok(textOf(resumed).includes('PW_RESUME'), 'resume ack names the target variable');
+    assert.equal(textOf(resumed).includes('super-secret-value-42'), false, 'secret value must never enter the model prompt');
+
+    await host.transcript.runLifecycle.drainExclusiveRuns(agentId);
+    const after = await transcriptOf(api, agentId);
+    const cardIdx = after.findIndex((e) => e?.id === card.id);
+    assert.equal(after[cardIdx]?.secretProvided, true, 'secret card is stamped provided');
+    assert.ok(
+      after.slice(cardIdx + 1).some((e) => JSON.stringify(e).includes('Got the secret, continuing now.')),
+      'the resumed turn delivers its reply into the chat',
+    );
+    assert.ok(
+      !after.some((e) => e?.kind === 'message' && e?.role === 'user' && JSON.stringify(e).includes('[The user submitted the secret')),
+      'the secret ack is a hidden wake, not a visible user message',
+    );
+
+    const requestsAfterFirstResume = requests.length;
+    await api.submitSecret({ agentId, entryId: card.id, value: 'super-secret-value-99' });
+    await host.transcript.runLifecycle.drainExclusiveRuns(agentId);
+    assert.equal(requests.length, requestsAfterFirstResume, 'duplicate submitSecret does not resume again');
   });
 }

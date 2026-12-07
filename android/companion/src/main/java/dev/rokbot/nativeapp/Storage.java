@@ -11,6 +11,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.UUID;
@@ -219,6 +220,11 @@ public class Storage {
         ed.remove("notificationCursor");
         ed.remove("seenNotificationIds");
         ed.remove("profileCache");
+        ed.remove("accountUserId");
+        ed.remove("accountUsername");
+        ed.remove("accountDisplayName");
+        ed.remove("accountRole");
+        ed.remove("activeClientDeviceId");
         ed.commit();
         sLastError = null;
     }
@@ -247,6 +253,11 @@ public class Storage {
         ed.remove("notificationCursor");
         ed.remove("seenNotificationIds");
         ed.remove("profileCache");
+        ed.remove("accountUserId");
+        ed.remove("accountUsername");
+        ed.remove("accountDisplayName");
+        ed.remove("accountRole");
+        ed.remove("activeClientDeviceId");
         ed.commit();
         sLastError = null;
     }
@@ -360,10 +371,58 @@ public class Storage {
             .remove("webhookSecret")
             .remove("fcmToken")
             .remove("registrationError")
+            .remove("accountUserId")
+            .remove("accountUsername")
+            .remove("accountDisplayName")
+            .remove("accountRole")
+            .remove("activeClientDeviceId")
             .commit();
         sCachedTokenCiphertext = null;
         sCachedTokenPlaintext = null;
         sLastError = null;
+    }
+
+    public static synchronized void setAccountMeta(
+            Context context, String userId, String username, String displayName, String role, String clientDeviceId) {
+        SharedPreferences.Editor ed = prefs(context).edit();
+        putOrRemoveTrimmed(ed, "accountUserId", userId);
+        putOrRemoveTrimmed(ed, "accountUsername", username);
+        putOrRemoveTrimmed(ed, "accountDisplayName", displayName);
+        putOrRemoveTrimmed(ed, "accountRole", role);
+        putOrRemoveTrimmed(ed, "activeClientDeviceId", clientDeviceId);
+        ed.commit();
+    }
+
+    private static void putOrRemoveTrimmed(SharedPreferences.Editor ed, String key, String value) {
+        String trimmed = value != null ? value.trim() : "";
+        if (trimmed.isEmpty()) ed.remove(key);
+        else ed.putString(key, trimmed);
+    }
+
+    public static String getAccountUserId(Context context) {
+        String v = prefs(context).getString("accountUserId", "");
+        return v != null ? v.trim() : "";
+    }
+
+    public static String getAccountUsername(Context context) {
+        String v = prefs(context).getString("accountUsername", "");
+        return v != null ? v.trim() : "";
+    }
+
+    public static String getAccountDisplayName(Context context) {
+        String v = prefs(context).getString("accountDisplayName", "");
+        return v != null ? v.trim() : "";
+    }
+
+    public static String getAccountRole(Context context) {
+        String v = prefs(context).getString("accountRole", "");
+        return v != null ? v.trim() : "";
+    }
+
+    public static String getActiveClientDeviceId(Context context) {
+        String active = prefs(context).getString("activeClientDeviceId", "");
+        if (active != null && !active.trim().isEmpty()) return active.trim();
+        return HostApiClient.clientDeviceId(context);
     }
 
     // ---- Notification cursor & 256-entry deduplication ring ----
@@ -571,35 +630,109 @@ public class Storage {
         prefs(context).edit().remove("stagedUpdateMeta").commit();
     }
 
+    private static final String KEY_VOICE_PREF_MAP = "voicePreferencesByAgent";
+    private static final int MAX_VOICE_PREF_AGENTS = 100;
+
+    private static float clampVoiceSpeed(float speed) {
+        if (Float.isNaN(speed) || speed < 0.5f || speed > 2.0f) return 1.0f;
+        return Math.max(0.5f, Math.min(2.0f, Math.round(speed * 20.0f) / 20.0f));
+    }
+
+    private static JSONObject readVoicePrefMap(Context context) {
+        String raw = prefs(context).getString(KEY_VOICE_PREF_MAP, "");
+        if (raw == null || raw.trim().isEmpty()) return new JSONObject();
+        try {
+            return new JSONObject(raw);
+        } catch (Throwable ignored) {
+            return new JSONObject();
+        }
+    }
+
     public static String getVoicePreferenceId(Context context) {
+        return getVoicePreferenceId(context, null);
+    }
+
+    public static String getVoicePreferenceId(Context context, String agentId) {
         if (context == null) return "";
-        String id = prefs(context).getString("voicePreferenceId", "");
+        String cleanAgent = agentId != null ? agentId.trim() : "";
+        if (cleanAgent.isEmpty()) {
+            String id = prefs(context).getString("voicePreferenceId", "");
+            return id != null ? id.trim() : "";
+        }
+        JSONObject map = readVoicePrefMap(context);
+        JSONObject entry = map.optJSONObject(cleanAgent);
+        if (entry == null) return "";
+        String id = entry.optString("id", "");
         return id != null ? id.trim() : "";
     }
 
     public static float getVoicePreferenceSpeed(Context context) {
+        return getVoicePreferenceSpeed(context, null);
+    }
+
+    public static float getVoicePreferenceSpeed(Context context, String agentId) {
         if (context == null) return 1.0f;
-        float speed = prefs(context).getFloat("voicePreferenceSpeed", 1.0f);
-        if (Float.isNaN(speed) || speed < 0.5f || speed > 2.0f) return 1.0f;
-        return Math.round(speed * 20.0f) / 20.0f;
+        String cleanAgent = agentId != null ? agentId.trim() : "";
+        if (cleanAgent.isEmpty()) {
+            float speed = prefs(context).getFloat("voicePreferenceSpeed", 1.0f);
+            return clampVoiceSpeed(speed);
+        }
+        JSONObject map = readVoicePrefMap(context);
+        JSONObject entry = map.optJSONObject(cleanAgent);
+        if (entry == null || !entry.has("speed")) return 1.0f;
+        double raw = entry.optDouble("speed", 1.0);
+        if (Double.isNaN(raw)) return 1.0f;
+        return clampVoiceSpeed((float) raw);
     }
 
     public static void saveVoicePreference(Context context, String voiceId, float speed) {
+        saveVoicePreference(context, null, voiceId, speed);
+    }
+
+    public static void saveVoicePreference(Context context, String agentId, String voiceId, float speed) {
         if (context == null) return;
-        float clamped = Math.max(0.5f, Math.min(2.0f, Math.round(speed * 20.0f) / 20.0f));
+        float clamped = Float.isNaN(speed) ? 1.0f : Math.max(0.5f, Math.min(2.0f, Math.round(speed * 20.0f) / 20.0f));
         String cleanId = voiceId != null ? voiceId.trim() : "";
+        String cleanAgent = agentId != null ? agentId.trim() : "";
         SharedPreferences.Editor ed = prefs(context).edit();
-        if (cleanId.isEmpty()) ed.remove("voicePreferenceId");
-        else ed.putString("voicePreferenceId", cleanId);
-        if (Math.abs(clamped - 1.0f) < 0.005f) ed.remove("voicePreferenceSpeed");
-        else ed.putFloat("voicePreferenceSpeed", clamped);
-        ed.commit();
+        if (cleanAgent.isEmpty()) {
+            if (cleanId.isEmpty()) ed.remove("voicePreferenceId");
+            else ed.putString("voicePreferenceId", cleanId);
+            if (Math.abs(clamped - 1.0f) < 0.005f) ed.remove("voicePreferenceSpeed");
+            else ed.putFloat("voicePreferenceSpeed", clamped);
+            ed.commit();
+            return;
+        }
+        try {
+            JSONObject map = readVoicePrefMap(context);
+            map.remove(cleanAgent);
+            boolean hasId = !cleanId.isEmpty();
+            boolean hasSpeed = Math.abs(clamped - 1.0f) >= 0.005f;
+            if (hasId || hasSpeed) {
+                JSONObject entry = new JSONObject();
+                if (hasId) entry.put("id", cleanId);
+                if (hasSpeed) entry.put("speed", (double) clamped);
+                map.put(cleanAgent, entry);
+            }
+            while (map.length() > MAX_VOICE_PREF_AGENTS) {
+                Iterator<String> it = map.keys();
+                if (!it.hasNext()) break;
+                map.remove(it.next());
+            }
+            if (map.length() == 0) ed.remove(KEY_VOICE_PREF_MAP);
+            else ed.putString(KEY_VOICE_PREF_MAP, map.toString());
+            ed.commit();
+        } catch (Throwable ignored) {}
     }
 
     public static JSONObject getVoicePreferenceObject(Context context) {
+        return getVoicePreferenceObject(context, null);
+    }
+
+    public static JSONObject getVoicePreferenceObject(Context context, String agentId) {
         if (context == null) return null;
-        String id = getVoicePreferenceId(context);
-        float speed = getVoicePreferenceSpeed(context);
+        String id = getVoicePreferenceId(context, agentId);
+        float speed = getVoicePreferenceSpeed(context, agentId);
         boolean hasId = !id.isEmpty();
         boolean hasSpeed = Math.abs(speed - 1.0f) >= 0.005f;
         if (!hasId && !hasSpeed) return null;

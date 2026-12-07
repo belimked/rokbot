@@ -19,7 +19,7 @@ export class Voice {
     const clientSecret = secret(), expiresAt = Date.now() + 60_000;
     const bufferedBargeIn = audioProcessing === 'native-aec3-buffered-v1';
     const clientAEC = bufferedBargeIn || ['native-aec-v1', 'native-aec3-v1'].includes(audioProcessing);
-    const bargeInMs = ['native-aec-v1', 'native-aec3-v1'].includes(audioProcessing) ? 240 : 400;
+    const bargeInMs = ['native-aec-v1', 'native-aec3-v1'].includes(audioProcessing) ? 450 : 400;
     this.tickets.set(hash(clientSecret), { deviceId, agent, agentId: agent.id, origin, expiresAt, clientAEC, bargeInMs, bufferedBargeIn, voicePreference, callId: randomUUID() });
     const websocketUrl = new URL('/local/voice/realtime', origin); websocketUrl.protocol = websocketUrl.protocol === 'https:' ? 'wss:' : 'ws:';
     return { clientSecret, websocketUrl: websocketUrl.href, model: 'host-configured', expiresAtUnixSeconds: Math.floor(expiresAt / 1000) };

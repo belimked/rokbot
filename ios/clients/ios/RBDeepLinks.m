@@ -3,6 +3,17 @@
 #import "RBConnection.h"
 #import "RBDiagnostics.h"
 #import "RBSuggestions.h"
+#if TARGET_OS_IOS
+#import "RBAbout.h"
+#import "RBAvatarStyle.h"
+#import "RBComputers.h"
+#import "RBLocalize.h"
+#import "RBMigrate.h"
+#import "RBModels.h"
+#import "RBProfile.h"
+#import "RBPush.h"
+#import "RBUpdater.h"
+#endif
 #import <objc/message.h>
 #import <objc/runtime.h>
 
@@ -70,7 +81,132 @@ NSURL *RBChatURL(NSString *agentId) {
   return [NSURL URLWithString:[@"grokbot://app/v1/chat?id=" stringByAppendingString:agentId]];
 }
 
+NSString *RBParseSettingsAnchor(NSURL *url) {
+  if (![url isKindOfClass:NSURL.class]) return nil;
+  NSString *scheme = url.scheme.lowercaseString;
+  NSString *host = url.host.lowercaseString ?: @"";
+  NSString *path = url.path ?: @"";
+  if ([@[@"grokbot", @"sand", @"rblocal", @"gblocal"] containsObject:scheme]) {
+    if (![host isEqualToString:@"app"] || ![path isEqualToString:@"/v1/settings"]) return nil;
+    NSURLComponents *components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    for (NSURLQueryItem *item in components.queryItems) {
+      if (![item.name isEqualToString:@"id"] || !item.value.length) continue;
+      NSString *clean = [item.value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+      return clean.length ? clean : nil;
+    }
+    return nil;
+  }
+  if ([@[@"rokbot-local", @"grokbot-local"] containsObject:scheme] && [host isEqualToString:@"settings"]) {
+    NSArray<NSString *> *parts = url.pathComponents;
+    if (parts.count < 2 || ![parts[0] isEqualToString:@"/"]) return nil;
+    NSString *clean = [parts[1] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+    return clean.length ? clean : nil;
+  }
+  return nil;
+}
+
+NSString *RBResolveSettingsTargetKey(NSString *anchor) {
+  if (![anchor isKindOfClass:NSString.class] || !anchor.length) return nil;
+  NSString *key = [anchor stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].lowercaseString;
+  static NSDictionary<NSString *, NSString *> *mapping;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    mapping = @{
+      @"usage": @"usage",
+      @"usage-and-billing": @"usage",
+      @"usage-breakdown": @"usage",
+      @"grok-bot-usage": @"usage",
+      @"personal-usage": @"usage",
+      @"plan": @"usage",
+      @"manage-plan": @"usage",
+      @"my-plan": @"usage",
+      @"usage-limits": @"usage",
+      @"additional-usage": @"usage",
+      @"usage-resets": @"usage",
+      @"on-demand": @"usage",
+      @"billing": @"usage",
+      @"cancel-trial": @"usage",
+      @"unified-plan": @"usage",
+      @"model": @"model",
+      @"input-suggestions": @"input-suggestions",
+      @"migrate": @"migrate",
+      @"updates": @"updates",
+      @"update-status": @"updates",
+      @"rokbot-updates": @"updates",
+      @"grok-bot-updates": @"updates",
+      @"update-channel": @"updates",
+      @"automatic-updates": @"updates",
+      @"about": @"about",
+      @"rokbot-about": @"about",
+      @"avatar-style": @"avatar-style",
+      @"computer": @"computers",
+      @"computers": @"computers",
+      @"remote-desktop": @"computers",
+      @"your-computer": @"computers",
+      @"manage-devices": @"computers",
+      @"computer-use": @"computers",
+      @"bot-computer": @"computers",
+      @"update-computer": @"computers",
+      @"reset-computer": @"computers",
+      @"local-execution": @"computers",
+      @"egress": @"computers",
+      @"notifications": @"notifications",
+      @"connection": @"connection",
+      @"account": @"account",
+    };
+  });
+  return mapping[key];
+}
+
+BOOL RBOpenSettingsURL(NSURL *url) {
+  NSString *anchor = RBParseSettingsAnchor(url);
+  if (!anchor.length) return NO;
+  NSString *target = RBResolveSettingsTargetKey(anchor);
+  if (!target.length) return NO;
+  RBDiagnosticsEvent(@"settings.open", @{@"anchor": anchor, @"target": target});
+#if TARGET_OS_IOS
+  dispatch_block_t openBlock = ^{
+    if ([target isEqualToString:@"usage"]) {
+      RBOpenAppRoute(@"settings/usage");
+    } else if ([target isEqualToString:@"model"]) {
+      RBShowModels();
+    } else if ([target isEqualToString:@"input-suggestions"]) {
+      RBShowSuggestionsSettingsFrom(RBTopController());
+    } else if ([target isEqualToString:@"migrate"]) {
+      RBShowMigrateFrom(RBTopController());
+    } else if ([target isEqualToString:@"updates"]) {
+      RBShowUpdater();
+    } else if ([target isEqualToString:@"about"]) {
+      RBShowAbout();
+    } else if ([target isEqualToString:@"avatar-style"]) {
+      RBShowAvatarStyleFrom(RBTopController());
+    } else if ([target isEqualToString:@"computers"]) {
+      RBShowComputers();
+    } else if ([target isEqualToString:@"notifications"]) {
+      RBPushShowSettings();
+    } else if ([target isEqualToString:@"connection"]) {
+      [RBConnection.shared show];
+    } else if ([target isEqualToString:@"account"]) {
+      RBShowProfile();
+    }
+  };
+  if (NSThread.isMainThread) openBlock();
+  else dispatch_async(dispatch_get_main_queue(), openBlock);
+#endif
+  return YES;
+}
+
 NSURL *RBNormalizeLocalURL(NSURL *url) {
+  NSString *settingsAnchor = RBParseSettingsAnchor(url);
+  if (settingsAnchor.length &&
+      ([@[@"rokbot-local", @"grokbot-local"] containsObject:url.scheme.lowercaseString])) {
+    NSURLComponents *components = [NSURLComponents new];
+    components.scheme = @"grokbot";
+    components.host = @"app";
+    components.path = @"/v1/settings";
+    components.queryItems = @[ [NSURLQueryItem queryItemWithName:@"id" value:settingsAnchor] ];
+    return components.URL ?: url;
+  }
   NSString *scheme = url.scheme.lowercaseString;
   if ([@[@"rblocal", @"gblocal", @"rblocal-ios", @"gblocal-ios"] containsObject:scheme]) {
     NSURLComponents *components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
@@ -88,11 +224,17 @@ NSURL *RBNormalizeLocalURL(NSURL *url) {
 }
 
 static BOOL RBLinkURL(id self, SEL cmd, id application, NSURL *url, NSDictionary *options) {
+  NSURL *normalized = RBNormalizeLocalURL(url);
+  if (RBOpenSettingsURL(normalized)) return YES;
   return ((BOOL (*)(id, SEL, id, id, id))RBOriginalLinkURL)(
-      self, cmd, application, RBNormalizeLocalURL(url), options);
+      self, cmd, application, normalized, options);
 }
 
 static void RBRCTOpenURL(id self, SEL cmd, NSURL *url, void (^resolve)(id), void (^reject)(NSString *, NSString *, NSError *)) {
+  if (RBOpenSettingsURL(url)) {
+    if (resolve) resolve(@YES);
+    return;
+  }
   // A RokBot canvas link opens in the app's canvas view (RBCanvas.m), not in Safari.
   if (RBOpenCanvasURL(url)) {
     if (resolve) resolve(@YES);
@@ -107,6 +249,10 @@ static void RBRCTOpenURL(id self, SEL cmd, NSURL *url, void (^resolve)(id), void
 }
 
 static void RBUIAppOpenURL(id self, SEL cmd, NSURL *url, NSDictionary *options, void (^completion)(BOOL)) {
+  if (RBOpenSettingsURL(url)) {
+    if (completion) completion(YES);
+    return;
+  }
   if (RBOpenCanvasURL(url)) {
     if (completion) completion(YES);
     return;

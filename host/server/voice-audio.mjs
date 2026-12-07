@@ -5,6 +5,9 @@ import { VoiceOnset } from './voice-onset.mjs';
 const WebRTCVoiceDetector = await createVAD();
 
 export const SAMPLE_RATE = 24_000;
+export const DEFAULT_VAD_SILENCE_MS = 500;
+const ASR_LEAD_PAD_FRAMES = 12; // 240 ms @ 20 ms/frame
+const ASR_TRAIL_PAD_FRAMES = 8; // 160 ms @ 20 ms/frame
 const FRAME_BYTES = SAMPLE_RATE * 2 * 0.02;
 const MIN_SAMPLE_RATE = 8000;
 const MAX_SAMPLE_RATE = 192_000;
@@ -411,14 +414,24 @@ export function prepareAsrWav(pcm, inputSampleRate = SAMPLE_RATE) {
 
 /** WebRTC speech detection, 20 ms frames, onset confirmation and a short pre-roll. */
 export class VoiceActivity {
-  constructor({ onStart, onEnd, onDecision, silenceMs = 850, maxMs = 30_000, onsetMs = 120, buffered = false } = {}) {
+  constructor({ onStart, onEnd, onDecision, silenceMs = DEFAULT_VAD_SILENCE_MS, maxMs = 30_000, onsetMs = 120, buffered = false } = {}) {
     Object.assign(this, { onStart, onEnd, onDecision, silenceMs, maxMs, onsetMs, buffered });
     this.onset = new VoiceOnset();
     this.detector = new WebRTCVoiceDetector(VADMode.LOW_BITRATE, 48_000);
     this.analysisFrame = new Int16Array(960);
     this.noise = 90; this.offsetMs = 0; this.remainder = Buffer.alloc(0); this.reset();
   }
-  reset() { this.active = false; this.frames = []; this.pre = []; this.onset.reset(); this.quiet = 0; this.duration = 0; }
+  reset() {
+    this.active = false;
+    this.frames = [];
+    this.pre = [];
+    this.preVoiced = [];
+    this.firstVoicedFrame = -1;
+    this.lastVoicedFrame = -1;
+    this.onset.reset();
+    this.quiet = 0;
+    this.duration = 0;
+  }
   append(pcm) {
     const buffer = this.remainder.length ? Buffer.concat([this.remainder, pcm]) : pcm;
     let offset = 0;
@@ -449,8 +462,13 @@ export class VoiceActivity {
     if (!this.active) {
       const decision = this.onset.push(voiced, this);
       this.pre.push(data);
+      this.preVoiced.push(voiced);
       const preFrames = Math.max(50, Math.ceil((this.onsetMs + 100) / 20), Math.ceil(decision.retainMs / 20));
-      if (this.pre.length > preFrames) this.pre.splice(0, this.pre.length - preFrames);
+      if (this.pre.length > preFrames) {
+        const drop = this.pre.length - preFrames;
+        this.pre.splice(0, drop);
+        this.preVoiced.splice(0, drop);
+      }
       // Pauses inside a candidate are not a new ambient-noise baseline.
       if (!voiced && !this.onset.pending) this.noise = this.noise * 0.98 + rms * 0.02;
       if (decision.rejected && (decision.rejected.buffered || decision.rejected.voicedMs >= 80)) {
@@ -458,17 +476,29 @@ export class VoiceActivity {
       }
       if (!decision.confirmed) return;
       this.active = true; this.frames = this.pre; this.pre = [];
+      const firstIdx = this.preVoiced.indexOf(true);
+      const lastIdx = this.preVoiced.lastIndexOf(true);
+      this.firstVoicedFrame = firstIdx >= 0 ? firstIdx : 0;
+      this.lastVoicedFrame = lastIdx >= 0 ? lastIdx : Math.max(0, this.frames.length - 1);
+      this.preVoiced = [];
       this.duration = this.frames.length * 20;
       this.onDecision?.({ state: 'confirmed', ...decision.evidence, atMs: this.offsetMs });
       this.onStart?.({ audioStartMs: Math.max(0, this.offsetMs - this.duration) });
       return;
     }
-    this.frames.push(data); this.duration += 20; this.quiet = voiced ? 0 : this.quiet + 20;
+    this.frames.push(data);
+    if (voiced) this.lastVoicedFrame = this.frames.length - 1;
+    this.duration += 20; this.quiet = voiced ? 0 : this.quiet + 20;
     if (this.quiet >= this.silenceMs || this.duration >= this.maxMs) this.commit();
   }
   commit() {
     if (!this.active) return;
-    const pcm = Buffer.concat(this.frames), audioEndMs = this.offsetMs;
+    const startFrame = this.firstVoicedFrame >= 0 ? Math.max(0, this.firstVoicedFrame - ASR_LEAD_PAD_FRAMES) : 0;
+    const endFrame = this.lastVoicedFrame >= 0
+      ? Math.min(this.frames.length, this.lastVoicedFrame + 1 + ASR_TRAIL_PAD_FRAMES)
+      : this.frames.length;
+    const selected = endFrame > startFrame ? this.frames.slice(startFrame, endFrame) : this.frames;
+    const pcm = Buffer.concat(selected), audioEndMs = this.offsetMs;
     this.reset(); this.onEnd?.({ pcm, audioEndMs });
   }
   clear() { this.reset(); this.remainder = Buffer.alloc(0); }

@@ -210,7 +210,7 @@ function GrokRealtimeVoiceSettings() {
     finally { setBusy(false); }
   };
   const label = grokText('实时语音（实验性）', 'Realtime voice (Experimental)');
-  return $.jsx(qn, { anchorId: 'outside-settings', title: grokText('语音', 'Voice'), children: $.jsx(X, {
+  return $.jsx(qn, { anchorId: 'voice', title: grokText('语音', 'Voice'), children: $.jsx(X, {
     anchorId: null, label, description: error || null, variant: 'card',
     children: $.jsx(q, { isChecked: enabled, isDisabled: busy, label, onToggle: toggle, size: 'md' }),
   }) });
@@ -228,7 +228,7 @@ function RokListArrangementSettings() {
   const label = grokText('按最后消息时间排列', 'Sort by last message');
   const description = grokText('最新消息在前，分为「待处理」「进行中」「未读」「已读」四组，与安卓端一致；关闭后恢复默认排列。',
     'Newest message first, in the four groups the Android app uses: Needs attention, In progress, Unread and Read. Turn off for the default order.');
-  return $.jsx(qn, { anchorId: 'outside-settings', title: grokText('会话列表', 'Chat list'), children: $.jsx(X, {
+  return $.jsx(qn, { anchorId: 'list-arrangement', title: grokText('会话列表', 'Chat list'), children: $.jsx(X, {
     anchorId: null, label, description, variant: 'card',
     children: $.jsx(q, { isChecked: state.mode === 'activity', isDisabled: store === rokListNoStore, label,
       onToggle: () => store.setMode?.(state.mode === 'activity' ? 'default' : 'activity'), size: 'md' }),
@@ -329,7 +329,7 @@ function RokAvatarStyleSettings() {
   return $.jsxs($.Fragment, { children: [
     $.jsx('style', { children: grokConnectionStyles }),
     $.jsx(qn, {
-      anchorId: 'outside-settings',
+      anchorId: 'avatar-style',
       title,
       children: $.jsxs('div', {
         className: 'rok-avatar-settings',
@@ -2363,7 +2363,7 @@ function RokUsageSettings() {
     children: $.jsxs($.Fragment, {
       children: [
         $.jsx('style', { children: rokUsageStyles + ROK_USAGE_CHART_CSS + ROK_USAGE_DASHBOARD_CSS }),
-        $.jsx(qn, { anchorId: 'outside-settings', title: grokText('用量', 'Usage'), children: [legacy
+        $.jsx(qn, { anchorId: 'usage', title: grokText('用量', 'Usage'), children: [legacy
           ? $.jsx(RokLegacyUsage, { api }, 'legacy')
           : $.jsx(RokUsageDashboard, { api, onUnsupported: () => setLegacy(true) }, 'dashboard')] }),
       ],

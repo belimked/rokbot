@@ -4,9 +4,37 @@ import { parseSampleRateHeader, PcmResampler, pcmToInt16LE, pcmWav, WavStreamDec
 
 export const MAX_SYNTHESIS_BYTES = VOICE_OUTPUT.sampleRate * 2 * 300;
 const MAX_UPSTREAM_BYTES = MAX_SYNTHESIS_BYTES * 4;
-const INITIAL_BUFFER_BYTES = 11_520; // 240 ms @ 24 kHz 16-bit mono
-const MIN_CHUNK_BYTES = 7_680; // 160 ms @ 24 kHz 16-bit mono
+export const INITIAL_BUFFER_BYTES = 46_080; // 960 ms @ 24 kHz 16-bit mono
+export const MIN_CHUNK_BYTES = 11_520; // 240 ms @ 24 kHz 16-bit mono
 const maxChunkBytes = 24_000; // 500 ms @ 24 kHz 16-bit mono
+const RATE_LIMIT_RETRY_DELAYS_MS = [1200, 2500];
+const MAX_RETRY_AFTER_MS = 4000;
+
+function sleepAbortable(ms, signal) {
+  if (!signal) return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+  if (signal.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function retryAfterMs(headers, fallbackMs) {
+  const raw = headers?.get?.('retry-after');
+  const sec = raw ? Number(raw.trim()) : NaN;
+  if (Number.isFinite(sec) && sec > 0) {
+    return Math.min(MAX_RETRY_AFTER_MS, Math.round(sec * 1000));
+  }
+  return fallbackMs;
+}
 const ALLOWED_TYPES = new Set([
   'audio/wav', 'audio/x-wav', 'audio/wave', 'audio/vnd.wave',
   'audio/pcm', 'audio/x-pcm', 'audio/raw', 'application/octet-stream',
@@ -50,7 +78,7 @@ function providerFormatKey(config) {
   return `${config.provider}\0${config.endpoint}\0${config.model}`;
 }
 
-async function fetchSynthesisResponse(text, config, { nativeSampleRate, signal, preferPcm = false }) {
+async function requestOnce(text, config, { nativeSampleRate, signal, preferPcm = false }) {
   let response = null;
   let usedPcmFallback = false;
   if (preferPcm) {
@@ -71,6 +99,24 @@ async function fetchSynthesisResponse(text, config, { nativeSampleRate, signal, 
         method: 'POST', redirect: 'error', signal,
       });
     }
+  }
+  return { response, usedPcmFallback };
+}
+
+async function fetchSynthesisResponse(text, config, { nativeSampleRate, signal, preferPcm = false, retryDelaysMs = RATE_LIMIT_RETRY_DELAYS_MS }) {
+  let usedPcmFallback = false;
+  let response = null;
+  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
+    const res = await requestOnce(text, config, { nativeSampleRate, signal, preferPcm: preferPcm || usedPcmFallback });
+    response = res.response;
+    if (res.usedPcmFallback) usedPcmFallback = true;
+    if (response.status === 429 && attempt < retryDelaysMs.length && !signal.aborted) {
+      const waitMs = retryAfterMs(response.headers, retryDelaysMs[attempt]);
+      await response.body?.cancel().catch(() => {});
+      await sleepAbortable(waitMs, signal);
+      continue;
+    }
+    break;
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
@@ -189,8 +235,9 @@ async function readWavAudio(body, { signal, fallbackSampleRate }) {
 
 /** HTTP streaming adapter shared by Fish Audio and OpenAI-compatible speech services. */
 export class VoiceSynthesis {
-  constructor(config) {
+  constructor(config, { retryDelaysMs = RATE_LIMIT_RETRY_DELAYS_MS } = {}) {
     this.config = config;
+    this.retryDelaysMs = retryDelaysMs;
     this.active = new Set();
     this.limiter = new RateLimit();
     this.pcmOnlyProviders = new Set();
@@ -223,6 +270,7 @@ export class VoiceSynthesis {
         nativeSampleRate: false,
         signal: combined,
         preferPcm: this.pcmOnlyProviders.has(key),
+        retryDelaysMs: this.retryDelaysMs,
       });
       if (fetched.usedPcmFallback) this.pcmOnlyProviders.add(key);
       response = fetched.response;
@@ -258,6 +306,7 @@ export class VoiceSynthesis {
         nativeSampleRate: true,
         signal: combined,
         preferPcm: this.pcmOnlyProviders.has(key),
+        retryDelaysMs: this.retryDelaysMs,
       });
       if (fetched.usedPcmFallback) this.pcmOnlyProviders.add(key);
       response = fetched.response;

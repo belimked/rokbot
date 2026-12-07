@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { listAgentLibraryFiles } from '../server/library.mjs';
 import { readAgentOwnerSync, VALID_USER_ID_RE } from '../server/tenants.mjs';
+import { rewriteRokBotSettingsGuidance } from './rokbot-settings-catalog.mjs';
 
 const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
 const BOX_TRANSFER_TIMEOUT_MS = 60_000;
@@ -1824,6 +1825,9 @@ export function sanitizeSelfHostedPromptText(text, { offeredTools, installedSkil
       );
     }
   }
+
+  // 6. Rewrite upstream Grok Bot settings deep-link guidance and stale app-ui.md paths to RokBot's catalog.
+  out = rewriteRokBotSettingsGuidance(out);
 
   return out;
 }

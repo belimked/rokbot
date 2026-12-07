@@ -144,6 +144,8 @@ export const BACKEND_LOCAL_BYPASS_RPCS = [
   'aiserver.v1.GrokBotService/SetGrokBotMcpToolPermissions',
   'aiserver.v1.DashboardService/GetTeamAdminSettingsOrEmptyIfNotInTeam',
   'aiserver.v1.BackgroundComposerService/GetBackgroundComposerUserSettings',
+  'aiserver.v1.GrokBotService/GetGrokBotUserRuntimeSettings',
+  'aiserver.v1.GrokBotService/UpdateGrokBotUserRuntimeSettings',
 ];
 
 // RPCs whose un-slashed servicePath is absent from the official HBC string table, so we compare
@@ -1295,6 +1297,67 @@ export function discoverHbcAnchors(origBuf) {
   const reactModuleId = resolveMetroModuleId(reactFactoryFn.index, 'react');
   const rnModuleId = resolveMetroModuleId(rnFactoryFn.index, 'react-native');
 
+  // Optional 1.27.0+ FirstRun / HomeGate onboarding traps (null on older bundles).
+  let firstRunPhaseSeen = null;
+  if (hbc.stringFirstId.has('FirstRunPhase')) {
+    firstRunPhaseSeen = findUniqueFunction(
+      hbc,
+      'seen',
+      fn => {
+        const s = functionStrings(hbc, fn);
+        return ['device', 'server', 'answered', 'noServer', 'isSeen'].every(k => s.has(k));
+      },
+      'FirstRunPhase.seen'
+    );
+    if (firstRunPhaseSeen.bytecodeSize < 4) {
+      throw new Error(`FirstRunPhase.seen too small (${firstRunPhaseSeen.bytecodeSize}B)`);
+    }
+  }
+
+  let homeGateNoAgentsJump = null;
+  if (hbc.stringFirstId.has('MeetFirstTeammateScreen')) {
+    const decideFn = findUniqueFunction(
+      hbc,
+      'decide',
+      fn => {
+        const s = functionStrings(hbc, fn);
+        return ['firstRun', 'hasConfirmedNoAgents', 'meetFirstTeammate', 'home'].every(k => s.has(k));
+      },
+      'HomeGate.decide'
+    );
+    const decideInsns = decodeFunction(hbc.buf, decideFn);
+    for (let i = 0; i + 1 < decideInsns.length; i++) {
+      const getInsn = decideInsns[i];
+      const jmpInsn = decideInsns[i + 1];
+      if ((getInsn.name !== 'GetById' && getInsn.name !== 'GetByIdLong')
+          || hbc.strings[getInsn.operands[3]] !== 'hasConfirmedNoAgents') {
+        continue;
+      }
+      if (jmpInsn.name !== 'JmpTrue' && jmpInsn.name !== 'JmpTrueLong') continue;
+      if (jmpInsn.operands[1] !== getInsn.operands[0] || jmpInsn.operands[0] <= 0) continue;
+      const targetRel = jmpInsn.rel + jmpInsn.operands[0];
+      const targetInsn = decideInsns.find(x => x.rel === targetRel);
+      if (!targetInsn
+          || (targetInsn.name !== 'LoadConstString' && targetInsn.name !== 'LoadConstStringLongIndex')
+          || hbc.strings[targetInsn.operands[1]] !== 'meetFirstTeammate') {
+        continue;
+      }
+      homeGateNoAgentsJump = {
+        index: decideFn.index,
+        name: decideFn.name,
+        offset: decideFn.offset,
+        bytecodeSize: decideFn.bytecodeSize,
+        abs: jmpInsn.abs,
+        opcodeName: jmpInsn.name,
+        insnLength: jmpInsn.size,
+      };
+      break;
+    }
+    if (!homeGateNoAgentsJump) {
+      throw new Error('Could not find hasConfirmedNoAgents -> meetFirstTeammate jump in HomeGate.decide');
+    }
+  }
+
   const anchors = {
     canRecord: findUniqueFunction(hbc, 'canRecord', fn => functionStrings(hbc, fn).has('identity'), 'canRecord'),
     record: findUniqueFunction(hbc, 'record', fn => {
@@ -1336,6 +1399,8 @@ export function discoverHbcAnchors(origBuf) {
     pssJsxEnvSlot,
     reactModuleId,
     rnModuleId,
+    firstRunPhaseSeen,
+    homeGateNoAgentsJump,
   };
 
   return { hbc, anchors };
@@ -1731,6 +1796,23 @@ export function buildAndroidHbcRecipes(origBuf) {
 
   // stampSender -> LoadConstUndefined r0; Ret r0 (gateway-template only)
   Buffer.from([HBC98_OPCODES.LoadConstUndefined, 0, HBC98_OPCODES.Ret, 0]).copy(gatewayBuf, anchors.stampSender.offset);
+
+  // Paired-only 1.27.0+ onboarding / empty-roster traps:
+  // 1) FirstRunPhase.seen -> true so dev-gateway mode never falls into FirstRunFlow (where createAgentFromTemplate throws).
+  // 2) HomeGate.decide -> skip meetFirstTeammate jump when hasConfirmedNoAgents is true so 0-Bot accounts reach Home.
+  if (anchors.firstRunPhaseSeen) {
+    Buffer.from([HBC98_OPCODES.LoadConstTrue, 0, HBC98_OPCODES.Ret, 0]).copy(gatewayBuf, anchors.firstRunPhaseSeen.offset);
+  }
+  if (anchors.homeGateNoAgentsJump) {
+    const j = anchors.homeGateNoAgentsJump;
+    if (j.opcodeName === 'JmpTrue') {
+      gatewayBuf.writeInt8(j.insnLength, j.abs + 1);
+    } else if (j.opcodeName === 'JmpTrueLong') {
+      gatewayBuf.writeInt32LE(j.insnLength, j.abs + 1);
+    } else {
+      throw new Error(`Unexpected HomeGate jump opcode: ${j.opcodeName}`);
+    }
+  }
 
   // sand_voice_call default -> true (gateway-template only: the call needs a paired Host)
   const featureGateDefaults = findFeatureGateDefaultSites(origBuf);

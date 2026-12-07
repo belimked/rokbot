@@ -268,7 +268,7 @@
 <link rel="icon" href="/favicon.png" type="image/png" sizes="32x32">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <script src="/theme.js?v=4"></script>
-<link rel="stylesheet" href="/style.css?v=6">
+<link rel="stylesheet" href="/style.css?v=7">
 <link rel="stylesheet" href="/demos.css?v=7">
 <script src="/lang.js?v=6" defer></script>
 <script src="/site.js?v=5" defer></script>
@@ -340,6 +340,7 @@
   <symbol id="i-plat-macos" viewBox="0 0 24 24"><path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3"/></symbol>
   <symbol id="i-plat-windows" viewBox="0 0 24 24"><rect width="7.5" height="7.5" x="3.5" y="3.5" rx="1.2"/><rect width="7.5" height="7.5" x="13" y="3.5" rx="1.2"/><rect width="7.5" height="7.5" x="13" y="13" rx="1.2"/><rect width="7.5" height="7.5" x="3.5" y="13" rx="1.2"/></symbol>
   <symbol id="i-plat-linux" viewBox="0 0 24 24"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></symbol>
+  <symbol id="i-plat-harmony" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.5 14a3.5 3.5 0 0 1 7 0"/><line x1="8" x2="16" y1="16.8" y2="16.8"/></symbol>
 </svg>
 
 <header class="site-header" id="top">
@@ -2534,6 +2535,7 @@ node web/patchers/patch.mjs --upload http://127.0.0.1:18080</code></pre>
             <button type="button" role="tab" data-tab="p-win" aria-selected="false" tabindex="-1"><svg class="ico ico-13" aria-hidden="true"><use href="#i-plat-windows"></use></svg>Windows</button>
             <button type="button" role="tab" data-tab="p-linux" aria-selected="false" tabindex="-1"><svg class="ico ico-13" aria-hidden="true"><use href="#i-plat-linux"></use></svg>Linux</button>
             <button type="button" role="tab" data-tab="p-web" aria-selected="false" tabindex="-1"><svg class="ico ico-13" aria-hidden="true"><use href="#i-globe"></use></svg>Web</button>
+            <button type="button" role="tab" data-tab="p-harmony" aria-selected="false" tabindex="-1"><svg class="ico ico-13" aria-hidden="true"><use href="#i-plat-harmony"></use></svg>HarmonyOS</button>
           </div>
 
           <div data-patch-panel="p-android">
@@ -2590,6 +2592,14 @@ node linux/patchers/desktop/patch.mjs --arch x64</code></pre>
             </div>
             <p><small><span lang="zh">Node.js 22.12+ · 生成界面包并直接安装到 Host；不加 <code>--upload</code> 时只生成 ZIP，再到管理页「网页版」上传。详见 <a href="https://github.com/hongfaqiu/rokbot/blob/main/web/README.md" rel="noopener">web/README.md</a></span><span lang="en">Node.js 22.12+ · Builds the UI bundle and installs it on the Host; without <code>--upload</code> it only writes the ZIP for Admin → Web client. See <a href="https://github.com/hongfaqiu/rokbot/blob/main/web/README.en.md" rel="noopener">web/README.en.md</a></span></small></p>
           </div>
+
+          <div data-patch-panel="p-harmony" hidden>
+            <div class="code-wrap">
+              <pre><code>git clone https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT.git</code></pre>
+              <button class="copy-btn" type="button" aria-label="复制 Copy"><span class="copy-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-copy"></use></svg><span lang="zh">复制</span><span lang="en">Copy</span></span><span class="copied-txt"><svg class="ico ico-13" aria-hidden="true"><use href="#i-check"></use></svg><span lang="zh">已复制</span><span lang="en">Copied</span></span></button>
+            </div>
+            <p><small><span lang="zh">社区维护（Beta）· 纯鸿蒙原生 ArkTS / API 26，无需原版安装包。在 DevEco Studio（HarmonyOS SDK 26）开启自动签名即可编译装入真机；核心功能直连原版 Host 可用，扫码配对 / 内嵌 VNC / Huawei Push 等完整能力可选装其 <code>host-patch/</code>。详见 <a href="https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT" rel="noopener">GitHub 仓库</a> · <a href="https://linux.do/t/topic/3313512" rel="noopener">LINUX DO 帖子</a></span><span lang="en">Community-maintained (Beta) · Pure native ArkTS / API 26 client with no official package needed. Clone and run with automatic signing in DevEco Studio (HarmonyOS SDK 26); core features work against an unmodified Host, while full capabilities (QR pairing, inline VNC, Huawei Push, etc.) use its optional <code>host-patch/</code>. See <a href="https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT" rel="noopener">GitHub repo</a> · <a href="https://linux.do/t/topic/3313512" rel="noopener">LINUX DO post</a></span></small></p>
+          </div>
         </div>
 
         <div class="client-card reveal">
@@ -2604,6 +2614,14 @@ node linux/patchers/desktop/patch.mjs --arch x64</code></pre>
             <li><span lang="zh">已配对的 Android 与桌面客户端（macOS、Windows、Linux）自动从你的 Host 校验（SHA-256 / ECDSA P-256 / 证书一致）并升级；当前发布版为桌面与网页 1.7.1、安卓 1.27.0-rokbot.8；iOS 支持 <code>itms-services</code> 与 AltStore / SideStore 源。</span><span lang="en">Paired Android &amp; desktop clients (macOS, Windows, Linux) verify SHA-256 / ECDSA P-256 / certs and update directly; the current release is desktop &amp; web 1.7.1 and Android 1.27.0-rokbot.8; iOS supports <code>itms-services</code> and AltStore / SideStore feeds.</span></li>
           </ol>
           <p><a class="link-ico" href="https://github.com/hongfaqiu/rokbot/blob/main/docs/AGENT_DEPLOY.md" rel="noopener"><span lang="zh">查看完整发布与分发手册</span><span lang="en">Read the full distribution guide</span><svg class="ico ico-14" aria-hidden="true"><use href="#i-arrow-right"></use></svg></a></p>
+        </div>
+      </div>
+
+      <div class="notice-banner community-banner reveal">
+        <span class="notice-ico" aria-hidden="true"><svg class="ico ico-18" aria-hidden="true"><use href="#i-plat-harmony"></use></svg></span>
+        <div>
+          <span lang="zh"><strong>HarmonyOS NEXT（纯血鸿蒙，社区维护 · Beta）</strong>：由社区开发者 <code>@qq124414</code> 独立开源维护的纯原生 ArkTS 客户端（支持手机 / 折叠屏 / 平板，无需原版安装包，协议对齐 1.27.0 基线）。推荐用 DevEco Studio 开启自动签名一键装机；直连原版 Host 可用核心功能，扫码配对 / 内嵌 VNC / 保险箱 / Huawei Push 等增强能力可选装仓库附带的 <code>host-patch/</code>。体验前请备份 Host 数据，前往 <a href="https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT" rel="noopener">RokBot-for-HarmonyOS-NEXT</a> · <a href="https://linux.do/t/topic/3313512" rel="noopener">LINUX DO 介绍帖</a> · <a href="https://github.com/hongfaqiu/rokbot/blob/main/docs/clients.md#社区维护客户端harmonyos-next纯血鸿蒙--beta" data-href-en="https://github.com/hongfaqiu/rokbot/blob/main/docs/clients.en.md#community-maintained-client-harmonyos-next-beta" rel="noopener">接入指引</a>。</span>
+          <span lang="en"><strong>HarmonyOS NEXT (Community · Beta)</strong>: Pure native ArkTS client independently maintained by <code>@qq124414</code> (phone / foldable / tablet, no official package needed, aligned with the 1.27.0 baseline). Build and auto-sign in DevEco Studio; core features work against an unmodified Host, and optional <code>host-patch/</code> unlocks QR pairing, inline VNC, vault, Huawei Push Kit, and more. Back up Host data before testing. See <a href="https://github.com/qq124414/RokBot-for-HarmonyOS-NEXT" rel="noopener">RokBot-for-HarmonyOS-NEXT</a> · <a href="https://linux.do/t/topic/3313512" rel="noopener">LINUX DO post</a> · <a href="https://github.com/hongfaqiu/rokbot/blob/main/docs/clients.md#社区维护客户端harmonyos-next纯血鸿蒙--beta" data-href-en="https://github.com/hongfaqiu/rokbot/blob/main/docs/clients.en.md#community-maintained-client-harmonyos-next-beta" rel="noopener">Client guide</a>.</span>
         </div>
       </div>
     </div>

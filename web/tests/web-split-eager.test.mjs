@@ -74,6 +74,26 @@ test('partitionEagerModule retains contextual keyword bindings (e.g. `of`) and `
   assert.equal(part.coreDefinedNames.has('unusedLazy'), false);
 });
 
+test('parseEsmModule and partitionEagerModule treat top-level generator functions as named bindings pulled into core when referenced', () => {
+  const src = [
+    'function*GD(e,t){for(let x of e)yield x+t}',
+    'async function*asyncGen(e){yield await e}',
+    'function*unusedGen(){yield 0}',
+    'function pBe(e,t){return Array.from(GD(e,t))}',
+    'function lazyAsyncCaller(){return asyncGen(1)}',
+    'export{pBe,lazyAsyncCaller,unusedGen};',
+  ].join('\n');
+  const parsed = parseEsmModule(src);
+  const gdNode = parsed.nodes.find(n => n.names.includes('GD'));
+  const asyncGenNode = parsed.nodes.find(n => n.names.includes('asyncGen'));
+  assert.equal(gdNode?.kind, 'fn');
+  assert.equal(asyncGenNode?.kind, 'fn');
+  const part = partitionEagerModule(parsed, { entryImportedNames: new Set(['pBe']) });
+  assert.equal(part.coreDefinedNames.has('GD'), true);
+  assert.equal(part.coreDefinedNames.has('asyncGen'), false);
+  assert.equal(part.coreDefinedNames.has('unusedGen'), false);
+});
+
 test('partitionEagerModule pulls deferred mutations of core bindings into core and preserves ESM singletons', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'rokbot-split-exec-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { pcmRms, pcmWav, prepareAsrWav, VoiceActivity, decodeAudio } from './voice-audio.mjs';
+import { DEFAULT_VAD_SILENCE_MS, pcmRms, pcmWav, prepareAsrWav, VoiceActivity, decodeAudio } from './voice-audio.mjs';
 import { createVoiceHostSession } from './voice-host.mjs';
 import { check, RateLimit } from './security.mjs';
 import { VoicePlayback } from './voice-playback.mjs';
@@ -7,7 +7,14 @@ import { createVoiceSynthesisPipeline, VoiceSentenceChunker } from './voice-stre
 
 const MAX_REPLAY_PCM_BYTES = 14 * 1024 * 1024;
 const DEFAULT_AUDIO_PACE_LEAD_MS = 1200;
+const DEFAULT_AUDIO_REBUFFER_MS = 640;
 const shortId = value => (typeof value === 'string' ? value.slice(0, 8) : '');
+
+function joinTranscriptSegment(existing, segment) {
+  if (!existing) return segment;
+  const needsSpace = /[A-Za-z0-9.!?,;:)\]]$/.test(existing) && /^[A-Za-z0-9("'[]/.test(segment);
+  return needsSpace ? ` ${segment}` : segment;
+}
 
 function sleepAbortable(ms, signal) {
   if (!signal) return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
@@ -28,8 +35,8 @@ function sleepAbortable(ms, signal) {
 
 /** Adapts the original client's realtime events to Host voice turns and configurable speech services. */
 export class VoiceSession {
-  constructor({ ws, speech, synthesis, hostCall, hostEvents = null, audioCache = null, agent, agentId, callId = randomUUID(), clientAEC = false, bargeInMs = 400, bufferedBargeIn = false, voicePreference = null, audioPaceLeadMs = DEFAULT_AUDIO_PACE_LEAD_MS, onClose }) {
-    Object.assign(this, { ws, speech, synthesis, audioCache, agent, agentId, callId, clientAEC, bargeInMs, bufferedBargeIn, voicePreference, audioPaceLeadMs, onClose });
+  constructor({ ws, speech, synthesis, hostCall, hostEvents = null, audioCache = null, agent, agentId, callId = randomUUID(), clientAEC = false, bargeInMs = 400, bufferedBargeIn = false, voicePreference = null, audioPaceLeadMs = DEFAULT_AUDIO_PACE_LEAD_MS, rebufferMs = DEFAULT_AUDIO_REBUFFER_MS, onClose }) {
+    Object.assign(this, { ws, speech, synthesis, audioCache, agent, agentId, callId, clientAEC, bargeInMs, bufferedBargeIn, voicePreference, audioPaceLeadMs, rebufferMs, onClose });
     this.host = createVoiceHostSession({ hostCall, hostEvents, agentId, callId });
     this.closed = false; this.jobs = new Set(); this.limiter = new RateLimit(); this.playback = new Map();
     this.activeSpoken = new Map();
@@ -61,7 +68,7 @@ export class VoiceSession {
   description() {
     return { id: this.callId, object: 'realtime.session', model: 'host-configured',
       audio: { input: { format: { type: 'audio/pcm', rate: 24000 } }, output: { format: { type: 'audio/pcm', rate: 24000 } } },
-      turn_detection: { type: 'server_vad', silence_duration_ms: 850 } };
+      turn_detection: { type: 'server_vad', silence_duration_ms: DEFAULT_VAD_SILENCE_MS } };
   }
   emit(type, fields = {}) {
     if (this.closed || this.ws.readyState !== 1) return;
@@ -69,8 +76,10 @@ export class VoiceSession {
     this.ws.send(JSON.stringify({ type, event_id: randomUUID(), ...fields }));
   }
   error(error) {
-    this.emit('error', { error: { type: 'server_error', code: String(error.status ?? 500),
-      message: error.status ? error.message : 'Voice service unavailable' } });
+    const code = String(error?.status ?? 500);
+    const message = error?.status ? error.message : 'Voice service unavailable';
+    console.warn('[voice-call]', JSON.stringify({ event: 'error', callId: shortId(this.callId), code, message }));
+    this.emit('error', { error: { type: 'server_error', code, message } });
   }
   message(event) {
     check(event && typeof event.type === 'string', 400, 'Invalid realtime event');
@@ -153,6 +162,12 @@ export class VoiceSession {
     const id = this.inputId ?? randomUUID(); this.inputId = null;
     const durMs = Math.round(pcm.length / 48);
     console.info('[voice-call]', JSON.stringify({ event: 'speech.end', callId: shortId(this.callId), itemId: shortId(id), pcmBytes: pcm.length, durMs, rawRms: pcmRms(pcm) }));
+    // Quiet, short segments (breath, clicks, hiss) are ambient noise: drop before ASR.
+    if (durMs < 1500 && pcmRms(pcm) < 400) {
+      console.info("[voice-call]", JSON.stringify({ event: "noise.dropped", callId: shortId(this.callId), itemId: shortId(id), durMs, rawRms: pcmRms(pcm) }));
+      this.emit("input_audio_buffer.speech_stopped", { item_id: id, audio_end_ms: audioEndMs });
+      return;
+    }
     const job = { abort: new AbortController() };
     this.commitInput(id, audioEndMs);
     this.jobs.add(job);
@@ -171,12 +186,27 @@ export class VoiceSession {
     const asrWav = prepareAsrWav(pcm);
     const result = await this.speech.transcribe({ audioBase64: asrWav.toString('base64'), mimeType: 'audio/wav' }, signal);
     signal.throwIfAborted();
-    const userText = result.text.trim();
+    let userText = result.text.trim();
+    // Utterance-completeness hold: if the text looks unfinished, keep it and wait briefly for a continuation.
+    const carried = this.heldText || '';
+    if (carried) userText = (carried + ' ' + userText).trim();
     console.info('[voice-call]', JSON.stringify({ event: 'asr.done', callId: shortId(this.callId), itemId: shortId(id), asrMs: Date.now() - asrStarted, chars: userText.length, wavBytes: asrWav.length }));
     if (!userText) return;
+    {
+      const plain = userText.replace(/\[[^\]\n]{1,12}\]/g, '').replace(/\s+/g, '');
+      const unfinished = plain.length < 1 || /[，,、；;：:]$/.test(plain) || /(然后|因为|但是|所以|而且|就是|那个|这个|还有|或者|如果|嗯|啊|呃|那|和|跟|在|把|给|改成|变成|发给|告诉|帮我|想要|需要|能不能|是不是)$/.test(plain);
+      if (unfinished && !this.closed) {
+        this.heldText = userText;
+        console.info('[voice-call]', JSON.stringify({ event: 'turn.held', callId: shortId(this.callId), itemId: shortId(id), chars: userText.length }));
+        await sleepAbortable(1200, signal);
+        signal.throwIfAborted();
+        if (this.heldText !== userText) return;
+      }
+      this.heldText = '';
+    }
     if (this.audioCache) void this.audioCache.put({ agentId: this.agentId, speaker: 'user', text: userText }, asrWav).catch(() => {});
     if (this.responseId || this.jobs.size > 1) this.cancel(job);
-    this.emit('conversation.item.input_audio_transcription.completed', { item_id: id, content_index: 0, transcript: result.text });
+    this.emit('conversation.item.input_audio_transcription.completed', { item_id: id, content_index: 0, transcript: userText });
     const responseId = randomUUID(), itemId = randomUUID(); this.responseId = responseId;
     this.emit('response.created', { response: { id: responseId, object: 'realtime.response', status: 'in_progress', output: [] } });
     const turnStarted = Date.now();
@@ -187,87 +217,152 @@ export class VoiceSession {
     let firstAudioAt = 0;
     let paceOriginAt = 0;
     let pacedAudioMs = 0;
-    let streamedTranscript = '';
+    let emittedTranscript = '';
+    let spokenTranscript = '';
+    let transcriptDoneSent = false;
     let audioChunksCount = 0;
     let audioBytes = 0;
     let cachedPcmBytes = 0;
     const replyChunks = [];
+    const clearStaleSpeechStart = () => {
+      if (!this.inputId) return;
+      const staleId = this.inputId;
+      this.inputId = null;
+      this.vad.clear();
+      this.emit('input_audio_buffer.speech_stopped', { item_id: staleId, audio_end_ms: this.vad.offsetMs });
+      clearedStaleSpeechStart = true;
+    };
     const ensureItemStarted = () => {
       if (itemStarted) return;
       itemStarted = true;
       // If ambient noise triggered speech_started while the Bot was thinking, clear it before
-      // sending audio deltas so the client does not silently drop deltas while isCallerSpeaking is true.
-      if (this.inputId) {
-        const staleId = this.inputId;
-        this.inputId = null;
-        this.vad.clear();
-        this.emit('input_audio_buffer.speech_stopped', { item_id: staleId, audio_end_ms: this.vad.offsetMs });
-        clearedStaleSpeechStart = true;
-      }
+      // sending deltas so the client does not silently drop deltas while isCallerSpeaking is true.
+      clearStaleSpeechStart();
       this.emit('response.output_item.added', { response_id: responseId, output_index: 0,
         item: { id: itemId, type: 'message', role: 'assistant', status: 'in_progress', content: [] } });
     };
+    const emitTranscriptDelta = (delta) => {
+      if (typeof delta !== 'string' || !delta || signal.aborted) return;
+      const text = emittedTranscript ? delta : delta.trimStart();
+      if (!text) return;
+      ensureItemStarted();
+      emittedTranscript += text;
+      this.emit('response.audio_transcript.delta', { response_id: responseId, item_id: itemId, output_index: 0, content_index: 0, delta: text });
+    };
+    const emitTranscriptDone = (transcript) => {
+      if (transcriptDoneSent || !itemStarted || signal.aborted) return;
+      transcriptDoneSent = true;
+      this.emit('response.audio_transcript.done', { response_id: responseId, item_id: itemId, output_index: 0, content_index: 0, transcript });
+    };
+    const targetRebufferBytes =
+      Number.isFinite(this.audioPaceLeadMs) && this.audioPaceLeadMs > 0 && Number.isFinite(this.rebufferMs) && this.rebufferMs > 0
+        ? Math.round(Math.min(this.rebufferMs, this.audioPaceLeadMs) * 48)
+        : 0;
+    let rebuffering = false;
+    let rebufferQueue = [];
+    let rebufferBytes = 0;
+    let rebufferCount = 0;
+    const emitAudioChunk = async (chunk) => {
+      signal.throwIfAborted();
+      const now = Date.now();
+      if (paceOriginAt === 0 || now >= paceOriginAt + pacedAudioMs) {
+        paceOriginAt = now;
+        pacedAudioMs = 0;
+      } else if (Number.isFinite(this.audioPaceLeadMs) && pacedAudioMs > this.audioPaceLeadMs) {
+        const waitMs = (paceOriginAt + pacedAudioMs - this.audioPaceLeadMs) - now;
+        if (waitMs > 0) {
+          await sleepAbortable(waitMs, signal);
+          signal.throwIfAborted();
+        }
+      }
+      ensureItemStarted();
+      if (!firstAudioLogged) {
+        clearStaleSpeechStart();
+        firstAudioLogged = true;
+        firstAudioAt = Date.now();
+        console.info('[voice-call]', JSON.stringify({
+          event: 'response.audio.first',
+          callId: shortId(this.callId),
+          itemId: shortId(itemId),
+          ttsFirstMs: firstAudioAt - turnStarted,
+          clearedStaleSpeechStart,
+          firstChunkBytes: chunk.length,
+        }));
+      }
+      audioChunksCount += 1;
+      if (spokenTranscript) {
+        this.activeSpoken.set(itemId, { id, text: spokenTranscript });
+      }
+      audioBytes += chunk.length;
+      if (this.audioCache && cachedPcmBytes + chunk.length <= MAX_REPLAY_PCM_BYTES) {
+        replyChunks.push(chunk);
+        cachedPcmBytes += chunk.length;
+      }
+      this.speaker.append(itemId, chunk.length);
+      if (!this.clientAEC) this.vad.clear();
+      this.emit('response.audio.delta', { response_id: responseId, item_id: itemId, output_index: 0, content_index: 0, delta: chunk.toString('base64') });
+      pacedAudioMs += chunk.length / 48;
+    };
+    const flushRebuffer = async () => {
+      if (!rebufferQueue.length) {
+        rebuffering = false;
+        return;
+      }
+      const queued = rebufferQueue;
+      rebufferQueue = [];
+      rebufferBytes = 0;
+      rebuffering = false;
+      paceOriginAt = Date.now();
+      pacedAudioMs = 0;
+      for (const bufferedChunk of queued) {
+        await emitAudioChunk(bufferedChunk);
+      }
+    };
     const pipeline = createVoiceSynthesisPipeline({
       signal,
+      prefetch: 1,
       synthesize: (sentence, ttsSignal) => this.synthesis.stream(sentence, { signal: ttsSignal, agent: this.agent, preference: this.voicePreference }),
-      onSegmentStart: (sentence) => {
+      onSegmentStart: (sentenceIn) => {
+        let sentence = sentenceIn;
         signal.throwIfAborted();
         ensureItemStarted();
-        const delta = streamedTranscript ? ` ${sentence}` : sentence;
-        streamedTranscript += delta;
-        if (audioChunksCount > 0 && streamedTranscript) {
-          this.activeSpoken.set(itemId, { id, text: streamedTranscript });
+        // Tone tags re-added by the chunker for TTS continuity must not be duplicated in the transcript.
+        if (spokenTranscript) sentence = sentence.replace(/^\s*\[[^\]\n]{1,12}\]\s*/, '');
+        const delta = joinTranscriptSegment(spokenTranscript, sentence);
+        spokenTranscript += delta;
+        if (audioChunksCount > 0 && spokenTranscript) {
+          this.activeSpoken.set(itemId, { id, text: spokenTranscript });
         }
-        this.emit('response.audio_transcript.delta', { response_id: responseId, item_id: itemId, output_index: 0, content_index: 0, delta });
+      },
+      onSegmentEnd: async () => {
+        await flushRebuffer();
       },
       onChunk: async (chunk) => {
         signal.throwIfAborted();
-        const now = Date.now();
-        if (paceOriginAt === 0 || now >= paceOriginAt + pacedAudioMs) {
-          paceOriginAt = now;
-          pacedAudioMs = 0;
-        } else if (Number.isFinite(this.audioPaceLeadMs) && pacedAudioMs > this.audioPaceLeadMs) {
-          const waitMs = (paceOriginAt + pacedAudioMs - this.audioPaceLeadMs) - now;
-          if (waitMs > 0) {
-            await sleepAbortable(waitMs, signal);
-            signal.throwIfAborted();
+        if (targetRebufferBytes > 0 && !rebuffering && paceOriginAt > 0 && Date.now() >= paceOriginAt + pacedAudioMs) {
+          rebuffering = true;
+          rebufferCount += 1;
+        }
+        if (rebuffering) {
+          rebufferQueue.push(chunk);
+          rebufferBytes += chunk.length;
+          if (rebufferBytes >= targetRebufferBytes) {
+            await flushRebuffer();
           }
+          return;
         }
-        ensureItemStarted();
-        if (!firstAudioLogged) {
-          firstAudioLogged = true;
-          firstAudioAt = Date.now();
-          console.info('[voice-call]', JSON.stringify({
-            event: 'response.audio.first',
-            callId: shortId(this.callId),
-            itemId: shortId(itemId),
-            ttsFirstMs: firstAudioAt - turnStarted,
-            clearedStaleSpeechStart,
-            firstChunkBytes: chunk.length,
-          }));
-        }
-        audioChunksCount += 1;
-        if (streamedTranscript) {
-          this.activeSpoken.set(itemId, { id, text: streamedTranscript });
-        }
-        audioBytes += chunk.length;
-        if (this.audioCache && cachedPcmBytes + chunk.length <= MAX_REPLAY_PCM_BYTES) {
-          replyChunks.push(chunk);
-          cachedPcmBytes += chunk.length;
-        }
-        this.speaker.append(itemId, chunk.length);
-        if (!this.clientAEC) this.vad.clear();
-        this.emit('response.audio.delta', { response_id: responseId, item_id: itemId, output_index: 0, content_index: 0, delta: chunk.toString('base64') });
-        pacedAudioMs += chunk.length / 48;
+        await emitAudioChunk(chunk);
       },
     });
     let sawDeltas = false;
     const reply = await this.host.turn({
       id,
-      text: result.text,
+      text: userText,
       signal,
       onDelta: (delta) => {
+        if (signal.aborted) return;
         sawDeltas = true;
+        emitTranscriptDelta(delta);
         for (const segment of chunker.push(delta)) pipeline.push(segment);
       },
     });
@@ -276,12 +371,17 @@ export class VoiceSession {
     if (sawDeltas) {
       for (const tail of chunker.flush()) pipeline.push(tail);
     } else if (reply.text) {
+      emitTranscriptDelta(reply.text);
       pipeline.push(reply.text);
     }
+    if (itemStarted) {
+      emitTranscriptDone(reply.text || emittedTranscript.trim());
+    }
     await pipeline.finish();
+    await flushRebuffer();
     signal.throwIfAborted();
     if (itemStarted) {
-      const spokenText = reply.text || streamedTranscript;
+      const spokenText = reply.text || spokenTranscript || emittedTranscript.trim();
       if (spokenText) {
         this.activeSpoken.delete(itemId);
         this.playback.set(itemId, { id, text: spokenText });
@@ -299,9 +399,10 @@ export class VoiceSession {
         chunks: audioChunksCount,
         audioBytes,
         audioMs: Math.round(audioBytes / 48),
+        rebuffers: rebufferCount,
       }));
       this.emit('response.audio.done', { response_id: responseId, item_id: itemId, output_index: 0, content_index: 0 });
-      this.emit('response.audio_transcript.done', { response_id: responseId, item_id: itemId, output_index: 0, content_index: 0, transcript: spokenText });
+      emitTranscriptDone(spokenText);
     }
     this.emit('response.done', { response: { id: responseId, object: 'realtime.response', status: 'completed', output: [] } });
     if (this.responseId === responseId) this.responseId = null;

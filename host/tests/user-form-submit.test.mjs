@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import { createExtensionStarter } from '../runtime/host-extensions.mjs';
+import { installLocalUserFormPortGuard } from '../runtime/local-harness-bridge.mjs';
 import { createLocalUserFormPort } from '../runtime/local-state-tools.mjs';
 import { loadRecoveredHostCore } from '../runtime/recovered-host-core.mjs';
 import { defaultPolicy } from '../runtime/model-policy.mjs';
@@ -26,6 +27,52 @@ test('local userForm port starts a form with a request id and reports no remap h
   assert.match(started.requestId, /^[0-9a-f-]{36}$/);
   assert.equal(port.hasRemapHold('a1'), false);
   assert.deepEqual(await port.remapTargets({ agentId: 'a1', targets: [] }), { kind: 'no_hold' });
+});
+
+test('installLocalUserFormPortGuard short-circuits non-targeted forms, unavailable boxes, and hung fills', async () => {
+  let fillCalls = 0;
+  let boxMode = 'box';
+  const tm = {
+    hostLog: () => {},
+    userFormPort: {
+      async fill() {
+        fillCalls += 1;
+        return new Promise(() => {}); // hang forever unless guarded
+      },
+      holdForRemap: () => true,
+    },
+  };
+  const runtimeCtx = {
+    extensions: (id) => (id === 'box-router' ? { resolveSandBoxForBot: () => ({ mode: boxMode }) } : undefined),
+  };
+
+  assert.equal(installLocalUserFormPortGuard(tm, runtimeCtx, { timeoutMs: 40 }), true);
+  assert.equal(tm.userFormPort.holdForRemap('a1', 'req-1'), false);
+
+  // 1. Non-targeted form returns immediately without calling origFill.
+  const plain = await tm.userFormPort.fill('a1', [{ field: { id: 'nickname', type: 'text' }, value: 'Alice' }], undefined, false);
+  assert.deepEqual(plain, { outcomes: [{ id: 'nickname', filled: false }] });
+  assert.equal(fillCalls, 0);
+
+  // 2. Targeted form with no-box or unavailable box returns driver_unavailable without calling origFill.
+  const targeted = [{ field: { id: 'email', type: 'email', target: { kind: 'selector', value: '#email' } }, value: 'a@b.c' }];
+  for (const mode of ['none', 'unavailable']) {
+    boxMode = mode;
+    const res = await tm.userFormPort.fill('a1', targeted, 'example.com', true);
+    assert.deepEqual(res.outcomes, [{ id: 'email', filled: false, fillFailed: true }]);
+    assert.equal(res.fillFailureKinds?.email, 'driver_unavailable');
+    assert.equal(res.driverFailureStage, 'ensure_ready');
+    assert.deepEqual(res.submit, { attempted: false });
+  }
+  assert.equal(fillCalls, 0);
+
+  // 3. Targeted form on an unreachable box times out cleanly with driver_unavailable.
+  boxMode = 'box';
+  const timedOut = await tm.userFormPort.fill('a1', targeted, 'example.com', false);
+  assert.equal(fillCalls, 1);
+  assert.deepEqual(timedOut.outcomes, [{ id: 'email', filled: false, fillFailed: true }]);
+  assert.equal(timedOut.fillFailureKinds?.email, 'driver_unavailable');
+  assert.equal(timedOut.driverFailureStage, 'ensure_ready');
 });
 
 const configuredSeed = process.env.ROKBOT_TEST_HOST_SEED || process.env.PROKBOT_TEST_HOST_SEED;
@@ -83,7 +130,7 @@ const textOf = (body) => (body.messages ?? [])
 
 async function bootHost(t, { harnessSettings } = {}) {
   const stateDir = await mkdtemp(join(tmpdir(), 'rokbot-user-form-submit-'));
-  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  t.after(() => rm(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const { workSeed, reliableDir } = await materializeSeed(stateDir);
   if (harnessSettings !== undefined) {
     await writeFile(join(stateDir, 'harness-settings.json'), JSON.stringify({ version: 1, settings: harnessSettings }));
@@ -277,8 +324,37 @@ if (configuredSeed || configuredArchive) {
       () => requests.slice(before).find((body) => textOf(body).includes('[The user dismissed your form "Pick a nickname"')),
       { label: 'bot resumed with the dismissed receipt' },
     );
+    await host.transcript.runLifecycle.drainExclusiveRuns(agentId);
     const resolved = (await transcriptOf(api, agentId)).find((e) => e?.id === formEntry.id);
     assert.equal(resolved.formResolution, 'dismissed');
   });
 }
+}
+if (configuredSeed || configuredArchive) {
+  test('real 7891cb0 host: submitting a non-targeted RequestUserForm card without mocking fill resolves and resumes promptly', async (t) => {
+    const { host, api, requests } = await bootHost(t);
+    const created = await api.createAgent({ name: 'Plain Form Bot', description: 'asks with a non-targeted form' });
+    const agentId = created.agent.id;
+    await api.openAgent({ id: agentId });
+    await api.sendPrompt({ agentId, prompt: 'show me the form', clientNonce: 'plain-form-1' });
+    await host.transcript.runLifecycle.drainExclusiveRuns(agentId);
+
+    const formEntry = (await transcriptOf(api, agentId)).find((e) => e?.kind === 'send-message' && e.message?.type === 'user-form');
+    assert.ok(formEntry, 'RequestUserForm must post a user-form card');
+    const requestsBeforeSubmit = requests.length;
+
+    const startedAt = Date.now();
+    await api.submitUserForm({ agentId, entryId: formEntry.id, values: { nickname: 'Bob' }, platform: 'desktop' });
+    assert.ok(Date.now() - startedAt < 5_000, 'non-targeted submitUserForm must not wait on box.ensureReady');
+
+    const resolved = (await transcriptOf(api, agentId)).find((e) => e?.id === formEntry.id);
+    assert.equal(resolved?.formResolution, 'submitted');
+
+    const resumed = await waitFor(
+      () => requests.slice(requestsBeforeSubmit).find((body) => textOf(body).includes('[The user submitted the form "Pick a nickname"')),
+      { label: 'bot resumed after non-targeted form submit' },
+    );
+    assert.equal(textOf(resumed).includes('Bob'), false, 'submitted values never enter the model conversation');
+    await host.transcript.runLifecycle.drainExclusiveRuns(agentId);
+  });
 }

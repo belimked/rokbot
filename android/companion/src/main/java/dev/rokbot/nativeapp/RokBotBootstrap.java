@@ -677,10 +677,34 @@ public class RokBotBootstrap {
         normalizeIncomingDeepLinkIntent(activity, activity.getIntent());
     }
 
+    private static final String EXTRA_SUGGESTIONS_NAV_SEEN = "dev.rokbot.nativeapp.SUGGESTIONS_NAV_SEEN";
+    private static final String EXTRA_SETTINGS_LINK_HANDLED = "dev.rokbot.nativeapp.SETTINGS_LINK_HANDLED";
+
     private static void normalizeIncomingDeepLinkIntent(Activity activity, Intent intent) {
         if (intent == null) return;
         Uri data = intent.getData();
         if (data == null) return;
+        String settingsAnchor = SettingsDeepLinkRouter.parseAnchor(data);
+        if (settingsAnchor != null) {
+            if (!intent.getBooleanExtra(EXTRA_SETTINGS_LINK_HANDLED, false)
+                    && SettingsDeepLinkRouter.resolveTargetActivity(settingsAnchor) != null) {
+                intent.putExtra(EXTRA_SETTINGS_LINK_HANDLED, true);
+                if (SettingsDeepLinkRouter.tryOpen(activity, data)) {
+                    intent.setData(null);
+                    return;
+                }
+            }
+            if ("rokbot-local".equalsIgnoreCase(data.getScheme()) || "grokbot-local".equalsIgnoreCase(data.getScheme())) {
+                intent.setData(new Uri.Builder()
+                        .scheme("grokbot")
+                        .authority("app")
+                        .appendPath("v1")
+                        .appendPath("settings")
+                        .appendQueryParameter("id", settingsAnchor)
+                        .build());
+            }
+            return;
+        }
         if ("rokbot-local".equalsIgnoreCase(data.getScheme())) {
             String agentId = parseAgentId(data);
             if (agentId != null && !agentId.isEmpty()) {
@@ -699,8 +723,6 @@ public class RokBotBootstrap {
             }
         }
     }
-
-    private static final String EXTRA_SUGGESTIONS_NAV_SEEN = "dev.rokbot.nativeapp.SUGGESTIONS_NAV_SEEN";
 
     /**
      * A deep link / notification tap is a navigation signal for the input suggestions, once per
@@ -1026,6 +1048,7 @@ public class RokBotBootstrap {
     private static final int TAG_IDENTITY_ROLE = 0x67626f76;
     private static final int TAG_VERSION_LINE = 0x67626f77;
     private static final class NewChatChooserTarget {}
+    private static final class SignOutTarget {}
     private static volatile long sBypassNewChatUntilMs = 0L;
 
     private static final class PendingTap {
@@ -1054,18 +1077,53 @@ public class RokBotBootstrap {
         }
     }
 
+    static boolean isUpstreamAppSignInUrl(String url) {
+        if (url == null) return false;
+        String trimmed = url.trim();
+        if (trimmed.isEmpty()) return false;
+        String lower = trimmed.toLowerCase(java.util.Locale.US);
+        if (lower.contains("mcp/oauth") || lower.contains("/terms") || lower.contains("/privacy") || lower.contains("/legal")) {
+            return false;
+        }
+        try {
+            java.net.URI uri = java.net.URI.create(trimmed);
+            String host = GatewayEndpointRouter.normalizeHost(uri.getHost());
+            if (!GatewayEndpointRouter.isTargetCloudEndpoint(host)) {
+                return false;
+            }
+            if (host.startsWith("accounts.") || host.startsWith("auth.") || host.startsWith("authenticator.")) {
+                return true;
+            }
+            String pathAndQuery = ((uri.getRawPath() != null ? uri.getRawPath() : "")
+                    + (uri.getRawQuery() != null ? "?" + uri.getRawQuery() : ""))
+                    .toLowerCase(java.util.Locale.US);
+            return pathAndQuery.contains("/login")
+                    || pathAndQuery.contains("/signin")
+                    || pathAndQuery.contains("/sign-in")
+                    || pathAndQuery.contains("/auth")
+                    || pathAndQuery.contains("/oauth")
+                    || pathAndQuery.contains("/authorize")
+                    || pathAndQuery.contains("sign-in")
+                    || pathAndQuery.contains("sign_in")
+                    || pathAndQuery.contains("workos")
+                    || pathAndQuery.contains("redirect_uri=");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static boolean shouldInterceptBrowserProxyForPairing(Activity activity) {
         if (activity == null) return false;
         if (!"expo.modules.webbrowser.BrowserProxyActivity".equals(activity.getClass().getName())) {
-            return false;
-        }
-        if (Storage.isPaired(activity)) {
             return false;
         }
         Intent intent = activity.getIntent();
         String url = intent != null ? intent.getStringExtra("expo.modules.webbrowser.EXTRA_URL") : null;
         if (url == null || url.isEmpty()) {
             url = intent != null ? intent.getDataString() : null;
+        }
+        if (Storage.isPaired(activity)) {
+            return isUpstreamAppSignInUrl(url);
         }
         if (url != null && !url.isEmpty()) {
             String lower = url.toLowerCase(java.util.Locale.US);
@@ -1235,6 +1293,8 @@ public class RokBotBootstrap {
                             }
                             if (tap.target == NewChatChooserTarget.class) {
                                 showNewChatChooser(mActivity, mOrig, tap.downX, tap.downY);
+                            } else if (tap.target == SignOutTarget.class) {
+                                confirmSignOutAndOpenPairing(mActivity);
                             } else {
                                 launchNativeTarget(mActivity, tap.target);
                             }
@@ -1319,17 +1379,25 @@ public class RokBotBootstrap {
             }
         }
         if (view.getTag(TAG_OVERRIDDEN_TARGET) == null && extractViewText(view) == null) {
-            if (!Storage.isPaired(activity) && !isScrollableContainer(view) && !isSwitchLikeView(view)
+            if (!isScrollableContainer(view) && !isSwitchLikeView(view)
                     && (view.isClickable() || view.hasOnClickListeners()) && w > 0 && h > 0) {
+                boolean paired = Storage.isPaired(activity);
                 Rect viewRect = getScreenRect(view);
                 float density = resolveDensity(view);
                 float dpW = w / density;
                 float dpH = h / density;
                 if (viewRect != null && viewRect.contains((int) rawX, (int) rawY)
-                        && dpW > 100f && dpH >= 32f && dpH <= 140f) {
-                    String ctaLabel = extractUnpairedCtaLabel(activity, view, 0, new int[1]);
-                    if (ctaLabel != null) {
-                        return new HitResult(PairingActivity.class, clipToScrollableAncestors(view, viewRect), hasScrollableAncestor(view));
+                        && dpH >= 32f && dpH <= 140f) {
+                    if (!paired && dpW > 100f) {
+                        String ctaLabel = extractUnpairedCtaLabel(activity, view, 0, new int[1]);
+                        if (ctaLabel != null) {
+                            return new HitResult(PairingActivity.class, clipToScrollableAncestors(view, viewRect), hasScrollableAncestor(view));
+                        }
+                    } else if (paired && dpW > 140f && dpH >= 36f && !hasScrollableAncestor(view)) {
+                        String ctaLabel = extractUnpairedCtaLabel(activity, view, 0, new int[1]);
+                        if (ctaLabel != null && isUnambiguousSignInCtaLabel(ctaLabel)) {
+                            return new HitResult(PairingActivity.class, clipToScrollableAncestors(view, viewRect), false);
+                        }
                     }
                 }
             }
@@ -1933,6 +2001,44 @@ public class RokBotBootstrap {
                 || s.equalsIgnoreCase("Devices & Notifications");
     }
 
+    static boolean matchesSignOutLabel(String s) {
+        if (s == null) return false;
+        String t = s.trim();
+        return t.equalsIgnoreCase("Sign out")
+                || t.equalsIgnoreCase("Log out")
+                || t.equals("退出登录")
+                || t.equals("登出")
+                || t.equals("退出登入")
+                || t.equals("退出账号")
+                || t.equals("退出账户");
+    }
+
+    static boolean isUnambiguousSignInCtaLabel(String s) {
+        if (s == null) return false;
+        String t = s.trim();
+        return t.equals("连接服务端")
+                || t.equals("連接服務端")
+                || t.equals("連接伺服器")
+                || t.equalsIgnoreCase("Connect to Host")
+                || t.equals("登录或注册")
+                || t.equalsIgnoreCase("Log in or sign up")
+                || t.equalsIgnoreCase("Connect your Grok Bot")
+                || t.equals("连接你的 Grok Bot")
+                || t.equalsIgnoreCase("Connect your RokBot")
+                || t.equals("连接你的 RokBot")
+                || t.equals("正在等待浏览器...")
+                || t.equals("正在等待浏览器\u2026")
+                || t.equals("正在等待瀏覽器...")
+                || t.equals("正在等待瀏覽器\u2026")
+                || t.equalsIgnoreCase("Waiting for browser...")
+                || t.equalsIgnoreCase("Waiting for browser\u2026")
+                || t.equals("使用 Grok 登录")
+                || t.equals("使用 Grok 账号登录")
+                || t.equalsIgnoreCase("Continue with Grok")
+                || t.equalsIgnoreCase("Sign in with work account")
+                || t.equals("使用工作账号登录");
+    }
+
     private static String resolveDisplayHostLabel(Context context) {
         if (context == null) return "Host";
         String reported = Storage.getReportedGatewayUrl(context);
@@ -2053,20 +2159,13 @@ public class RokBotBootstrap {
                 || s.equalsIgnoreCase("Sign in")
                 || s.equals("登录")
                 || s.equals("登入")
-                || s.equals("登陆")
-                || s.equals("登录或注册")
-                || s.equalsIgnoreCase("Log in or sign up")
-                || s.equalsIgnoreCase("Connect your Grok Bot")
-                || s.equals("连接你的 Grok Bot")
-                || s.equalsIgnoreCase("Connect your RokBot")
-                || s.equals("连接你的 RokBot")
-                || s.equals("正在等待浏览器...")
-                || s.equals("正在等待瀏覽器...")
-                || s.equalsIgnoreCase("Waiting for browser...")
-                || s.equals("使用 Grok 登录")
-                || s.equals("使用 Grok 账号登录")
-                || s.equalsIgnoreCase("Continue with Grok")) {
+                || s.equals("登陆")) {
             return (!paired && isInteractiveTarget && effW > 100f && effH >= 32f && effH <= 140f) ? PairingActivity.class : null;
+        }
+        if (isUnambiguousSignInCtaLabel(s)
+                && !s.equals("连接服务端") && !s.equals("連接服務端") && !s.equals("連接伺服器") && !s.equalsIgnoreCase("Connect to Host")) {
+            return (isInteractiveTarget && effW > 100f && effH >= 32f && effH <= 140f
+                    && (!paired || !hasScrollableAncestor(view))) ? PairingActivity.class : null;
         }
         if (ListArrangement.isHeaderBellLabel(activity, s)) {
             // rokbot.5b: the Bot list header bell (hermes-settings.mjs applyHomeBarBell) switches the
@@ -2090,8 +2189,12 @@ public class RokBotBootstrap {
             boolean inSheetHeader = isInSheetHeaderBar(view);
             float maxDpW = inSheetHeader ? 160f : 120f;
             float maxEffW = inSheetHeader ? 190f : 140f;
-            return (dpW <= maxDpW && effW <= maxEffW && effH <= 72f && isInteractiveTarget
-                    && (!hasWideAncestorRow(view, density, 140f) || inSheetHeader)) ? PairingActivity.class : null;
+            if (dpW <= maxDpW && effW <= maxEffW && effH <= 72f && isInteractiveTarget
+                    && (!hasWideAncestorRow(view, density, 140f) || inSheetHeader)) {
+                return PairingActivity.class;
+            }
+            return (isInteractiveTarget && !hasScrollableAncestor(view)
+                    && effW > 140f && effH >= 36f && effH <= 140f) ? PairingActivity.class : null;
         }
         if (s.equals("调试")
                 || s.equalsIgnoreCase("Debug")
@@ -2154,6 +2257,11 @@ public class RokBotBootstrap {
         }
         if (matchesAvatarStyleLabel(s)) {
             return (paired && isInteractiveTarget && effW >= 240f && effH >= 40f && effH <= 140f) ? AvatarStyleActivity.class : null;
+        }
+        if (paired && matchesSignOutLabel(s)) {
+            boolean isSettingsRow = isInteractiveTarget && effW >= 180f && effH >= 36f && effH <= 140f;
+            boolean isMenuAction = isInteractiveTarget && !hasScrollableAncestor(view) && effW >= 100f && effH >= 32f && effH <= 140f;
+            return (isSettingsRow || isMenuAction) ? SignOutTarget.class : null;
         }
         if (matchesNotificationsLabel(s)) {
             if (!paired) return null;
@@ -2220,6 +2328,34 @@ public class RokBotBootstrap {
     /** Never stack a native page on top of itself (e.g. UpdateActivity -> UpdateActivity). */
     static boolean shouldLaunchNativeTarget(String activityClassName, Class<?> dest) {
         return dest != null && (activityClassName == null || !activityClassName.equals(dest.getName()));
+    }
+
+    private static void confirmSignOutAndOpenPairing(Activity activity) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        new android.app.AlertDialog.Builder(activity)
+                .setTitle(Localize.t(activity, "退出登录？", "Sign out?"))
+                .setMessage(Localize.t(activity,
+                        "将清除此设备上保存的 Host 凭证，之后需要重新连接服务端。其他已保存的连接不受影响。",
+                        "This clears the saved Host credentials from this device; you will need to connect again. Other saved connections are kept."))
+                .setNegativeButton(Localize.t(activity, "取消", "Cancel"), null)
+                .setPositiveButton(Localize.t(activity, "退出登录", "Sign out"), (d, w) -> {
+                    ConnectionHistory.forgetCurrent(activity);
+                    TailcatManager.get().clear();
+                    Storage.clearCredentials(activity);
+                    clearPairedBundle(activity);
+                    PushManager.getInstance(activity).onForegroundChanged(false);
+                    NotificationService.sync(activity);
+                    reloadReactHost(activity);
+                    Intent i = new Intent(activity, PairingActivity.class);
+                    i.putExtra(PairingActivity.EXTRA_FROM_RN_MODAL, true);
+                    i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                    try {
+                        activity.startActivity(i);
+                    } catch (Throwable t) {
+                        android.util.Log.w("RokBotBootstrap", "start PairingActivity after sign-out failed", t);
+                    }
+                })
+                .show();
     }
 
     private static void launchNativeTarget(Activity activity, Class<?> target) {
@@ -2693,11 +2829,16 @@ public class RokBotBootstrap {
                 || s.equalsIgnoreCase("Connect your RokBot")
                 || s.equals("连接你的 RokBot")
                 || s.equals("正在等待浏览器...")
+                || s.equals("正在等待浏览器\u2026")
                 || s.equals("正在等待瀏覽器...")
+                || s.equals("正在等待瀏覽器\u2026")
                 || s.equalsIgnoreCase("Waiting for browser...")
+                || s.equalsIgnoreCase("Waiting for browser\u2026")
                 || s.equals("使用 Grok 登录")
                 || s.equals("使用 Grok 账号登录")
                 || s.equalsIgnoreCase("Continue with Grok")
+                || s.equalsIgnoreCase("Sign in with work account")
+                || s.equals("使用工作账号登录")
                 || s.equals("调试")
                 || s.equalsIgnoreCase("Debug")
                 || s.equalsIgnoreCase("link")) {

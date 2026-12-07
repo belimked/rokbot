@@ -346,6 +346,13 @@ export function specForTarget(target = 'windows') {
         text: 'function XW(e){return RokUseAvatarStyle()===`official`?(0,G.jsx)(XW_orig,e):(0,G.jsx)(RokGrokBotMark,e)}function XW_orig(e){XW_orig.d=2307;' },
       { replace: 'function ZW(e){ZW.d=2308;',
         text: 'function ZW(e){return RokUseAvatarStyle()===`official`?(0,G.jsx)(ZW_orig,e):(0,G.jsx)(RokGrokBotMarkMirror,e)}function ZW_orig(e){ZW_orig.d=2308;' },
+      // Canonical RokBot settings deep-link anchors & usage tab remapping.
+      { replace: '[`usage`,`usage`],', text: '[`usage`,`general`],' },
+      { replace: '[`usage-and-billing`,`usage`],', text: '[`usage-and-billing`,`general`],' },
+      { replace: '...Eb.map(e=>[e,`usage`]),[`manage-plan`,`usage`],[`personal-usage`,`usage`],[`usage-breakdown`,`usage`],',
+        text: '...Eb.map(e=>[e,`general`]),[`manage-plan`,`usage`],[`personal-usage`,`general`],[`usage-breakdown`,`general`],' },
+      { replace: '[`import-memory`,`general`],[`selfie`,`general`]]',
+        text: '[`import-memory`,`general`],[`selfie`,`general`],[`input-suggestions`,`general`],[`proactive-interaction`,`general`],[`migrate`,`general`],[`about`,`updates`],[`avatar-style`,`general`],[`list-arrangement`,`general`],[`voice`,`general`],[`connection`,`general`],[`remote-desktop`,`computer`],[`rokbot-updates`,`updates`],[`rokbot-about`,`updates`]]' },
       { append: extension('avatar-style.js') },
     ]),
 
@@ -483,10 +490,20 @@ export function specForTarget(target = 'windows') {
       { replace: 'function Bv(e){Bv.d=1375299093;',
         text: 'function Bv(e){let rokStyledStill=globalThis.__rokUseAvatarStyle?.()!==`official`;Bv.d=1375299093;' },
       { replace: 'if(N!=null||v&&!b){', text: 'if(N!=null||v&&!b&&!rokStyledStill){' },
+      // Settings deep-link pill previews, safe descriptor fallbacks, and RokBot target opening.
+      { replace: 'function rS(e){return nS(e)?tS[e]:$x[e].label}',
+        text: 'function rS(e){return nS(e)?tS[e]:($x[e]?.label??rokSettingsLabelDescriptor(e))}' },
+      { replace: 'function oNe(e){return nS(e)?null:$x[e].description}',
+        text: 'function oNe(e){return nS(e)?null:($x[e]?.description??null)}' },
+      { replace: 'function jZ(e,t,n,r){switch(e.route){case`messages`:return BCt(r);case`settings`:{',
+        text: 'function jZ(e,t,n,r){switch(e.route){case`messages`:return BCt(r);case`settings`:{let rokP=rokSettingsLinkPreview(e.id,e.id,r);if(rokP!=null)return rokP;' },
+      { replace: 'function _S({id:e},t,n){let r=rhe(e);return gS(hS(r,n),{focusSetting:{anchor:r,arrival:t}})}',
+        text: 'function _S({id:e},t,n){let rokO=rokPrepareSettingsOpen(e,n);if(rokO!=null)return gS(rokO.tab,{focusSetting:{anchor:rokO.anchor,arrival:t}});let r=rhe(e);return gS(hS(r,n),{focusSetting:{anchor:r,arrival:t}})}' },
       { append: extension('eager-app.js') },
       { append: `\n${listGroupsSource}\n${extension('list-arrangement.js')}` },
       { append: extension('batch-image-download.js') },
       { append: extension('canvas.js') },
+      { append: extension('settings-links.js') },
     ]),
 
     // The render-trace hook installs a React DevTools stub for the vendor's render sampling.

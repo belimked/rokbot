@@ -538,3 +538,23 @@ test('settings-nav-loader syncs rokbot-local:modal-scrim IPC when modal dialogs 
     if (prevElement === undefined) delete globalThis.Element; else globalThis.Element = prevElement;
   }
 });
+
+test('settings-nav groups RokBot custom settings anchors into the expected functional sections', () => {
+  const settingsNav = require(path.join(DESKTOP, 'settings-nav.cjs'));
+  for (const [key, expected] of [
+    ['avatar-style', 'general'],
+    ['list-arrangement', 'general'],
+    ['voice', 'general'],
+    ['connection', 'general'],
+    ['input-suggestions', 'general'],
+    ['proactive-interaction', 'notifications'],
+    ['model', 'models'],
+    ['usage', 'models'],
+    ['remote-desktop', 'computer'],
+    ['migrate', 'data'],
+    ['rokbot-updates', 'about'],
+    ['about', 'about'],
+  ]) {
+    assert.equal(settingsNav.groupOf(key), expected, `groupOf(${key})`);
+  }
+});

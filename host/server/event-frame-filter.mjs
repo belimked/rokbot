@@ -61,9 +61,17 @@ function withoutForeignActiveBot(payload, canAccess) {
   return { ...payload, activeAgentId: "" };
 }
 
-function scopeHostSettings(payload, canAccess) {
+function scopeHostSettings(payload, canAccess, { isPrimary = true, userOverrides = null } = {}) {
   if (!isRecord(payload)) return payload;
-  const scoped = { ...payload };
+  let scoped = { ...payload };
+  if (!isPrimary) {
+    // Member accounts must never inherit the primary admin's personal sidebar sections or pinned Bots.
+    if ("pinnedAgentIds" in scoped) scoped.pinnedAgentIds = [];
+    if ("sidebarSections" in scoped) scoped.sidebarSections = [];
+    if (isRecord(userOverrides)) {
+      scoped = { ...scoped, ...userOverrides };
+    }
+  }
   if (Array.isArray(scoped.pinnedAgentIds)) scoped.pinnedAgentIds = scoped.pinnedAgentIds.filter((id) => canAccess(id));
   if (Array.isArray(scoped.sidebarSections)) {
     scoped.sidebarSections = scoped.sidebarSections.map((section) =>
@@ -76,15 +84,15 @@ function scopeHostSettings(payload, canAccess) {
 }
 
 /** The Host settings object as one user may read it: pinned and sectioned Bots of others removed. */
-export function scopeHostSettingsForUser(settings, canAccess) {
-  return scopeHostSettings(settings, canAccess);
+export function scopeHostSettingsForUser(settings, canAccess, opts = {}) {
+  return scopeHostSettings(settings, canAccess, opts);
 }
 
 /**
  * Returns the frame to deliver, or null to drop it. `canAccess(agentId)` answers for the
  * subscriber; `isPrimary` says whether the subscriber is the primary user.
  */
-export function scopeEventFrame(frame, { canAccess, isPrimary }) {
+export function scopeEventFrame(frame, { canAccess, isPrimary, userOverrides = null }) {
   if (!isRecord(frame)) return frame;
 
   if (typeof frame.channel !== "string") {
@@ -125,7 +133,7 @@ export function scopeEventFrame(frame, { canAccess, isPrimary }) {
   }
 
   if (SHARED_CHANNELS.has(channel)) {
-    if (channel === "host-settings") return { ...frame, payload: scopeHostSettings(payload, canAccess) };
+    if (channel === "host-settings") return { ...frame, payload: scopeHostSettings(payload, canAccess, { isPrimary, userOverrides }) };
     return namedBots(payload).every((id) => canAccess(id)) ? frame : null;
   }
 
