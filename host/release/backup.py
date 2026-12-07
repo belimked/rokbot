@@ -417,8 +417,14 @@ def latest_update_files(state):
     return files, invalid
 
 
+# Archive helpers stream volume contents on stdout. With the json-file log driver Docker would also
+# write every streamed byte (JSON-escaped, several times larger) to the container log until --rm,
+# which can fill the disk the backup is written to.
+NO_LOG = ('--log-driver', 'none')
+
+
 def _helper(volume, image, entrypoint, *args):
-    return ('run', '--rm', '--pull=never', '--network', 'none', '--read-only', '--user', '0:0', '--entrypoint', entrypoint,
+    return ('run', '--rm', *NO_LOG, '--pull=never', '--network', 'none', '--read-only', '--user', '0:0', '--entrypoint', entrypoint,
             '--mount', f'type=volume,src={volume},dst=/backup,readonly,volume-nocopy', image, *args)
 
 
@@ -642,7 +648,7 @@ def backup(project, destination, image, *, stopped=False, updates='all'):
             path = destination / (volume+'.tar.gz')
             excludes = UPDATES_EXCLUDES if split and volume == host_volume else ()
             with path.open('wb') as target:
-                run('run', '--rm', '--pull=never', '--network', 'none', '--read-only', '--user', '0:0', '--entrypoint', 'tar',
+                run('run', '--rm', *NO_LOG, '--pull=never', '--network', 'none', '--read-only', '--user', '0:0', '--entrypoint', 'tar',
                     '--mount', f'type=volume,src={volume},dst=/backup,readonly,volume-nocopy', image,
                     '-czf', '-', '-C', '/backup', *excludes, '.', stdout=target)
                 os.fsync(target.fileno())

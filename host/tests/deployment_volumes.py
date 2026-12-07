@@ -242,6 +242,8 @@ class Engine:
     def assert_helper_is_local(cmd):
         assert '--pull=never' in cmd and cmd[cmd.index('--network')+1] == 'none'
         assert 'volume-nocopy' in cmd[cmd.index('--mount')+1] and '--read-only' in cmd
+        if '-czf' in cmd or '-cf' in cmd:  # Streamed archives must not be duplicated into the container log.
+            assert cmd[cmd.index('--log-driver')+1] == 'none'
 
     def deploy_run(self, cmd, **kw):
         if cmd[0] != 'docker':
