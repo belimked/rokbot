@@ -19,7 +19,7 @@ on:
       android_build:
         description: 'Android RokBot 构建号 1-99（versionCode = 官方 build*100+n，升级时递增）'
         type: string
-        default: '10'
+        default: '11'
       platforms:
         description: '要构建的平台（逗号分隔）'
         type: string
