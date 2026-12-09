@@ -1628,7 +1628,97 @@ export async function runBackgroundWake(
 
 const USER_FORM_RESUME_WRAPPED = Symbol('rokbot.userFormResumeWrapped');
 const USER_FORM_PORT_GUARDED = Symbol('rokbot.userFormPortGuarded');
-const DEFAULT_USER_FORM_FILL_TIMEOUT_MS = 20_000;
+const USER_FORM_UNKNOWN_FILLS = Symbol('rokbot.userFormUnknownFills');
+// Backstop only. The kernel's own protected driver op gives up after 120s
+// (SAND_BROWSER_DRIVER_SHELL_TIMEOUT_MS) and cancels itself through ctx.withCancel; this has to
+// stay above that so the kernel's own timeout and cancel run first and this only stops a hang.
+export const DEFAULT_USER_FORM_FILL_TIMEOUT_MS = 130_000;
+// How long a timed-out fill waits for its receipt to be rewritten before the note is dropped.
+const USER_FORM_UNKNOWN_FILL_TTL_MS = 10 * 60_000;
+// Kernel fallback status for a fillFailed field with no fillFailureKinds entry
+// (FILL_FAILED_STATUS_UNCLASSIFIED in buildUserFormSubmittedAck).
+const KERNEL_FILL_FAILED_UNCLASSIFIED = 'FILL FAILED (the target was gone, unresolvable, or the fill errored)';
+const KERNEL_SUBMIT_NOT_ATTEMPTED_PREFIX = 'You asked for submitAfterFill, but the host did not attempt it.';
+
+/** Fill guard timeout: explicit option, else ROKBOT_USER_FORM_FILL_TIMEOUT_MS (unset, empty or non-positive means default). */
+export function resolveUserFormFillTimeoutMs(timeoutMs, env = process.env) {
+  if (Number.isFinite(timeoutMs) && timeoutMs > 0) return timeoutMs;
+  const raw = typeof env?.ROKBOT_USER_FORM_FILL_TIMEOUT_MS === 'string' ? env.ROKBOT_USER_FORM_FILL_TIMEOUT_MS.trim() : '';
+  const fromEnv = raw ? Number(raw) : NaN;
+  return Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : DEFAULT_USER_FORM_FILL_TIMEOUT_MS;
+}
+
+function userFormUnknownFills(tm) {
+  if (!tm[USER_FORM_UNKNOWN_FILLS]) tm[USER_FORM_UNKNOWN_FILLS] = new Map();
+  return tm[USER_FORM_UNKNOWN_FILLS];
+}
+
+function userFormLog(tm, line, level = 'info') {
+  if (typeof tm?.hostLog === 'function') tm.hostLog(line, level);
+  else if (level === 'error' || level === 'warn') console.error(line);
+  else console.log(line);
+}
+
+/**
+ * What the guard returns when it gives up waiting. The kernel cannot say "result unknown": its
+ * FILL_FAILED_STATUS_BY_KIND only has kinds that each mean a known failure, and driver_unavailable
+ * in particular tells the Bot "nothing was written", which is false here because the abandoned fill
+ * may still land. An unknown kind would render as "undefined". So targeted fields are marked
+ * fillFailed with NO fillFailureKinds entry: the kernel then falls back to its unclassified status,
+ * which claims nothing about what was written, and installLocalUserFormResume rewrites those lines
+ * of the receipt into an explicit "result unknown" status (rewriteTimedOutUserFormReceipt).
+ */
+function unknownOutcomeFillResult(values, submitAfterFill) {
+  const list = Array.isArray(values) ? values : [];
+  return {
+    outcomes: list.map((entry) => (
+      entry?.field?.target != null
+        ? { id: entry.field.id, filled: false, fillFailed: true }
+        : { id: entry.field.id, filled: false }
+    )),
+    ...(submitAfterFill === true ? { submit: { attempted: false } } : {}),
+  };
+}
+
+function userFormUnknownStatus(limitMs) {
+  const seconds = Math.round(limitMs / 1000);
+  return `RESULT UNKNOWN: the host stopped waiting for the box browser after ${seconds}s and could not cancel the fill, so this value may or may not have been written into the page (it can still land after this message). Do not assume either way`;
+}
+
+/**
+ * Rewrite the kernel's submit receipt for a fill the guard gave up on: the timed-out fields get a
+ * "result unknown" status instead of the unclassified failure, the submit line no longer claims
+ * nothing was submitted, and a note says how to find out. Status-only, never carries a value.
+ */
+export function rewriteTimedOutUserFormReceipt(prompt, unknown) {
+  if (typeof prompt !== 'string' || !unknown) return prompt;
+  const ids = new Set(unknown.fieldIds ?? []);
+  const status = userFormUnknownStatus(unknown.limitMs ?? DEFAULT_USER_FORM_FILL_TIMEOUT_MS);
+  const lines = prompt.split('\n').map((line) => {
+    if (!line.startsWith('- ') || !line.endsWith(`: ${KERNEL_FILL_FAILED_UNCLASSIFIED}`)) {
+      if (unknown.submitAfterFill === true && line.startsWith(KERNEL_SUBMIT_NOT_ATTEMPTED_PREFIX)) {
+        return 'You asked for submitAfterFill. Whether the host pressed Enter is UNKNOWN as well: the abandoned fill may still submit the page. Check the fresh snapshot before submitting anything yourself.]';
+      }
+      return line;
+    }
+    const id = line.slice(2, line.indexOf(' ('));
+    if (!ids.has(id)) return line;
+    return `${line.slice(0, line.length - KERNEL_FILL_FAILED_UNCLASSIFIED.length)}${status}`;
+  });
+  const note = 'FILL RESULT UNKNOWN: the host timed out waiting for the box browser. Fields marked RESULT UNKNOWN below may or may not hold the submitted value. '
+    + 'Before anything else take a fresh browser_snapshot (NOT a screenshot: a screenshot shows raw pixels of a secret that may now be in the page) and check those fields on the current page. '
+    + 'Only then decide: re-issue RequestUserForm for just the fields that are still empty, or hand the user the screen with request_box_help. Do not re-ask for a field the snapshot shows as already filled.';
+  const [first, ...rest] = lines;
+  return [first, note, ...rest].join('\n');
+}
+
+function takeUnknownFill(tm, agentId) {
+  const map = tm?.[USER_FORM_UNKNOWN_FILLS];
+  const entry = map?.get(agentId);
+  if (!entry) return undefined;
+  map.delete(agentId);
+  return Date.now() - entry.at <= USER_FORM_UNKNOWN_FILL_TTL_MS ? entry : undefined;
+}
 
 /**
  * Status-only ack prompt delivered to a local bot after the user submits a `secret-request` card.
@@ -1677,10 +1767,7 @@ export function installLocalUserFormPortGuard(tm, runtimeCtx, { timeoutMs } = {}
   if (!port || typeof port.fill !== 'function') return false;
   if (port[USER_FORM_PORT_GUARDED]) return true;
   const origFill = port.fill.bind(port);
-  const envTimeout = Number(process.env.ROKBOT_USER_FORM_FILL_TIMEOUT_MS);
-  const limitMs = Number.isFinite(timeoutMs) && timeoutMs > 0
-    ? timeoutMs
-    : (Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : DEFAULT_USER_FORM_FILL_TIMEOUT_MS);
+  const limitMs = resolveUserFormFillTimeoutMs(timeoutMs);
 
   port.fill = async (agentId, values, consentedHost, submitAfterFill) => {
     const list = Array.isArray(values) ? values : [];
@@ -1699,6 +1786,18 @@ export function installLocalUserFormPortGuard(tm, runtimeCtx, { timeoutMs } = {}
     }
     let timer;
     let timedOut = false;
+    const startedAt = Date.now();
+    const targetedCount = list.filter((entry) => entry?.field?.target != null).length;
+    // Timing only: agent id, field counts, duration and how it ended. Never a submitted value.
+    const logTiming = (outcome, result, level = 'info') => {
+      const outcomes = Array.isArray(result?.outcomes) ? result.outcomes : [];
+      const filled = outcomes.filter((o) => o?.filled === true).length;
+      const failed = outcomes.filter((o) => o?.fillFailed === true).length;
+      userFormLog(tm, `[rokbot:user-form] fill ${agentId}: fields=${list.length} targeted=${targetedCount} ${Date.now() - startedAt}ms timedOut=${outcome === 'timed_out'} outcome=${outcome}${result ? ` filled=${filled} failed=${failed}` : ''}`, level);
+    };
+    // The kernel's fill (UserFormService.fill) takes no ctx or signal and runs on the service's own
+    // root context, so it cannot be cancelled from here. Its protected driver ops cancel themselves
+    // after 120s; the guard only stops the card from hanging and lets the original finish alone.
     const fillPromise = Promise.resolve().then(() => origFill(agentId, values, consentedHost, submitAfterFill));
     const timeoutPromise = new Promise((resolveTimeout) => {
       timer = setTimeout(() => {
@@ -1710,11 +1809,26 @@ export function installLocalUserFormPortGuard(tm, runtimeCtx, { timeoutMs } = {}
     try {
       const result = await Promise.race([fillPromise, timeoutPromise]);
       if (timedOut) {
-        fillPromise.catch(() => {});
-        tm.hostLog?.(`[rokbot:user-form] fill timed out after ${limitMs}ms for ${agentId}; settling so the bot can resume`, 'warn');
-        return driverUnavailableFillResult(list, submitAfterFill, 'ensure_ready');
+        userFormLog(tm, `[rokbot:user-form] fill timed out after ${limitMs}ms for ${agentId}; settling so the bot can resume (result unknown, the fill keeps running)`, 'warn');
+        logTiming('timed_out', undefined, 'warn');
+        fillPromise.then(
+          (late) => logTiming('late_settled', late, 'warn'),
+          () => logTiming('late_failed', undefined, 'warn'),
+        );
+        userFormUnknownFills(tm).set(agentId, {
+          at: Date.now(),
+          limitMs,
+          submitAfterFill: submitAfterFill === true,
+          fieldIds: list.filter((entry) => entry?.field?.target != null).map((entry) => entry.field.id),
+        });
+        return unknownOutcomeFillResult(list, submitAfterFill);
       }
+      tm[USER_FORM_UNKNOWN_FILLS]?.delete(agentId);
+      logTiming('settled', result);
       return result;
+    } catch (error) {
+      logTiming('failed', undefined, 'warn');
+      throw error;
     } finally {
       clearTimeout(timer);
     }
@@ -1753,7 +1867,13 @@ export function installLocalUserFormResume(tm, runtimeCtx, { library } = {}) {
   if (!responses || typeof responses.wakeFormAuthor !== 'function') return false;
   if (responses.wakeFormAuthor[USER_FORM_RESUME_WRAPPED]) return true;
   const original = responses.wakeFormAuthor.bind(responses);
-  const wrapped = async (located, prompt) => {
+  const wrapped = async (located, rawPrompt) => {
+    let prompt = rawPrompt;
+    const fillAgentId = located?.memberAgentId ?? located?.session?.id;
+    if (typeof prompt === 'string' && prompt.startsWith('[The user submitted the form') && typeof fillAgentId === 'string') {
+      const unknown = takeUnknownFill(tm, fillAgentId);
+      if (unknown) prompt = rewriteTimedOutUserFormReceipt(prompt, unknown);
+    }
     if (located?.memberAgentId != null) return await original(located, prompt);
     const agentId = located?.session?.id;
     if (typeof agentId !== 'string' || !agentId || typeof prompt !== 'string' || !prompt.trim()) return;

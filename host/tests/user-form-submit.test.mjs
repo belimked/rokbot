@@ -29,7 +29,10 @@ test('local userForm port starts a form with a request id and reports no remap h
   assert.deepEqual(await port.remapTargets({ agentId: 'a1', targets: [] }), { kind: 'no_hold' });
 });
 
-test('installLocalUserFormPortGuard short-circuits non-targeted forms, unavailable boxes, and hung fills', async () => {
+test('installLocalUserFormPortGuard short-circuits non-targeted forms, unavailable boxes, and hung fills', async (t) => {
+  // The guard's timer is unref'd (it must not hold the Host open); keep the loop alive meanwhile.
+  const keepAlive = setInterval(() => {}, 1_000);
+  t.after(() => clearInterval(keepAlive));
   let fillCalls = 0;
   let boxMode = 'box';
   const tm = {
@@ -66,13 +69,14 @@ test('installLocalUserFormPortGuard short-circuits non-targeted forms, unavailab
   }
   assert.equal(fillCalls, 0);
 
-  // 3. Targeted form on an unreachable box times out cleanly with driver_unavailable.
+  // 3. Targeted form on an unreachable box times out with an unknown result, not driver_unavailable
+  //    (which would tell the bot nothing was written).
   boxMode = 'box';
   const timedOut = await tm.userFormPort.fill('a1', targeted, 'example.com', false);
   assert.equal(fillCalls, 1);
   assert.deepEqual(timedOut.outcomes, [{ id: 'email', filled: false, fillFailed: true }]);
-  assert.equal(timedOut.fillFailureKinds?.email, 'driver_unavailable');
-  assert.equal(timedOut.driverFailureStage, 'ensure_ready');
+  assert.equal(timedOut.fillFailureKinds, undefined);
+  assert.equal(timedOut.driverFailureStage, undefined);
 });
 
 const configuredSeed = process.env.ROKBOT_TEST_HOST_SEED || process.env.PROKBOT_TEST_HOST_SEED;

@@ -431,6 +431,69 @@ async function runBoxShellScript(ctx, shell, buildHostShellArgs, command, name =
   throw new Error(`Box transfer shell command failed (${detail})`);
 }
 
+const BROWSER_DRIVER_PATH_RE = /^\/tmp\/\.sand-browser\/driver-([0-9a-f]{16})\.mjs$/;
+const DRIVER_UPLOAD_CACHED = Symbol('rokbot.browserDriverUploadCached');
+
+/**
+ * Skip re-uploading the kernel's browser driver when the box already holds the same file.
+ *
+ * The kernel's createSandBrowserOpRunner uploads its ~300KB driver to
+ * /tmp/.sand-browser/driver-<sha256[0:16]>.mjs unconditionally, and UserFormService.fill builds a
+ * new runner per fill, so every secure-form submit re-sent it. The upload goes through
+ * LoopbackSandBox#uploadFile (HostBox and SharedDesktopSandBox only delegate to their inner box), so
+ * that method is wrapped on the class that defines it. For a driver path, one shell call hashes the
+ * file already on the box; the upload is skipped only when that hash equals the hash of the bytes
+ * being uploaded and their first 16 hex digits equal the name. Any error in the check uploads as
+ * before. The kernel still verifies the full sha256 before it runs the driver.
+ */
+export function installBrowserDriverUploadCache(classes, { buildHostShellArgs, shellExecutorResource, log } = {}) {
+  if (typeof buildHostShellArgs !== 'function' || !shellExecutorResource) return 0;
+  const write = log ?? (line => console.error(line));
+  let patched = 0;
+  for (const cls of classes ?? []) {
+    if (typeof cls !== 'function' || !cls.prototype) continue;
+    let owner = cls.prototype;
+    while (owner && !Object.hasOwn(owner, 'uploadFile')) owner = Object.getPrototypeOf(owner);
+    if (!owner || typeof owner.uploadFile !== 'function' || owner.uploadFile[DRIVER_UPLOAD_CACHED]) continue;
+    const upload = owner.uploadFile;
+    const wrapped = async function uploadFile(ctx, agentId, boxPath, data, ...rest) {
+      const match = typeof boxPath === 'string' ? BROWSER_DRIVER_PATH_RE.exec(boxPath) : null;
+      if (!match) return await upload.call(this, ctx, agentId, boxPath, data, ...rest);
+      const started = Date.now();
+      let reason = 'absent';
+      try {
+        const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+        const digest = createHash('sha256').update(bytes).digest('hex');
+        if (digest.slice(0, 16) !== match[1]) {
+          reason = 'name_mismatch';
+        } else {
+          const connection = await this.ensureReady(ctx, agentId);
+          const shell = connection?.remoteAccessor?.get(shellExecutorResource);
+          if (!shell) throw new Error('box shell unavailable');
+          const path = quote(boxPath);
+          const out = await runBoxShellScript(ctx, shell, buildHostShellArgs,
+            `if [ -f ${path} ] && [ ! -L ${path} ]; then sha256sum -- ${path}; fi`, 'bash');
+          const onBox = String(out?.stdout ?? '').trim().split(/\s+/)[0] ?? '';
+          if (onBox === digest) {
+            write(`[rokbot:box-driver] driver ${match[1]} already on box, upload skipped (${Date.now() - started}ms)`);
+            return;
+          }
+          reason = onBox ? 'differs' : 'absent';
+        }
+      } catch (error) {
+        if (ctx?.signal?.aborted) throw error;
+        reason = `check_failed: ${error?.message ?? error}`;
+      }
+      await upload.call(this, ctx, agentId, boxPath, data, ...rest);
+      write(`[rokbot:box-driver] driver ${match[1]} uploaded (${reason}, ${Date.now() - started}ms)`);
+    };
+    wrapped[DRIVER_UPLOAD_CACHED] = true;
+    owner.uploadFile = wrapped;
+    patched += 1;
+  }
+  return patched;
+}
+
 async function uploadStreamViaExecDaemon({
   ctx,
   box,
@@ -856,6 +919,11 @@ export function installRemoteBoxAdapter(bindings, original, env = process.env, e
   const { shellExecutorResource, writeExecutorResource, WriteArgs, BoxFileUnreadableError } = original;
   const host = (env.ROKBOT_BOX_HOST ?? env.GROKBOT_BOX_HOST)?.trim();
   const maxDownloadBytes = resolveMaxTransferBytes(env);
+  // Both modes: the kernel's user-form fill re-sends the browser driver on every fill.
+  installBrowserDriverUploadCache(
+    [LoopbackSandBox, original?.LoopbackSandBox, ...(Array.isArray(extraLoopbackClasses) ? extraLoopbackClasses : [])],
+    { buildHostShellArgs, shellExecutorResource },
+  );
 
   if (!host) {
     if (LoopbackSandBox && typeof LoopbackSandBox.prototype === 'object') {
