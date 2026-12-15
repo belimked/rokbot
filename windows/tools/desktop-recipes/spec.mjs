@@ -238,8 +238,12 @@ export function localExecDaemonEntry(version) {
   };
 }
 
+// The Bot office (extensions/office.js) ships in these clients only, for now.
+export const OFFICE_TARGETS = Object.freeze(['windows', 'mac']);
+
 export function specForTarget(target = 'windows') {
   const { chunks } = targetMeta(target);
+  const office = OFFICE_TARGETS.includes(target);
   const coordinatorEntry = target === 'mac'
     ? {
         path: 'dist/node-agent-coordinator/local-browser.cjs', source: 'dist/node-agent-coordinator/main.cjs',
@@ -281,6 +285,7 @@ export function specForTarget(target = 'windows') {
     { path: asset('rok-usage-format.js'), source: null, edits: [{ append: usageFormat() }] },
     { path: asset('rok-usage-charts.js'), source: null, edits: [{ append: usageCharts() }] },
     { path: asset('rok-usage-dashboard.js'), source: null, edits: [{ append: usageDashboard() }] },
+    ...(office ? [{ path: asset('rok-office-engine.js'), source: null, edits: [{ append: extension('office-engine.js') }] }] : []),
 
     // No crash reports leave the local client; realtime voice calls go to the Host relay
     // (host/server/voice-session.mjs) and play through a native-rate AudioContext.
@@ -432,7 +437,7 @@ export function specForTarget(target = 'windows') {
     edit(chunks.eagerApp, [
       { prepend: I18N },
       { replace: 'let f;e[5]===Symbol.for(`react.memo_cache_sentinel`)?(f=(0,Q.jsx)(bFn,{}),e[5]=f):f=e[5];',
-        text: 'let f=(0,Q.jsxs)(Q.Fragment,{children:[(0,Q.jsx)(bFn,{}),(0,Q.jsx)(RokNeedsModelBanner,{}),(0,Q.jsx)(RokModelConfigHost,{}),(0,Q.jsx)(RokBatchImageHost,{}),(0,Q.jsx)(RokCanvasStageHost,{})]});' },
+        text: 'let f=(0,Q.jsxs)(Q.Fragment,{children:[(0,Q.jsx)(bFn,{}),(0,Q.jsx)(RokNeedsModelBanner,{}),(0,Q.jsx)(RokModelConfigHost,{}),(0,Q.jsx)(RokBatchImageHost,{}),(0,Q.jsx)(RokCanvasStageHost,{})' + (office ? ',(0,Q.jsx)(RokOfficeHost,{})' : '') + ']});' },
       // Canvases (extensions/canvas.js): a RokBot canvas link (`/canvas/app/<id>`) is an ordinary
       // link to the link classifier, and the link component draws it as a canvas card that opens
       // the canvas inside the app; Bot details list the Bot's canvases after its routines.
@@ -470,7 +475,7 @@ export function specForTarget(target = 'windows') {
       // two lists cannot drift apart. The generated groups are sections the user cannot rename or
       // delete, and open cards also mark a row.
       { replace: 'let{visibleAgents:re,hiddenAgents:ie}=ne,ae;',
-        text: 'let{visibleAgents:re,hiddenAgents:ie}=ne,ae;({visibleAgents:re,sidebarSections:A,setSectionCollapsed:P,editSections:j}=RokUseArrangedSidebar({visibleAgents:re,sidebarSections:A,setSectionCollapsed:P,editSections:j}));' },
+        text: 'let{visibleAgents:re,hiddenAgents:ie}=ne,ae;({visibleAgents:re,sidebarSections:A,setSectionCollapsed:P,editSections:j}=RokUseArrangedSidebar({visibleAgents:re,sidebarSections:A,setSectionCollapsed:P,editSections:j}));' + (office ? 'RokUseOfficeFeed(n,i);' : '') },
       { replace: 'function XDe(e,t){let n=null;return e.awaitingUserResponse==null?',
         text: 'function XDe(e,t){let n=null;return e.awaitingUserResponse==null&&e.pendingAction==null?' },
       // The wind chime toggle sits left of Search in the list header (Web phones: left of the
@@ -503,6 +508,14 @@ export function specForTarget(target = 'windows') {
       { append: `\n${listGroupsSource}\n${extension('list-arrangement.js')}` },
       { append: extension('batch-image-download.js') },
       { append: extension('canvas.js') },
+      // The Bot office (extensions/office.js; macOS and Windows): the header button after "+", and
+      // closing the office whenever the app itself opens a conversation or the new chat composer.
+      ...(office ? [
+        { insertAfter: 'icon:`plus`,style:B5.newButton})})', text: ',(0,Q.jsx)(RokOfficeButton,{})' },
+        { replace: '(ut=()=>{y(`workspace`),g(),lt(),fe()}', text: '(ut=()=>{rokOfficeStore().close(),y(`workspace`),g(),lt(),fe()}' },
+        { insertAfter: 'closeNewChat:fe,isLauncherOpen:pe}=ce,me=f.desktopWindow,he;', text: 'RokUseOfficeYield(le);' },
+        { append: extension('office.js') },
+      ] : []),
       { append: extension('settings-links.js') },
     ]),
 

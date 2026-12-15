@@ -363,7 +363,7 @@ test('macOS 1.7.0 supported.json & recipes/manifest.json match verified digests 
 
   const recipesDir = path.join(macPatchDir, 'recipes');
   const manifest = JSON.parse(await readFile(path.join(recipesDir, 'manifest.json'), 'utf8'));
-  assert.equal(manifest.files.length, 21);
+  assert.equal(manifest.files.length, 22);
   const entry012 = manifest.files.find(entry => entry.recipe === '012.gbp.gz');
   assert.ok(entry012);
   assert.equal(entry012.path, 'dist/renderer/assets/chunk-view-BxLgpU7p.js');

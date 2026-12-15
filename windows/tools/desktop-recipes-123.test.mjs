@@ -5,7 +5,7 @@ import test from 'node:test';
 import { gunzipSync } from 'node:zlib';
 import { applyByteRecipe } from '../../mac/patchers/desktop/release-recipes.mjs';
 import { buildRecipe, deterministicGzip, resolveTargets } from './desktop-recipes/build.mjs';
-import { SPEC, TARGETS, specForTarget, targetMeta } from './desktop-recipes/spec.mjs';
+import { OFFICE_TARGETS, SPEC, TARGETS, specForTarget, targetMeta } from './desktop-recipes/spec.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const extensionsUrl = new URL('./desktop-recipes/extensions/', import.meta.url);
@@ -70,7 +70,8 @@ for (const target of ['windows', 'mac', 'linux-x64', 'linux-arm64']) {
     for (const name of extNames) {
       const source = await readFile(new URL(name, extensionsUrl));
       const carriers = committed.filter(({ recipe }) => addedBytes(recipe).includes(source));
-      assert.equal(carriers.length, 1, `${target}: ${name} must be included verbatim in exactly one recipe`);
+      const expected = name.startsWith('office') && !OFFICE_TARGETS.includes(target) ? 0 : 1;
+      assert.equal(carriers.length, expected, `${target}: ${name} must be included verbatim in ${expected} recipe(s)`);
     }
 
     const updateEntry = committed.find(({ entry }) => entry.path.endsWith(meta.chunks.updateView));

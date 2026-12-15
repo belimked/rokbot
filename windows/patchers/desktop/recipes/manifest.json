@@ -132,9 +132,9 @@
       "source": "dist/renderer/assets/index.eager-app-BDcuaw5P.js",
       "newFile": false,
       "recipe": "014.gbp.gz",
-      "sha256": "6055b755f80165227767d792e14ef920836cc937d77199b3108e86cfc7d927d1",
-      "targetBytes": 3738275,
-      "addedBytes": 125526
+      "sha256": "b26b73995ac91af0afaa27f1e4e15648741c25834e18e38ae3bb85a66488465a",
+      "targetBytes": 3778240,
+      "addedBytes": 165491
     },
     {
       "path": "dist/renderer/assets/index.eager-common-Cl8fOArH.js",
@@ -155,10 +155,19 @@
       "addedBytes": 60042
     },
     {
-      "path": "dist/renderer/assets/rok-usage-charts.js",
+      "path": "dist/renderer/assets/rok-office-engine.js",
       "source": null,
       "newFile": true,
       "recipe": "017.gbp.gz",
+      "sha256": "8bf7e3cbebd631d47c97066fb211bcfd57b86ce58a9df12f8576acc9aee0290c",
+      "targetBytes": 62345,
+      "addedBytes": 62345
+    },
+    {
+      "path": "dist/renderer/assets/rok-usage-charts.js",
+      "source": null,
+      "newFile": true,
+      "recipe": "018.gbp.gz",
       "sha256": "8d60240069295a64163194d0570f9e5e88c61c63843f169a56a44ab5b6fa76e7",
       "targetBytes": 27541,
       "addedBytes": 27541
@@ -167,7 +176,7 @@
       "path": "dist/renderer/assets/rok-usage-dashboard.js",
       "source": null,
       "newFile": true,
-      "recipe": "018.gbp.gz",
+      "recipe": "019.gbp.gz",
       "sha256": "131b92fdb334f60fede194c26bf02c604d07bb8298abfe945d2e045fbe0b1f08",
       "targetBytes": 113538,
       "addedBytes": 113538
@@ -176,7 +185,7 @@
       "path": "dist/renderer/assets/rok-usage-format.js",
       "source": null,
       "newFile": true,
-      "recipe": "019.gbp.gz",
+      "recipe": "020.gbp.gz",
       "sha256": "3da0beab3daad0e7b4077051f6f0e8c6ee51fc02adfee2c9269f41cccf9214f5",
       "targetBytes": 2930,
       "addedBytes": 2930
@@ -185,7 +194,7 @@
       "path": "dist/renderer/index.html",
       "source": "dist/renderer/index.html",
       "newFile": false,
-      "recipe": "020.gbp.gz",
+      "recipe": "021.gbp.gz",
       "sha256": "e8a01c806429c36dbc580ce66d9d2eba7b9ba40f241c934ad36bb645bf256933",
       "targetBytes": 9819,
       "addedBytes": 0
