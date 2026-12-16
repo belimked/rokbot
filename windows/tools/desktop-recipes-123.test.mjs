@@ -70,7 +70,8 @@ for (const target of ['windows', 'mac', 'linux-x64', 'linux-arm64']) {
     for (const name of extNames) {
       const source = await readFile(new URL(name, extensionsUrl));
       const carriers = committed.filter(({ recipe }) => addedBytes(recipe).includes(source));
-      const expected = name.startsWith('office') && !OFFICE_TARGETS.includes(target) ? 0 : 1;
+      const inOffice = OFFICE_TARGETS.includes(target);
+      const expected = name.startsWith('office') ? Number(inOffice) : name === 'list-mode-button.js' ? Number(!inOffice) : 1;
       assert.equal(carriers.length, expected, `${target}: ${name} must be included verbatim in ${expected} recipe(s)`);
     }
 
@@ -129,10 +130,10 @@ for (const target of ['windows', 'mac', 'linux-x64', 'linux-arm64']) {
     assert.match(eagerAdded, /rokListIsGroupId\(n\.id\)/);
     assert.match(eagerAdded, /e\.pendingAction==null/);
     assert.match(eagerAdded, /function rokArrangeAgents\(/);
-    // The bell toggle left of Search, and generated groups without menu or drag.
-    assert.match(eagerAdded, /\(0,Q\.jsx\)\(RokListModeButton,\{\}\),/);
-    assert.match(eagerAdded, /function RokListModeButton\(/);
-    assert.match(eagerAdded, /function RokBellGlyph\(/);
+    // The bell toggle left of Search is in the Linux list header only.
+    assert.equal(/\(0,Q\.jsx\)\(RokListModeButton,\{\}\),/.test(eagerAdded), !OFFICE_TARGETS.includes(target));
+    assert.equal(/function RokListModeButton\(/.test(eagerAdded), !OFFICE_TARGETS.includes(target));
+    // Generated groups without menu or drag.
     assert.match(eagerAdded, /rokListIsGroupId\(n\.id\)\?null:/);
     assert.match(eagerAdded, /disabled:rokListIsGroupId\(n\.id\)/);
     assert.match(eagerAdded, /\|\|rokListIsGroupId\(n\.id\)/);

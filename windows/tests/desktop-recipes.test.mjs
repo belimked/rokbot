@@ -46,7 +46,8 @@ test('the committed Windows recipes are the spec entries in path order', async (
 });
 
 test('every extension source is carried verbatim by a recipe', async () => {
-  const names = await readdir(extensions);
+  // The list order button is in the Linux clients only.
+  const names = (await readdir(extensions)).filter(name => name !== 'list-mode-button.js');
   assert.ok(names.length > 0);
   for (const name of names) {
     const source = await readFile(new URL(name, extensions));

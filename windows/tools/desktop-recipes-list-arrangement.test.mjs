@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const extDir = new URL('./desktop-recipes/extensions/', import.meta.url);
 // The extension is appended right after the shared grouping module (spec.mjs), in one scope.
 const groups = await readFile(new URL('../../mac/clients/desktop/list-groups.cjs', import.meta.url), 'utf8');
-const source = `${groups}\n${await readFile(new URL('list-arrangement.js', extDir), 'utf8')}`;
+const source = `${groups}\n${await readFile(new URL('list-arrangement.js', extDir), 'utf8')}\n${await readFile(new URL('list-mode-button.js', extDir), 'utf8')}`;
 const generalPane = (await readFile(new URL('general-pane.js', extDir), 'utf8')).replace(/export \{[^}]+\};?/g, '')
   .replaceAll('import.meta.url', JSON.stringify(new URL('module.js', extDir).href));
 

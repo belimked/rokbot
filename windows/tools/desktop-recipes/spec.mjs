@@ -478,10 +478,10 @@ export function specForTarget(target = 'windows') {
         text: 'let{visibleAgents:re,hiddenAgents:ie}=ne,ae;({visibleAgents:re,sidebarSections:A,setSectionCollapsed:P,editSections:j}=RokUseArrangedSidebar({visibleAgents:re,sidebarSections:A,setSectionCollapsed:P,editSections:j}));' + (office ? 'RokUseOfficeFeed(n,i);' : '') },
       { replace: 'function XDe(e,t){let n=null;return e.awaitingUserResponse==null?',
         text: 'function XDe(e,t){let n=null;return e.awaitingUserResponse==null&&e.pendingAction==null?' },
-      // The wind chime toggle sits left of Search in the list header (Web phones: left of the
-      // Search field, web/client/android.css).
-      { replace: ':null,m,p,f==null?(0,Q.jsx)(Ym,{content:_({id:`2hjDEV`})',
-        text: ':null,(0,Q.jsx)(RokListModeButton,{}),m,p,f==null?(0,Q.jsx)(Ym,{content:_({id:`2hjDEV`})' },
+      // The list order button in the list header (Linux only; the other clients keep the setting in
+      // Settings > General > Chat list).
+      ...(office ? [] : [{ replace: ':null,m,p,f==null?(0,Q.jsx)(Ym,{content:_({id:`2hjDEV`})',
+        text: ':null,(0,Q.jsx)(RokListModeButton,{}),m,p,f==null?(0,Q.jsx)(Ym,{content:_({id:`2hjDEV`})' }]),
       // A generated group has no section menu: it cannot be renamed, moved or deleted.
       { replace: 'Ae=(0,Q.jsxs)(Nm,{children:[de,ke]})', text: 'Ae=(0,Q.jsxs)(Nm,{children:[de,rokListIsGroupId(n.id)?null:ke]})' },
       // It is neither dragged (only the drag listeners are left off, so the header stays an
@@ -505,13 +505,13 @@ export function specForTarget(target = 'windows') {
       { replace: 'function _S({id:e},t,n){let r=rhe(e);return gS(hS(r,n),{focusSetting:{anchor:r,arrival:t}})}',
         text: 'function _S({id:e},t,n){let rokO=rokPrepareSettingsOpen(e,n);if(rokO!=null)return gS(rokO.tab,{focusSetting:{anchor:rokO.anchor,arrival:t}});let r=rhe(e);return gS(hS(r,n),{focusSetting:{anchor:r,arrival:t}})}' },
       { append: extension('eager-app.js') },
-      { append: `\n${listGroupsSource}\n${extension('list-arrangement.js')}` },
+      { append: `\n${listGroupsSource}\n${extension('list-arrangement.js')}${office ? '' : `\n${extension('list-mode-button.js')}`}` },
       { append: extension('batch-image-download.js') },
       { append: extension('canvas.js') },
       // The Bot office (extensions/office.js; macOS and Windows): the header button after "+", and
       // closing the office whenever the app itself opens a conversation or the new chat composer.
       ...(office ? [
-        { insertAfter: 'icon:`plus`,style:B5.newButton})})', text: ',(0,Q.jsx)(RokOfficeButton,{})' },
+        { insertAfter: 'icon:`plus`,style:B5.newButton})})', text: ',(0,Q.jsx)(RokOfficeButton,{onCreateBot:f==null?h:f.onCreateBot})' },
         { replace: '(ut=()=>{y(`workspace`),g(),lt(),fe()}', text: '(ut=()=>{rokOfficeStore().close(),y(`workspace`),g(),lt(),fe()}' },
         { insertAfter: 'closeNewChat:fe,isLauncherOpen:pe}=ce,me=f.desktopWindow,he;', text: 'RokUseOfficeYield(le);' },
         { append: extension('office.js') },

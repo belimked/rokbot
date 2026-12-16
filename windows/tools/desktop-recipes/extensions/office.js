@@ -124,16 +124,16 @@ function rokOfficeParse(raw) {
     if (ROK_OFFICE_CLOTHES.some(item => item[0] === outfit?.cloth)) kept.cloth = outfit.cloth;
     if (Object.keys(kept).length) outfits[id] = kept;
   }
-  return { outfits, seen: Array.isArray(value?.seen) ? value.seen.filter(id => typeof id === 'string') : null };
+  return { outfits, seen: Array.isArray(value?.seen) ? value.seen.filter(id => typeof id === 'string') : null, folded: value?.folded === true };
 }
 
 /** One office per window: whether it is open, the room and Bot shown, the roster and saved choices. */
 function rokCreateOfficeStore(storage) {
   const listeners = new Set(), saved = rokOfficeParse(storage?.getItem?.(ROK_OFFICE_STORAGE_KEY));
-  let state = { open: false, room: 'office', focus: null, night: null, agents: [], outfits: saved.outfits, arriving: [] };
-  let seen = saved.seen, select = null;
+  let state = { open: false, room: 'office', focus: null, night: null, folded: saved.folded, agents: [], outfits: saved.outfits, arriving: [] };
+  let seen = saved.seen, select = null, create = null;
   const set = patch => { state = { ...state, ...patch }; for (const listener of [...listeners]) listener(); };
-  const save = () => { try { storage?.setItem?.(ROK_OFFICE_STORAGE_KEY, JSON.stringify({ outfits: state.outfits, seen: seen ?? [] })); } catch {} };
+  const save = () => { try { storage?.setItem?.(ROK_OFFICE_STORAGE_KEY, JSON.stringify({ outfits: state.outfits, seen, folded: state.folded })); } catch {} };
   // Bots added since the office was last open walk in through the lift; the first visit has none.
   const greet = () => {
     const ids = state.agents.filter(agent => agent.isGroup !== true).map(agent => agent.id);
@@ -159,6 +159,10 @@ function rokCreateOfficeStore(storage) {
     show(room) { set({ room, focus: null }); },
     focus(id) { set({ focus: id }); },
     setNight(night) { set({ night }); },
+    // Folding the list only concerns the open office; the choice is kept for the next visit.
+    fold(folded) { set({ folded }); save(); },
+    onCreate(createBot) { create = createBot; },
+    create() { create?.('sidebar'); },
     dress(id, outfit) { set({ outfits: { ...state.outfits, [id]: { ...state.outfits[id], ...outfit } } }); save(); },
     openChat(id) { store.close(); select?.(id); },
   };
@@ -201,17 +205,22 @@ const ROK_OFFICE_ICONS = {
   bot: 'M12 3v3M6 6h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM9 10v3M15 10v3M8 21h8',
   moon: 'M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z',
   sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4',
+  list: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM9 4v16', plus: 'M12 5v14M5 12h14',
   close: 'M6 6l12 12M18 6L6 18', back: 'M15 6l-6 6 6 6', next: 'M9 6l6 6-6 6', send: 'M12 19V5M6 11l6-6 6 6',
 };
 
-// The header button, after "+" (the group button of group-create.cjs sits between them).
-function RokOfficeButton() {
+const ROK_OFFICE_ICON_CLASS = 'sand-kit-icon sand-3nfvp2 sand-6s0dn4 sand-l56j7k sand-2lah0s sand-1heor9g sand-w4jnvo sand-1qx5ct2';
+
+// The header button, after "+" (the group button of group-create.cjs sits between them). The
+// office adds Bots with the same call as "+".
+function RokOfficeButton({ onCreateBot }) {
   const state = RokUseOffice();
+  Z.useEffect(() => { rokOfficeStore().onCreate(onCreateBot); }, [onCreateBot]);
   if (!rokOfficeAvailable()) return null;
   const label = state.open ? rokOfficeText('回到聊天', 'Back to chat') : rokOfficeText('机器人办公室', 'Bot office');
   return Q.jsx(Ym, { content: label, children: Q.jsx(Wf, { 'aria-label': rokOfficeText('机器人办公室', 'Bot office'), 'aria-pressed': state.open, isSelected: state.open,
     className: 'rokbot-office-toggle', onClick: () => rokOfficeStore().toggle(), style: B5.newButton,
-    glyph: Q.jsx('span', { 'aria-hidden': true, className: ROK_LIST_ICON_CLASS, 'data-size': 'lg', children: rokOfficeIcon(ROK_OFFICE_ICONS.bot, { size: 16, width: 2 }) }) }) });
+    glyph: Q.jsx('span', { 'aria-hidden': true, className: ROK_OFFICE_ICON_CLASS, 'data-size': 'lg', children: rokOfficeIcon(ROK_OFFICE_ICONS.bot, { size: 16, width: 2 }) }) }) });
 }
 
 // The window buttons of the Windows client are an opaque 51 px block in the theme's background
@@ -233,8 +242,10 @@ const ROK_OFFICE_CSS = `
 .rok-of__bot[data-status="busy"] .rok-of__pill{background:#1668d8;color:#fff}
 .rok-of__bot[data-status="wait"] .rok-of__pill{background:#ffab2e;color:#2a1600}
 .rok-of__hit{position:absolute;left:50%;top:26px;width:60px;height:80px;margin-left:-30px}
-.rok-of__head{position:absolute;left:24px;top:20px;display:flex;flex-direction:column;gap:4px}
-.rok-of__head h1{margin:0;font-size:22px;line-height:30px;font-weight:600}
+.rok-of__lead{position:absolute;left:16px;top:14px;display:flex;align-items:center;gap:12px}
+.rok-of__lead h1{margin:0;font-size:22px;line-height:30px;font-weight:600}
+.rok-of--mac.rok-of--wide .rok-of__lead{left:88px}
+.rok-of__head{position:absolute;left:24px;top:62px;display:flex;flex-direction:column;gap:4px}
 .rok-of__head p{margin:0;font-size:13px;color:var(--of-mut)}
 .rok-of__rooms{display:flex;flex-direction:column;gap:2px;width:168px;margin:8px 0 0 -12px}
 .rok-of__rooms button{display:flex;align-items:center;justify-content:space-between;height:34px;padding:0 12px;border:0;border-radius:17px;background:transparent;text-align:left}
@@ -246,9 +257,12 @@ const ROK_OFFICE_CSS = `
 .rok-of--windows .rok-of__drag{height:52px}
 .rok-of--bar .rok-of__drag{background:#fcfcfc}
 .rok-of--bar[data-night="false"] .rok-of__drag{background:#121212}
-.rok-of--bar .rok-of__head{top:66px}
-.rok-of--bar .rok-of__back{top:62px}
+.rok-of--bar .rok-of__lead{top:60px}
+.rok-of--bar .rok-of__head{top:108px}
 .rok-of__round{display:grid;place-items:center;width:40px;height:40px;padding:0;border-radius:50%;border:1px solid var(--of-line);background:var(--of-card)}
+.rok-of .rok-of__add{display:flex;align-items:center;gap:6px;height:40px;padding:0 16px 0 12px;border:0;border-radius:20px;background:var(--of-btn);color:var(--of-on);font-weight:600}
+.rok-of--small .rok-of__add{width:40px;padding:0;justify-content:center}
+.rok-of--small .rok-of__add span{display:none}
 .rok-of__usage{position:absolute;left:24px;bottom:22px;display:flex;gap:26px}
 .rok-of__num{display:flex;flex-direction:column;gap:1px}
 .rok-of__num b{font-size:18px;line-height:24px;font-weight:600}
@@ -261,7 +275,7 @@ const ROK_OFFICE_CSS = `
 .rok-of__waits i{flex:none;width:8px;height:8px;border-radius:50%;background:#f08a00}
 .rok-of__waits span{flex:1;min-width:0;display:flex;flex-direction:column}
 .rok-of__waits small{font-size:12px;color:var(--of-mut)}
-.rok-of__back{position:absolute;left:18px;top:14px;display:flex;align-items:center;gap:4px;height:40px;padding:0 16px 0 10px;border:1px solid var(--of-line);border-radius:20px;background:var(--of-card)}
+.rok-of__back{display:flex;align-items:center;gap:4px;height:40px;padding:0 16px 0 10px;border:1px solid var(--of-line);border-radius:20px;background:var(--of-card)}
 .rok-of__panel{position:absolute;right:14px;top:14px;bottom:14px;width:348px;max-width:calc(100% - 28px);display:flex;flex-direction:column;border-radius:20px;border:1px solid var(--of-line);background:var(--of-card);overflow:hidden}
 .rok-of--windows .rok-of__panel{top:60px}
 .rok-of__face{position:relative;flex:none;height:168px;display:flex;align-items:flex-end;justify-content:center}
@@ -295,7 +309,7 @@ const ROK_OFFICE_CSS = `
 .rok-of--small .rok-of__usage{display:none}
 .rok-of--small .rok-of__waits{width:230px}
 html[data-rok-office] [data-needs-model-banner]{display:none!important}
-html[data-rok-office] .sand-chat,html[data-rok-office] #sand-conversation-details{visibility:hidden}
+html[data-rok-office="wide"] .sand-agents-sidebar,html[data-rok-office] .sand-chat,html[data-rok-office] #sand-conversation-details{visibility:hidden}
 `;
 
 function rokOfficeInstallCss() {
@@ -307,11 +321,11 @@ function rokOfficeInstallCss() {
   (doc.head ?? doc.documentElement).appendChild(style);
 }
 
-/** The conversation area: everything right of the list, following its width and folding. */
-function RokUseOfficeArea() {
+/** The conversation area: everything right of the list, following its width; all of it when folded. */
+function RokUseOfficeArea(folded) {
   const read = () => {
     const list = globalThis.document?.querySelector('.sand-agents-sidebar')?.getBoundingClientRect();
-    const left = list && list.width > 0 ? Math.max(0, Math.round(list.right)) : 0;
+    const left = !folded && list && list.width > 0 ? Math.max(0, Math.round(list.right)) : 0;
     return { left, width: globalThis.innerWidth - left };
   };
   const [area, setArea] = Z.useState(read);
@@ -324,7 +338,7 @@ function RokUseOfficeArea() {
     globalThis.addEventListener('resize', update);
     update();
     return () => { observer.disconnect(); globalThis.removeEventListener('resize', update); };
-  }, []);
+  }, [folded]);
   return area;
 }
 
@@ -363,7 +377,7 @@ function RokOfficeHost() {
 const rokOfficeEngine = () => (globalThis.__rokOfficeEngine ??= import('./rok-office-engine.js').catch(error => { globalThis.__rokOfficeEngine = null; throw error; }));
 
 function RokOffice({ state }) {
-  const store = rokOfficeStore(), area = RokUseOfficeArea(), theme = RokUseOfficeTheme(), usage = RokUseOfficeUsage();
+  const store = rokOfficeStore(), area = RokUseOfficeArea(state.folded), theme = RokUseOfficeTheme(), usage = RokUseOfficeUsage();
   const [engine, setEngine] = Z.useState(null), [failed, setFailed] = Z.useState(false);
   const canvas = Z.useRef(null), layer = Z.useRef(null), running = Z.useRef(null), root = Z.useRef(null);
   const night = state.night ?? theme === 'dark';
@@ -373,11 +387,15 @@ function RokOffice({ state }) {
   Z.useEffect(() => {
     let alive = true;
     rokOfficeEngine().then(module => { if (alive) setEngine(module); }, () => { if (alive) setFailed(true); });
-    const html = globalThis.document.documentElement;
-    html.setAttribute('data-rok-office', '');
     root.current?.focus();
-    return () => { alive = false; html.removeAttribute('data-rok-office'); };
+    return () => { alive = false; };
   }, []);
+  // The folded list keeps its place under the office, so leaving brings it back as it was.
+  Z.useLayoutEffect(() => {
+    const html = globalThis.document.documentElement;
+    html.setAttribute('data-rok-office', state.folded ? 'wide' : '');
+    return () => html.removeAttribute('data-rok-office');
+  }, [state.folded]);
 
   // Seats go by creation, so the order of the list never moves anyone.
   const layout = Z.useMemo(() => {
@@ -445,10 +463,11 @@ function RokOffice({ state }) {
   const summary = !bots.length ? rokOfficeText('还没有机器人', 'No Bots yet')
     : [busy ? rokOfficeText(`${busy} 个在忙`, `${busy} working`) : null, waiting.length ? rokOfficeText(`${waiting.length} 个等你`, `${waiting.length} waiting for you`) : null,
       count('idle') ? rokOfficeText(`${count('idle')} 个空闲`, `${count('idle')} idle`) : null].filter(Boolean).join(rokOfficeText('，', ', '));
+  const foldLabel = state.folded ? rokOfficeText('展开列表', 'Show the list') : rokOfficeText('收起列表', 'Hide the list'), addLabel = rokOfficeText('添加机器人', 'Add Bot');
   const roomName = id => { const entry = ROK_OFFICE_ROOMS.find(item => item[0] === id); return rokOfficeText(entry[1], entry[2]); };
   const inRoom = id => (layout ? [...layout.places.values()].filter(item => item.room === id).length : 0);
 
-  return rokOfficeEl('section', { ref: root, tabIndex: -1, className: `rok-of${windows ? ` rok-of--windows${night === (theme === 'dark') ? '' : ' rok-of--bar'}` : ''}${compact ? ' rok-of--small' : ''}`, 'data-night': night,
+  return rokOfficeEl('section', { ref: root, tabIndex: -1, className: `rok-of${windows ? ` rok-of--windows${night === (theme === 'dark') ? '' : ' rok-of--bar'}` : ' rok-of--mac'}${state.folded ? ' rok-of--wide' : ''}${compact ? ' rok-of--small' : ''}`, 'data-night': night,
     'aria-label': rokOfficeText('机器人办公室', 'Bot office'), style: { left: area.left, outline: 'none' } },
     rokOfficeEl('canvas', { ref: canvas, className: 'rok-of__canvas', role: 'img', 'aria-label': roomName(room) }),
     rokOfficeEl('div', { className: 'rok-of__drag' }),
@@ -461,12 +480,17 @@ function RokOffice({ state }) {
         rokOfficeEl('span', { className: 'rok-of__pill' }, rokOfficeEl('b', null, rokOfficeCut(name, 14)), task ? rokOfficeEl('span', null, task) : null),
         rokOfficeEl('span', { className: 'rok-of__hit', 'aria-hidden': true }));
     })),
+    rokOfficeEl('div', { className: 'rok-of__lead' },
+      rokOfficeEl('button', { type: 'button', className: 'rok-of__round', 'aria-expanded': !state.folded, onClick: () => store.fold(!state.folded), title: foldLabel, 'aria-label': foldLabel }, rokOfficeIcon(ROK_OFFICE_ICONS.list)),
+      focused ? rokOfficeEl('button', { type: 'button', className: 'rok-of__back', onClick: () => store.focus(null) }, rokOfficeIcon(ROK_OFFICE_ICONS.back), rokOfficeText('看全景', 'Whole room'))
+        : rokOfficeEl('h1', null, roomName(room))),
     focused ? null : rokOfficeEl('div', { className: 'rok-of__head' },
-      rokOfficeEl('h1', null, roomName(room)), rokOfficeEl('p', null, summary),
+      rokOfficeEl('p', null, summary),
       rokOfficeEl('nav', { className: 'rok-of__rooms', 'aria-label': rokOfficeText('场所', 'Rooms') }, ROK_OFFICE_ROOMS.map(([id]) =>
         rokOfficeEl('button', { key: id, type: 'button', 'aria-pressed': id === room, onClick: () => store.show(id) }, rokOfficeEl('span', null, roomName(id)), rokOfficeEl('span', null, inRoom(id))))),
       layout?.hidden.length ? rokOfficeEl('p', null, rokOfficeText(`另有 ${layout.hidden.length} 个没有座位，可在左侧列表打开`, `${layout.hidden.length} more without a seat; open them from the list`)) : null),
     focused ? null : rokOfficeEl('div', { className: 'rok-of__tools' },
+      rokOfficeEl('button', { type: 'button', className: 'rok-of__add', onClick: () => store.create(), title: addLabel, 'aria-label': addLabel }, rokOfficeIcon(ROK_OFFICE_ICONS.plus), rokOfficeEl('span', null, addLabel)),
       rokOfficeEl('button', { type: 'button', className: 'rok-of__round', onClick: () => store.setNight(!night), 'aria-label': night ? rokOfficeText('切换到白天', 'Switch to day') : rokOfficeText('切换到夜晚', 'Switch to night') },
         rokOfficeIcon(night ? ROK_OFFICE_ICONS.sun : ROK_OFFICE_ICONS.moon)),
       rokOfficeEl('button', { type: 'button', className: 'rok-of__round', onClick: () => store.close(), 'aria-label': rokOfficeText('回到聊天', 'Back to chat') }, rokOfficeIcon(ROK_OFFICE_ICONS.close))),
@@ -478,7 +502,6 @@ function RokOffice({ state }) {
       rokOfficeEl('div', null, waiting.map(agent => rokOfficeEl('button', { key: agent.id, type: 'button', onClick: () => store.focus(agent.id) },
         rokOfficeEl('i', null), rokOfficeEl('span', null, N_(agent), rokOfficeEl('small', null, [rokOfficeNeed(agent), rokOfficeAgo(agent.pendingAction?.since)].filter(Boolean).join(rokOfficeText('，', ', ')))),
         rokOfficeIcon(ROK_OFFICE_ICONS.next, { size: 16 }))))) : null,
-    focused ? rokOfficeEl('button', { type: 'button', className: 'rok-of__back', onClick: () => store.focus(null) }, rokOfficeIcon(ROK_OFFICE_ICONS.back), rokOfficeText('看全景', 'Whole room')) : null,
     focused && layout ? rokOfficeEl(RokOfficePanel, { key: focused.id, agent: focused, look: layout.looks.get(focused.id), engine, status: status.get(focused.id), roomName: layout.places.has(focused.id) ? roomName(room) : '',
       usage: usage?.byAgent ? usage.byAgent.get(focused.id) ?? { total: 0, requests: 0 } : null }) : null);
 }

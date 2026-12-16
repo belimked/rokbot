@@ -71,8 +71,8 @@ test('the store remembers outfits, greets only new Bots and survives damaged sto
   assert.deepEqual(plain(second.getSnapshot().outfits.a), { hat: 'cap', cloth: 'suit' });
   second.focus('b'); second.feed([a]);
   assert.equal(second.getSnapshot().focus, null);
-  assert.deepEqual(plain(rokOfficeParse('{broken')), { outfits: {}, seen: null });
-  assert.deepEqual(plain(rokOfficeParse('{"outfits":{"a":{"hat":"crown"}},"seen":5}')), { outfits: {}, seen: null });
+  assert.deepEqual(plain(rokOfficeParse('{broken')), { outfits: {}, seen: null, folded: false });
+  assert.deepEqual(plain(rokOfficeParse('{"outfits":{"a":{"hat":"crown"}},"seen":5}')), { outfits: {}, seen: null, folded: false });
 });
 
 test('opening a chat leaves the office and selects the Bot', () => {
@@ -80,6 +80,24 @@ test('opening a chat leaves the office and selects the Bot', () => {
   store.feed([{ id: 'a' }], id => picked.push(id));
   store.open(); store.openChat('a');
   assert.equal(store.getSnapshot().open, false); assert.deepEqual(picked, ['a']);
+});
+
+test('the folded list is remembered without marking any Bot as new', () => {
+  const { rokCreateOfficeStore } = office(), disk = storage(), first = rokCreateOfficeStore(disk);
+  first.fold(true);
+  const second = rokCreateOfficeStore(disk);
+  assert.equal(second.getSnapshot().folded, true);
+  second.feed([{ id: 'a' }]); second.open();
+  assert.deepEqual(plain(second.getSnapshot().arriving), []);
+});
+
+test('adding a Bot from the office uses the create call of the list header', () => {
+  const store = office().rokCreateOfficeStore(storage()), calls = [];
+  store.create();
+  store.onCreate(from => calls.push(from));
+  store.open(); store.create();
+  assert.deepEqual(calls, ['sidebar']);
+  assert.equal(store.getSnapshot().open, true);
 });
 
 test('every Bot has its own seat and a status change moves nobody else at rest', () => {
