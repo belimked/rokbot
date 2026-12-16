@@ -80,6 +80,10 @@ function api(method, input) {
   }
   if (method === 'kickstartAgent') return { isIntroductionInFlight: true };
   if (method === 'sendPrompt') { received.sends.push(input); return { accepted: true }; }
+  if (['respondToWidget', 'resolveAutoReviewApproval'].includes(method)) {
+    received.answers = [...(received.answers ?? []), { method, ...input }];
+    return { accepted: true };
+  }
   if (method === 'promptAcceptanceStatus') return { outcome: 'not_found' };
   return method.startsWith('get') ? {} : null;
 }

@@ -12,7 +12,7 @@ function office(globals = {}) {
   const module = { exports: {} };
   const context = vm.createContext({ console, setTimeout: () => 0, module, exports: module.exports, navigator: { userAgent: '' }, ...globals });
   vm.runInContext(`${groups};globalThis.__groups = typeof RokBotListGroups === 'undefined' ? module.exports : RokBotListGroups;`, context);
-  const names = ['rokCreateBot', 'rokOfficeNewBot', 'rokOfficeNewLook', 'ROK_OFFICE_SHAPES', 'ROK_OFFICE_TINTS', 'ROK_OFFICE_HEADS', 'ROK_OFFICE_COLORS', 'rokOfficeStatus', 'rokOfficeJob', 'rokOfficeLook', 'rokOfficeUsage', 'rokOfficeLastText', 'rokOfficeParse', 'rokOfficeAgo', 'rokOfficeCount', 'rokOfficeChoices', 'rokOfficeSeats', 'rokOfficePositions', 'rokOfficeRemote', 'rokCreateOfficeStore', 'rokOfficeAvailable'];
+  const names = ['rokCreateBot', 'rokOfficeNewBot', 'rokOfficeNewLook', 'ROK_OFFICE_SHAPES', 'ROK_OFFICE_TINTS', 'ROK_OFFICE_HEADS', 'ROK_OFFICE_COLORS', 'rokOfficeStatus', 'rokOfficeJob', 'rokOfficeLook', 'rokOfficeUsage', 'rokOfficeReply', 'rokOfficeParse', 'rokOfficeAgo', 'rokOfficeCount', 'rokOfficeChoices', 'rokOfficeSeats', 'rokOfficePositions', 'rokOfficeRemote', 'rokCreateOfficeStore', 'rokOfficeAvailable'];
   vm.runInContext(`const rokListGroupOf = agent => __groups.groupOf(agent);${read('office.js')};${read('office-create.js')};globalThis.out = { ${names} };`, context);
   return context.out;
 }
@@ -50,11 +50,10 @@ test('outfits follow the name before the description, and the user can override 
   assert.equal(look.wear.hat, 'cap'); assert.equal(look.wear.kind, 'vest'); assert.equal(look.shape, 'hex');
 });
 
-test('usage reads the per-Bot dimension and stays empty when the Host has none', () => {
+test('usage reads today\'s totals and stays empty when the Host has none', () => {
   const { rokOfficeUsage } = office();
-  const usage = rokOfficeUsage({ ok: true, totals: { total: 30, requests: 3 }, dimensions: { agent: [{ key: 'a', total: 20, requests: 2 }] } });
-  assert.deepEqual(plain(usage.byAgent.get('a')), { total: 20, requests: 2 });
-  assert.equal(rokOfficeUsage({ ok: true, totals: { total: 1, requests: 1 } }).byAgent, null);
+  const usage = rokOfficeUsage({ ok: true, totals: { total: 30, requests: 3 } });
+  assert.deepEqual(plain(usage), { total: 30, requests: 3 });
   assert.equal(rokOfficeUsage({ ok: true, periods: {} }), null);
   assert.equal(rokOfficeUsage({ ok: false }), null);
 });
@@ -73,6 +72,37 @@ test('the store remembers outfits, greets only new Bots and survives damaged sto
   assert.equal(second.getSnapshot().focus, null);
   assert.deepEqual(plain(rokOfficeParse('{broken')), { outfits: {}, seen: null, style: null });
   assert.deepEqual(plain(rokOfficeParse('{"outfits":{"a":{"hat":"crown"}},"seen":5}')), { outfits: {}, seen: null, style: null });
+});
+
+test('after a message only the next answer of the Bot shows, not what it or the user said before', () => {
+  const { rokCreateOfficeStore, rokOfficeReply } = office(), store = rokCreateOfficeStore(storage());
+  const before = { id: 'a', lastMessageId: 'm1', lastMessagePreview: '旧消息', lastEntry: { kind: 'text', text: '你好' } };
+  store.feed([before]); store.open(); store.focus('a');
+  const talk = () => store.getSnapshot().talks.a, later = () => talk().at + 60_000;
+  assert.equal(rokOfficeReply(before, talk()), null);
+  store.sent('a');
+  assert.equal(rokOfficeReply(before, talk()), '');
+  assert.equal(rokOfficeReply({ ...before, isRunning: true }, talk(), later()), '');
+  assert.equal(rokOfficeReply(before, talk(), later()), null);
+  assert.equal(rokOfficeReply({ ...before, lastMessageId: 'm2', lastMessagePreview: ' 好的，\n马上办 ' }, talk(), later()), '好的， 马上办');
+  assert.notEqual(rokOfficeReply({ ...before, lastMessageId: 'm3', lastMessagePreview: null }, talk()), '');
+  store.focus(null, 'library'); assert.equal(store.getSnapshot().room, 'library');
+  const b = { id: 'b' };
+  store.feed([before, b]); store.focus('b'); assert.notEqual(talk(), undefined);
+  store.feed([{ ...before, lastMessageId: 'm2' }, b]); store.focus('a'); assert.notEqual(talk(), undefined);
+  store.focus('b'); assert.equal(talk(), undefined);
+  store.sent('a'); store.hush('a'); assert.equal(talk(), undefined);
+  store.sent('a'); store.close(); assert.deepEqual(plain(store.getSnapshot().talks), {});
+});
+
+test('the drawer stays open from one Bot to the next and closes with the last', () => {
+  const store = office().rokCreateOfficeStore(storage()), drawer = () => store.getSnapshot().drawer;
+  store.feed([{ id: 'a' }, { id: 'b' }]); store.open(); store.focus('a'); assert.equal(drawer(), false);
+  store.setDrawer('look'); store.focus('b'); assert.equal(drawer(), 'look');
+  store.setDrawer('need'); store.focus('b'); assert.equal(drawer(), 'need');
+  store.focus('a'); assert.equal(drawer(), false); // the question was b's
+  store.focus(null); assert.equal(drawer(), false);
+  store.focus('a'); store.setDrawer('look'); store.close(); store.open(); assert.equal(drawer(), false);
 });
 
 test('opening a chat leaves the office and selects the Bot', () => {

@@ -2,8 +2,8 @@
 // after "+" in the list header opens a pixel office over the conversation area. Rooms follow what
 // the client already knows about every Bot: working Bots sit at a desk, Bots waiting for the user
 // stand at the user's desk, idle Bots are in the library, the gym or on the roof. Selecting a Bot
-// shows its state with the official send and stop calls. The roster, the open cards and today's
-// usage are read as the list and Settings read them.
+// shows a message field that uses the official send call; the answer appears over the Bot's head.
+// The roster, the open cards and today's usage are read as the list and Settings read them.
 // The drawing code comes from the Host when the user turned the feature on (client-features.js) and
 // runs in a sandboxed frame under this page (rokOfficeRemote); a Host without it, or a frame that
 // does not answer, leaves the packaged chunk (office-engine.js) to draw. Outfits and the Bots
@@ -11,6 +11,8 @@
 const ROK_OFFICE_STORAGE_KEY = 'rokbot.office.v1';
 // Long enough to walk from the lift to any seat, and to see that a task is done.
 const ROK_OFFICE_ARRIVAL_MS = 15000, ROK_OFFICE_CHEER_MS = 8000;
+// A Bot that has not started on a message by then is no longer shown as answering.
+const ROK_OFFICE_START_MS = 8000;
 const ROK_OFFICE_ROOMS = [['roof', '屋顶花园', 'Roof garden'], ['library', '图书馆', 'Library'], ['gym', '健身房', 'Gym'], ['office', '办公室', 'Office']];
 const ROK_OFFICE_HATS = [['', '不戴', 'None'], ['cap', '鸭舌帽', 'Cap'], ['hard', '安全帽', 'Hard hat'], ['post', '邮差帽', 'Post cap'],
   ['beret', '贝雷帽', 'Beret'], ['headset', '耳机', 'Headset'], ['visor', '遮阳帽', 'Visor'], ['loupe', '放大镜', 'Loupe'], ['pencil', '铅笔', 'Pencil']];
@@ -80,11 +82,13 @@ function rokOfficeLook(agent, outfit, resolved = {}) {
 }
 
 /** Text of the last message for one line of UI; the roster already carries it. */
-function rokOfficeLastText(agent) {
-  const entry = agent?.lastEntry;
-  if (entry?.kind === 'attachment') return rokOfficeText('[附件]', '[Attachment]');
-  if (entry?.kind !== 'text' || typeof entry.text !== 'string') return '';
-  return entry.text.replace(/```[\s\S]*?(```|$)/g, ' ').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`#>|]+/g, '').replace(/\s+/g, ' ').trim();
+/** What shows over a Bot's head after the user wrote to it: its answer, '' while it is at it, or null. */
+function rokOfficeReply(agent, talk, now = Date.now()) {
+  if (!talk) return null;
+  if (agent.lastMessageId && agent.lastMessageId !== talk.last) {
+    return String(agent.lastMessagePreview ?? '').replace(/\s+/g, ' ').trim() || rokOfficeText('发来一条消息', 'Sent you a message');
+  }
+  return rokOfficeStatus(agent) === 'busy' || now - talk.at < ROK_OFFICE_START_MS ? '' : null;
 }
 
 function rokOfficeCut(text, length) {
@@ -110,12 +114,10 @@ function rokOfficeCount(value) {
   return number >= 1e3 ? `${(number / 1e3).toFixed(1)}K` : String(number);
 }
 
-/** { total, requests, byAgent: Map(id -> { total, requests }) or null } of a usage report, or null. */
+/** { total, requests } of a usage report, or null. */
 function rokOfficeUsage(report) {
   if (!report || report.ok === false || !report.totals) return null;
-  const rows = report.dimensions?.agent;
-  return { total: report.totals.total ?? 0, requests: report.totals.requests ?? 0,
-    byAgent: Array.isArray(rows) ? new Map(rows.map(row => [row.key, { total: row.total ?? 0, requests: row.requests ?? 0 }])) : null };
+  return { total: report.totals.total ?? 0, requests: report.totals.requests ?? 0 };
 }
 
 // --- The scene from the Host ----------------------------------------------------------------------
@@ -223,7 +225,7 @@ function rokOfficeParse(raw) {
 /** One office per window: whether it is open, the room and Bot shown, the roster and saved choices. */
 function rokCreateOfficeStore(storage) {
   const listeners = new Set(), saved = rokOfficeParse(storage?.getItem?.(ROK_OFFICE_STORAGE_KEY));
-  let state = { open: false, room: 'office', focus: null, night: null, folded: true, style: saved.style, agents: [], outfits: saved.outfits, arriving: [], finished: [], creating: false };
+  let state = { open: false, room: 'office', focus: null, night: null, folded: true, style: saved.style, agents: [], outfits: saved.outfits, arriving: [], finished: [], creating: false, talks: {}, drawer: false };
   let seen = saved.seen, select = null, working = new Set(), opened = false;
   const set = patch => { state = { ...state, ...patch }; for (const listener of [...listeners]) listener(); };
   const save = () => { try { storage?.setItem?.(ROK_OFFICE_STORAGE_KEY, JSON.stringify({ outfits: state.outfits, seen, ...(state.style ? { style: state.style } : {}) })); } catch {} };
@@ -261,10 +263,19 @@ function rokCreateOfficeStore(storage) {
       notice();
     },
     open() { if (!state.open) { set({ open: true, room: 'office', focus: null, folded: true, arriving: [], finished: [], creating: false }); greet(); } },
-    close() { if (state.open) set({ open: false, focus: null, arriving: [], finished: [], creating: false }); },
+    close() { if (state.open) set({ open: false, focus: null, arriving: [], finished: [], creating: false, talks: {}, drawer: false }); },
     toggle() { if (state.open) store.close(); else store.open(); },
     show(room) { set({ room, focus: null }); },
-    focus(id) { set(id ? { focus: id, folded: true } : { focus: null }); },
+    // Picking the next Bot puts away what others answered; going back stays in the room on view.
+    focus(id, room = state.room) {
+      if (!id) { set({ focus: null, room, drawer: false }); return; }
+      // The outfit stays open from one Bot to the next; a question belongs to the Bot that asked.
+      if (state.drawer === 'need' && id !== state.focus) set({ drawer: false });
+      const open = Object.entries(state.talks).filter(([key, talk]) => key === id || !rokOfficeReply(state.agents.find(agent => agent.id === key) ?? {}, talk));
+      set({ focus: id, folded: true, talks: Object.fromEntries(open) });
+    },
+    // At the right: 'look' (outfit and more), 'need' (the card a waiting Bot asks with) or false.
+    setDrawer(drawer) { set({ drawer }); },
     setNight(night) { set({ night }); },
     // The office starts with the list folded; unfolded, it folds again once a Bot is picked.
     fold(folded) { set({ folded }); },
@@ -275,6 +286,15 @@ function rokCreateOfficeStore(storage) {
     created(id, outfit) { store.dress(id, outfit); set({ creating: false, room: 'office', focus: null }); },
     dress(id, outfit) { set({ outfits: { ...state.outfits, [id]: { ...state.outfits[id], ...outfit } } }); save(); },
     openChat(id) { store.close(); select?.(id); },
+    // Text typed for a Bot stays while the user looks elsewhere in the office.
+    drafts: new Map(),
+    // After a message the Bot's next one shows over its head; `last` is the one it had sent before.
+    sent(id) {
+      const talk = { last: state.agents.find(agent => agent.id === id)?.lastMessageId ?? null, at: Date.now() };
+      set({ talks: { ...state.talks, [id]: talk } });
+      setTimeout(() => { if (state.talks[id] === talk) set({}); }, ROK_OFFICE_START_MS + 50);
+    },
+    hush(id) { const { [id]: _, ...talks } = state.talks; set({ talks }); },
   };
   return store;
 }
@@ -318,6 +338,7 @@ const ROK_OFFICE_ICONS = {
   style: 'M12 3a9 9 0 1 0 0 18c1.4 0 2-.9 2-1.8 0-1.3-1-1.6-1-2.7 0-.9.7-1.5 1.7-1.5H17a4 4 0 0 0 4-4c0-4.5-4-8-9-8zM7.5 12h.01M10 8h.01M14.5 8h.01',
   list: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM9 4v16', plus: 'M12 5v14M5 12h14',
   close: 'M6 6l12 12M18 6L6 18', back: 'M15 6l-6 6 6 6', next: 'M9 6l6 6-6 6', send: 'M12 19V5M6 11l6-6 6 6',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
 };
 
 const ROK_OFFICE_ICON_CLASS = 'sand-kit-icon sand-3nfvp2 sand-6s0dn4 sand-l56j7k sand-2lah0s sand-1heor9g sand-w4jnvo sand-1qx5ct2';
@@ -387,35 +408,51 @@ const ROK_OFFICE_CSS = `
 .rok-of__waits span{flex:1;min-width:0;display:flex;flex-direction:column}
 .rok-of__waits small{font-size:12px;color:var(--of-mut)}
 .rok-of__back{display:flex;align-items:center;gap:4px;height:40px;padding:0 16px 0 10px;border:1px solid var(--of-line);border-radius:20px;background:var(--of-card)}
-.rok-of__panel{position:absolute;right:14px;top:14px;bottom:14px;width:348px;max-width:calc(100% - 28px);display:flex;flex-direction:column;border-radius:20px;border:1px solid var(--of-line);background:var(--of-card);overflow:hidden}
-.rok-of--windows .rok-of__panel{top:60px}
+.rok-of__bar{position:absolute;left:50%;bottom:22px;width:560px;max-width:calc(100% - 32px);transform:translateX(-50%);display:flex;flex-direction:column;gap:8px}
+.rok-of__send{display:flex;align-items:flex-end;gap:6px;min-height:52px;padding:7px 7px 7px 20px;border:1px solid var(--of-line);border-radius:26px;background:var(--of-card);box-shadow:0 4px 18px rgba(30,20,50,.14)}
+.rok-of__send textarea{flex:1;min-width:0;height:36px;max-height:116px;padding:8px 0;border:0;background:none;color:inherit;font:inherit;line-height:20px;resize:none;-webkit-user-select:text;user-select:text}
+.rok-of .rok-of__send textarea:focus-visible{outline:none}
+.rok-of__send:focus-within{border-color:#1668d8}
+.rok-of__send textarea::placeholder{color:var(--of-mut);opacity:1}
+.rok-of__send button{flex:none;display:grid;place-items:center;width:36px;height:36px;padding:0;border:0;border-radius:50%;background:none}
+.rok-of__send button:hover{background:var(--of-field)}
+.rok-of__send .rok-of__go,.rok-of__send .rok-of__go:hover{background:var(--of-btn);color:var(--of-on)}
+.rok-of__need{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:6px 6px 6px 20px;border-radius:24px;background:#ffab2e;color:#2a1600}
+.rok-of__need button{height:36px;padding:0 18px;border:0;border-radius:18px;background:#2a1600;color:#fff;font-weight:600}
+.rok-of__note{align-self:center;padding:5px 14px;border-radius:14px;background:var(--of-card);font-size:13px;color:var(--of-mut)}
+.rok-of__note[data-error]{color:var(--of-warn)}
+.rok-of--drawer .rok-of__bar{left:calc(50% - var(--of-drawer) / 2 - 7px);max-width:calc(100% - var(--of-drawer) - 46px)}
+.rok-of__drawer{position:absolute;right:14px;top:14px;bottom:14px;width:var(--of-drawer);max-width:calc(100% - 28px);display:flex;flex-direction:column;border-radius:20px;border:1px solid var(--of-line);background:var(--of-card);overflow:hidden;animation:rok-of-drawer .22s ease-out}
+.rok-of--windows .rok-of__drawer{top:60px}
 .rok-of__face{position:relative;flex:none;height:168px;display:flex;align-items:flex-end;justify-content:center}
 .rok-of__face canvas{width:176px;height:208px;margin-bottom:-18px;image-rendering:pixelated}
-.rok-of__face button{position:absolute;top:10px;border:0;background:rgba(255,255,255,.92);color:#1b1b1f}
-.rok-of__close{right:10px;display:grid;place-items:center;width:40px;height:40px;padding:0;border-radius:50%}
-.rok-of__dress{left:10px;height:40px;padding:0 15px;border-radius:20px;font-size:13px}
+.rok-of__face button{position:absolute;right:10px;top:10px;display:grid;place-items:center;width:40px;height:40px;padding:0;border:0;border-radius:50%;background:rgba(255,255,255,.92);color:#1b1b1f}
 .rok-of__body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:20px;padding:18px 20px}
 .rok-of__body h2{margin:0;font-size:19px;line-height:26px;font-weight:600;overflow-wrap:anywhere}
 .rok-of__body h3{margin:0 0 8px;font-size:13px;font-weight:600}
-.rok-of__body p{margin:0;font-size:13px;line-height:20px;overflow-wrap:anywhere}
-.rok-of__mut{color:var(--of-mut)}
-.rok-of__clamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:5;overflow:hidden}
-.rok-of__state{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
-.rok-of__state b{font-size:15px;font-weight:600}
-.rok-of__state span{font-size:12px;color:var(--of-mut);white-space:nowrap}
+.rok-of__body p{margin:0;font-size:13px;line-height:20px;color:var(--of-mut);overflow-wrap:anywhere}
+.rok-of__acts{flex:none;display:flex;gap:8px;padding:12px 14px 14px;border-top:1px solid var(--of-line)}
+.rok-of__acts button{flex:1;height:42px;border:0;border-radius:21px;background:var(--of-field)}
+.rok-of__title{flex:none;display:flex;align-items:center;gap:12px;padding:16px 12px 12px 20px}
+.rok-of__title h2{flex:1;min-width:0;margin:0;font-size:17px;line-height:24px;font-weight:600;overflow-wrap:anywhere}
+.rok-of__title small{display:block;font-size:13px;font-weight:400;color:var(--of-mut)}
+.rok-of__title button{flex:none;display:grid;place-items:center;width:40px;height:40px;padding:0;border:0;border-radius:50%;background:var(--of-field)}
+.rok-of__card{flex:1;min-height:0;overflow:auto;padding:4px 16px 18px;user-select:text}
+.rok-of__card .sand-message-card{max-width:100%!important;width:100%}
+.rok-of__card>p{margin:10px 4px;font-size:13px;line-height:20px;color:var(--of-mut)}
+@keyframes rok-of-drawer{from{transform:translateX(24px);opacity:0}}
 .rok-of__chips{display:flex;flex-wrap:wrap;gap:7px}
 .rok-of__chips button{height:34px;padding:0 13px;border:0;border-radius:17px;background:var(--of-field);font-size:13px}
 .rok-of__chips button[aria-pressed="true"]{background:var(--of-btn);color:var(--of-on)}
-.rok-of__foot{flex:none;display:flex;flex-direction:column;gap:9px;padding:0 14px 14px}
-.rok-of__send{display:flex;align-items:flex-end;gap:8px;min-height:46px;padding:4px 5px 4px 16px;border:1px solid var(--of-line);border-radius:23px}
-.rok-of__send textarea{flex:1;min-width:0;height:36px;max-height:108px;padding:8px 0;border:0;background:none;color:inherit;font:inherit;line-height:20px;resize:none;outline-offset:6px;-webkit-user-select:text;user-select:text}
-.rok-of__send textarea::placeholder{color:var(--of-mut)}
-.rok-of__send button{flex:none;display:grid;place-items:center;width:36px;height:36px;padding:0;border:0;border-radius:50%;background:var(--of-btn);color:var(--of-on)}
-.rok-of__acts{display:flex;gap:8px}
-.rok-of__acts button{flex:1;height:42px;border:0;border-radius:21px;background:var(--of-field)}
-.rok-of__acts button[data-kind="wait"]{background:#f08a00;color:#231200;font-weight:600}
-.rok-of__note{font-size:12px;color:var(--of-mut);padding:0 6px}
-.rok-of__note[data-error]{color:var(--of-warn)}
+.rok-of__say{position:absolute;left:0;top:0;width:max-content;max-width:min(280px,calc(100% - 16px));padding:0 0 38px;border:0;background:none;text-align:left;visibility:hidden;pointer-events:none}
+.rok-of__say>span{pointer-events:auto;position:relative;display:block;padding:9px 13px;border-radius:14px;background:var(--of-card);font-size:13px;line-height:20px;box-shadow:0 2px 10px rgba(30,20,50,.22)}
+.rok-of__say>span::after{content:"";position:absolute;left:calc(50% + var(--say-shift,0px));bottom:-5px;width:12px;height:12px;margin-left:-6px;background:inherit;transform:rotate(45deg)}
+.rok-of__say b{position:relative;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;font-weight:400;overflow-wrap:anywhere}
+.rok-of__say i{display:inline-block;width:6px;height:6px;margin:0 2px;border-radius:50%;background:var(--of-mut);animation:rok-of-dot 1.2s infinite}
+.rok-of__say i:nth-child(2){animation-delay:.2s}
+.rok-of__say i:nth-child(3){animation-delay:.4s}
+@keyframes rok-of-dot{0%,60%,100%{opacity:.3}30%{opacity:1}}
+@media (prefers-reduced-motion:reduce){.rok-of__say i,.rok-of__drawer{animation:none}}
 .rok-of__empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--of-mut)}
 .rok-of--small .rok-of__usage{display:none}
 .rok-of--small .rok-of__waits{width:230px}
@@ -550,17 +587,22 @@ function RokOffice({ state }) {
     });
   }, [layout, bots, room]);
 
-  const compact = area.width < 760, panelWidth = focused && area.width >= 600 ? 362 : 0;
+  const compact = area.width < 760, drawer = focused !== null && state.drawer, wide = state.drawer === 'need' ? 420 : 348, beside = drawer && area.width >= wide + 352;
   const place = Z.useCallback(next => {
     positions.current = next;
     for (const element of layer.current?.querySelectorAll('[data-bot]') ?? []) {
       const at = next[element.getAttribute('data-bot')];
       element.style.visibility = at ? 'visible' : 'hidden';
       if (at) element.style.zIndex = String(Math.max(0, Math.round(at.foot))); // the Bot in front gets the click
-      if (at) element.style.transform = `translate(${Math.round(at.x)}px,${Math.round(at.top - 6)}px) translate(-50%,-100%)`;
+      if (!at) continue;
+      // What a Bot says stays inside the window; its tail keeps pointing at the Bot.
+      const half = element.hasAttribute('data-say') ? element.offsetWidth / 2 + 8 : 0;
+      const x = half ? Math.round(Math.min(Math.max(at.x, half), layer.current.clientWidth - half)) : Math.round(at.x);
+      if (half) element.style.setProperty('--say-shift', `${Math.max(16 - half, Math.min(half - 32, Math.round(at.x) - x))}px`);
+      element.style.transform = `translate(${x}px,${Math.round(at.top - 6)}px) translate(-50%,-100%)`;
     }
   }, []);
-  const options = { scene: room, bots: drawn, night, focus: focused?.id ?? null, pad: focused ? [windows ? 52 : 0, panelWidth, 0, 0] : [windows ? 56 : 44, 0, 12, 0],
+  const options = { scene: room, bots: drawn, night, focus: focused?.id ?? null, pad: focused ? [windows ? 52 : 0, beside ? wide + 14 : 0, 70, 0] : [windows ? 56 : 44, 0, 12, 0],
     door: room === 'office' && drawn.some(bot => bot.once) };
   Z.useEffect(() => {
     if (remote || !engine || !canvas.current) return undefined;
@@ -595,12 +637,13 @@ function RokOffice({ state }) {
     const onKey = event => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || globalThis.document.querySelector('[role="dialog"],[role="menu"],[role="alertdialog"]')) return;
       event.preventDefault();
-      if (store.getSnapshot().focus) store.focus(null); else store.close();
+      const current = store.getSnapshot();
+      if (current.drawer) store.setDrawer(false); else if (current.focus) store.focus(null, room); else store.close();
     };
     globalThis.document.addEventListener('click', onClick, true);
     globalThis.addEventListener('keydown', onKey);
     return () => { globalThis.document.removeEventListener('click', onClick, true); globalThis.removeEventListener('keydown', onKey); };
-  }, [layout]);
+  }, [layout, room]);
 
   const status = new Map(bots.map(agent => [agent.id, rokOfficeStatus(agent)]));
   const count = kind => [...status.values()].filter(value => value === kind).length;
@@ -613,23 +656,29 @@ function RokOffice({ state }) {
   const styleName = styles.length > 1 ? styles.find(item => item[0] === style) : null;
   const inRoom = id => (layout ? [...layout.places.values()].filter(item => item.room === id).length : 0);
 
-  return rokOfficeEl('section', { ref: root, tabIndex: -1, className: `rok-of${windows ? ` rok-of--windows${night === (theme === 'dark') ? '' : ' rok-of--bar'}` : ' rok-of--mac'}${state.folded ? ' rok-of--wide' : ''}${compact ? ' rok-of--small' : ''}`, 'data-night': night,
-    'aria-label': rokOfficeText('机器人办公室', 'Bot office'), style: { left: area.left, outline: 'none' } },
+  return rokOfficeEl('section', { ref: root, tabIndex: -1, className: `rok-of${windows ? ` rok-of--windows${night === (theme === 'dark') ? '' : ' rok-of--bar'}` : ' rok-of--mac'}${state.folded ? ' rok-of--wide' : ''}${compact ? ' rok-of--small' : ''}${beside ? ' rok-of--drawer' : ''}`, 'data-night': night,
+    'aria-label': rokOfficeText('机器人办公室', 'Bot office'), style: { left: area.left, outline: 'none', '--of-drawer': `${wide}px` } },
     remote ? rokOfficeEl('iframe', { key: 'frame', ref: frame, className: 'rok-of__canvas rok-of__frame', sandbox: 'allow-scripts', referrerPolicy: 'no-referrer', tabIndex: -1, title: roomName(room), 'aria-hidden': true })
       : rokOfficeEl('canvas', { key: 'canvas', ref: canvas, className: 'rok-of__canvas', role: 'img', 'aria-label': roomName(room) }),
     rokOfficeEl('div', { className: 'rok-of__drag' }),
     failed && !remote ? rokOfficeEl('div', { className: 'rok-of__empty', role: 'alert' }, rokOfficeText('办公室没能打开，请关闭后重试。', 'The office could not be opened. Close it and try again.')) : null,
-    rokOfficeEl('div', { ref: layer, className: 'rok-of__layer' }, drawn.map(bot => {
+    // Outside of everything else, a click goes back to the whole room.
+    rokOfficeEl('div', { ref: layer, className: 'rok-of__layer', onClick: event => { if (focused && event.target === event.currentTarget) store.focus(null, room); } }, drawn.map(bot => {
       const agent = bots.find(item => item.id === bot.id), kind = status.get(bot.id), name = N_(agent);
       const task = layout.tags.get(bot.id) ?? (state.arriving.includes(bot.id) ? rokOfficeText('新加入', 'New here') : state.finished.includes(bot.id) ? rokOfficeText('完成了', 'Done') : kind === 'wait' ? rokOfficeNeed(agent) : kind === 'busy' ? rokOfficeText('工作中', 'Working') : '');
       return rokOfficeEl('button', { key: bot.id, type: 'button', className: 'rok-of__bot', 'data-bot': bot.id, 'data-status': kind, 'aria-label': [name, task || rokOfficeText('空闲', 'Idle')].join(rokOfficeText('，', ', ')),
         onClick: () => store.focus(bot.id) },
         rokOfficeEl('span', { className: 'rok-of__pill' }, rokOfficeEl('b', null, rokOfficeCut(name, 14)), task ? rokOfficeEl('span', null, task) : null),
         rokOfficeEl('span', { className: 'rok-of__hit', 'aria-hidden': true }));
+    }), drawn.map(bot => {
+      const agent = bots.find(item => item.id === bot.id), reply = rokOfficeReply(agent, state.talks[bot.id]);
+      return reply === null ? null : rokOfficeEl('button', { key: `say-${bot.id}`, type: 'button', className: 'rok-of__say', 'data-bot': bot.id, 'data-say': '', onClick: () => store.openChat(bot.id),
+        'aria-label': reply ? rokOfficeText(`${N_(agent)}说：${reply}。打开对话`, `${N_(agent)} says: ${reply}. Open chat`) : rokOfficeText(`${N_(agent)}正在回复，打开对话`, `${N_(agent)} is answering. Open chat`) },
+        rokOfficeEl('span', null, reply ? rokOfficeEl('b', null, reply) : ['a', 'b', 'c'].map(key => rokOfficeEl('i', { key }))));
     })),
     rokOfficeEl('div', { className: 'rok-of__lead' },
       rokOfficeEl('button', { type: 'button', className: 'rok-of__round', 'aria-expanded': !state.folded, onClick: () => store.fold(!state.folded), title: foldLabel, 'aria-label': foldLabel }, rokOfficeIcon(ROK_OFFICE_ICONS.list)),
-      focused ? rokOfficeEl('button', { type: 'button', className: 'rok-of__back', onClick: () => store.focus(null) }, rokOfficeIcon(ROK_OFFICE_ICONS.back), rokOfficeText('看全景', 'Whole room'))
+      focused ? rokOfficeEl('button', { type: 'button', className: 'rok-of__back', onClick: () => store.focus(null, room) }, rokOfficeIcon(ROK_OFFICE_ICONS.back), rokOfficeText('看全景', 'Whole room'))
         : rokOfficeEl('h1', null, roomName(room))),
     focused ? null : rokOfficeEl('div', { className: 'rok-of__head' },
       rokOfficeEl('p', null, summary),
@@ -651,62 +700,126 @@ function RokOffice({ state }) {
       rokOfficeEl('div', null, waiting.map(agent => rokOfficeEl('button', { key: agent.id, type: 'button', onClick: () => store.focus(agent.id) },
         rokOfficeEl('i', null), rokOfficeEl('span', null, N_(agent), rokOfficeEl('small', null, [rokOfficeNeed(agent), rokOfficeAgo(agent.pendingAction?.since)].filter(Boolean).join(rokOfficeText('，', ', ')))),
         rokOfficeIcon(ROK_OFFICE_ICONS.next, { size: 16 }))))) : null,
-    focused && layout && engine ? rokOfficeEl(RokOfficePanel, { key: focused.id, agent: focused, look: layout.looks.get(focused.id), engine, status: status.get(focused.id), roomName: layout.places.has(focused.id) ? roomName(room) : '',
-      usage: usage?.byAgent ? usage.byAgent.get(focused.id) ?? { total: 0, requests: 0 } : null }) : null,
+    focused && layout ? rokOfficeEl(RokOfficeBar, { key: focused.id, agent: focused, status: status.get(focused.id), drawer: drawer ? state.drawer : false }) : null,
+    drawer && state.drawer === 'need' ? rokOfficeEl(RokOfficeAsk, { key: `ask-${focused.id}`, agent: focused, status: status.get(focused.id) })
+      : drawer && layout && engine ? rokOfficeEl(RokOfficeDrawer, { key: `drawer-${focused.id}`, agent: focused, look: layout.looks.get(focused.id), engine, status: status.get(focused.id), roomName: layout.places.has(focused.id) ? roomName(room) : '' }) : null,
     state.creating ? rokOfficeEl(RokOfficeCreate, { key: 'create', agents: state.agents, engine }) : null);
 }
 
-function RokOfficePanel({ agent, look, engine, status, roomName, usage }) {
-  const store = rokOfficeStore(), client = wf(), { sendPrompt } = yx();
-  const face = Z.useRef(null), field = Z.useRef(null);
-  const [text, setText] = Z.useState(''), [dressing, setDressing] = Z.useState(false), [note, setNote] = Z.useState(null), [pending, setPending] = Z.useState(null);
-  const name = N_(agent), last = rokOfficeLastText(agent), at = rokListLastMessageAt(agent);
-  Z.useEffect(() => { if (face.current) engine.PixelOffice.portrait(face.current, { ...look, sk: `face|${look.id}|${look.color}|${look.shape}|${look.wear.hat}|${look.wear.kind}` }); });
-  const run = async (kind, action, done, failed) => {
-    setPending(kind); setNote(null);
-    try { await action(); setNote({ text: done }); return true; }
-    catch (error) { console.warn('[rokbot] office:', error); setNote({ text: failed, error: true }); return false; }
-    finally { setPending(null); }
-  };
+/** The message field under a picked Bot; its answer shows over its head (rokOfficeReply). */
+function RokOfficeBar({ agent, status, drawer }) {
+  const store = rokOfficeStore(), { sendPrompt } = yx(), name = N_(agent), field = Z.useRef(null), more = Z.useRef(null), shown = Z.useRef(drawer);
+  const [text, setText] = Z.useState(() => store.drafts.get(agent.id) ?? ''), [failed, setFailed] = Z.useState(false), [pending, setPending] = Z.useState(false);
+  const write = value => { setText(value); if (value) store.drafts.set(agent.id, value); else store.drafts.delete(agent.id); };
+  Z.useEffect(() => { field.current?.focus(); }, []);
+  // Closing the drawer takes its focused button away; the button that opened it gets the focus.
+  Z.useEffect(() => { if (shown.current && !drawer) more.current?.focus(); shown.current = drawer; }, [drawer]);
+  Z.useLayoutEffect(() => {
+    const element = field.current;
+    element.style.height = '36px';
+    element.style.height = `${Math.min(116, Math.max(36, element.scrollHeight))}px`;
+  }, [text]);
   const send = async () => {
     const prompt = text.trim();
     if (!prompt || pending) return;
-    if (await run('send', () => sendPrompt({ agentId: agent.id, prompt }), rokOfficeText('已发送', 'Sent'), rokOfficeText('没有发出去，请重试。', 'Not sent. Try again.'))) { setText(''); field.current?.focus(); }
+    setPending(true); setFailed(false);
+    // Noted before sending: a quick answer may arrive before the call returns.
+    store.sent(agent.id);
+    try { await sendPrompt({ agentId: agent.id, prompt }); write(''); }
+    catch (error) { console.warn('[rokbot] office:', error); store.hush(agent.id); setFailed(true); }
+    finally { setPending(false); field.current?.focus(); }
   };
+  const details = rokOfficeText('换装和更多', 'Outfit and more');
+  return rokOfficeEl('div', { className: 'rok-of__bar', role: 'group', 'aria-label': name },
+    failed ? rokOfficeEl('span', { className: 'rok-of__note', role: 'alert', 'data-error': '' }, rokOfficeText('没有发出去，请重试。', 'Not sent. Try again.')) : null,
+    status === 'wait' && drawer !== 'need' ? rokOfficeEl('div', { className: 'rok-of__need' }, rokOfficeEl('span', null, rokOfficeNeed(agent)),
+      rokOfficeEl('button', { type: 'button', 'aria-expanded': false, onClick: () => store.setDrawer('need') }, rokOfficeText('去处理', 'Respond'))) : null,
+    rokOfficeEl('div', { className: 'rok-of__send' },
+      rokOfficeEl('textarea', { ref: field, rows: 1, value: text, 'aria-label': rokOfficeText(`发消息给${name}`, `Message ${name}`), placeholder: rokOfficeText(`发消息给${rokOfficeCut(name, 16)}`, `Message ${rokOfficeCut(name, 16)}`), onChange: event => write(event.target.value),
+        onKeyDown: event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } } }),
+      rokOfficeEl('button', { ref: more, type: 'button', className: 'rok-of__more', 'aria-expanded': drawer === 'look', title: details, 'aria-label': details, onClick: () => store.setDrawer(drawer === 'look' ? false : 'look') }, rokOfficeIcon(ROK_OFFICE_ICONS.more, { width: 3 })),
+      rokOfficeEl('button', { type: 'button', className: 'rok-of__go', 'aria-label': rokOfficeText('发送', 'Send'), disabled: !text.trim() || pending, onClick: () => void send() }, rokOfficeIcon(ROK_OFFICE_ICONS.send, { width: 2 }))));
+}
+
+/**
+ * What a waiting Bot asks, answered without leaving the office: the official card of the
+ * conversation (question, approval, form, permission) with its own buttons and checks. The card
+ * stays after the answer, so its result shows; the next card of the Bot takes its place.
+ */
+function RokOfficeAsk({ agent, status }) {
+  const store = rokOfficeStore(), client = wf(), close = Z.useRef(null), asked = agent.pendingAction?.entryId ?? null;
+  const [shown, setShown] = Z.useState(asked), waiting = status === 'wait', waited = Z.useRef(waiting);
+  if (asked !== null && asked !== shown) setShown(asked);
+  const snapshots = Z.useMemo(() => client.transcript.snapshotsFor(agent.id, { sessionId: '' }), [client, agent.id]);
+  const talk = Z.useSyncExternalStore(snapshots.subscribe, snapshots.get, snapshots.get);
+  Z.useEffect(() => { close.current?.focus(); }, []);
+  Z.useEffect(() => {
+    const release = client.transcript.retain(agent.id, { sessionId: '' });
+    client.transcript.load(agent.id, { sessionId: '', background: true });
+    return release;
+  }, [client, agent.id]);
+  // Answered: what the Bot says next shows over its head, as after a message from the field.
+  Z.useEffect(() => { if (waited.current && !waiting) store.sent(agent.id); waited.current = waiting; }, [waiting]);
+  const entries = talk.entries, entry = shown === null ? undefined : entries.find(item => item.id === shown);
+  const chat = () => store.openChat(agent.id), none = () => {}, name = N_(agent);
+  const interactions = Z.useMemo(() => ({ agentId: agent.id, agentName: name, isReadOnly: false, canReply: false, onReply: none, scrollToEntry: chat, revealEntry: chat,
+    openAutomations: chat, openPane: chat, openAgentExchange: chat, selectAgent: id => store.openChat(id ?? agent.id), agentActions: { openProfile: chat, copyConversationId: none } }), [agent.id, name]);
+  const lookup = Z.useMemo(() => ({ resolveEntry: id => entries.find(item => item.id === id), isEntryInScope: id => entries.some(item => item.id === id) }), [entries]);
+  const missing = shown === null || talk.loadState === 'ready' || talk.failure != null;
+  return rokOfficeEl('section', { className: 'rok-of__drawer', 'aria-label': rokOfficeText(`${name}需要你处理的内容`, `What ${name} needs`) },
+    rokOfficeEl('div', { className: 'rok-of__title' },
+      rokOfficeEl('h2', null, name, rokOfficeEl('small', { role: 'status' }, waiting ? [rokOfficeNeed(agent), rokOfficeAgo(agent.pendingAction?.since)].filter(Boolean).join(rokOfficeText('，', ', ')) : rokOfficeText('已处理', 'Done'))),
+      rokOfficeEl('button', { ref: close, type: 'button', 'aria-label': rokOfficeText('收起', 'Close'), onClick: () => store.setDrawer(false) }, rokOfficeIcon(ROK_OFFICE_ICONS.close))),
+    rokOfficeEl('div', { className: 'rok-of__card' },
+      entry ? rokOfficeEl(rokOfficeGuard(), { key: entry.id, fallback: rokOfficeEl('p', null, rokOfficeText('这一项要在完整对话里处理。', 'This one has to be handled in the full chat.')) },
+        rokOfficeEl(e1, { cards: Kyn }, rokOfficeEl(Pb, { interactions, lookup }, rokOfficeEl(ex, { entries }, rokOfficeEl(L1, { agentId: agent.id, entries, findEnabled: false },
+          rokOfficeEl(Z.Suspense, { fallback: null }, rokOfficeEl(s1, { entry, adjacency: r1, isStale: false, isKeyboardTarget: false })))))))
+        : rokOfficeEl('p', null, missing ? rokOfficeText('这一项要在完整对话里处理。', 'This one has to be handled in the full chat.') : rokOfficeText('正在读取…', 'Loading…'))),
+    rokOfficeEl('div', { className: 'rok-of__acts' }, rokOfficeEl('button', { type: 'button', onClick: chat }, rokOfficeText('打开完整对话', 'Open full chat'))));
+}
+/** A card that cannot be drawn here must not take the office down; the full chat still has it. */
+let rokOfficeGuardClass = null;
+function rokOfficeGuard() {
+  return rokOfficeGuardClass ??= class RokOfficeGuard extends Z.Component {
+    constructor(props) { super(props); this.state = { failed: false }; }
+    static getDerivedStateFromError() { return { failed: true }; }
+    componentDidCatch(error) { console.warn('[rokbot] office card:', error); }
+    render() { return this.state.failed ? this.props.fallback : this.props.children; }
+  };
+}
+
+/** Opened by "…" of the message field: the Bot up close, its outfit, its chat and stopping it. */
+function RokOfficeDrawer({ agent, look, engine, status, roomName }) {
+  const store = rokOfficeStore(), client = wf(), name = N_(agent), face = Z.useRef(null), close = Z.useRef(null);
+  const [note, setNote] = Z.useState(null), [pending, setPending] = Z.useState(false);
+  Z.useEffect(() => { close.current?.focus(); }, []);
+  Z.useEffect(() => { if (face.current) engine.PixelOffice.portrait(face.current, { ...look, sk: `face|${look.id}|${look.color}|${look.shape}|${look.wear.hat}|${look.wear.kind}` }); });
   // As the official "stop everything" does: every running conversation of this Bot.
-  const stop = () => run('stop', async () => {
+  const stop = async () => {
     const sessions = agent.runningSessionIds ?? [];
-    await Promise.all((sessions.length ? sessions : [undefined]).map(sessionId => client.roster.interruptAgentRun({ agentId: agent.id, ...(sessionId === undefined ? {} : { sessionId }) })));
-  }, rokOfficeText('已要求停止', 'Asked to stop'), rokOfficeText('没能停止，请在对话里重试。', 'Could not stop it. Try again in the chat.'));
+    setPending(true); setNote(null);
+    try {
+      await Promise.all((sessions.length ? sessions : [undefined]).map(sessionId => client.roster.interruptAgentRun({ agentId: agent.id, ...(sessionId === undefined ? {} : { sessionId }) })));
+      setNote({ text: rokOfficeText('已要求停止', 'Asked to stop') });
+    } catch (error) {
+      console.warn('[rokbot] office:', error);
+      setNote({ text: rokOfficeText('没能停止，请在对话里重试。', 'Could not stop it. Try again in the chat.'), error: true });
+    } finally { setPending(false); }
+  };
   const chips = (label, list, current, choose) => rokOfficeEl('div', { role: 'group', 'aria-label': label }, rokOfficeEl('h3', null, label),
     rokOfficeEl('div', { className: 'rok-of__chips' }, list.map(([id, zh, en]) => rokOfficeEl('button', { key: id || 'none', type: 'button', 'aria-pressed': id === current, onClick: () => choose(id) }, rokOfficeText(zh, en)))));
-  const number = (value, label) => rokOfficeEl('span', { className: 'rok-of__num' }, rokOfficeEl('b', null, value), rokOfficeEl('span', null, label));
-  return rokOfficeEl('section', { className: 'rok-of__panel', 'aria-label': name },
+  return rokOfficeEl('section', { className: 'rok-of__drawer', 'aria-label': name },
     rokOfficeEl('div', { className: 'rok-of__face', style: { background: `${look.color}33` } },
       rokOfficeEl('canvas', { ref: face, width: 44, height: 52, 'aria-hidden': true }),
-      rokOfficeEl('button', { type: 'button', className: 'rok-of__dress', 'aria-pressed': dressing, onClick: () => setDressing(value => !value) }, dressing ? rokOfficeText('换好了', 'Done') : rokOfficeText('换装', 'Change outfit')),
-      rokOfficeEl('button', { type: 'button', className: 'rok-of__close', 'aria-label': rokOfficeText('关闭详情', 'Close details'), onClick: () => store.focus(null) }, rokOfficeIcon(ROK_OFFICE_ICONS.close))),
+      rokOfficeEl('button', { ref: close, type: 'button', 'aria-label': rokOfficeText('收起', 'Close details'), onClick: () => store.setDrawer(false) }, rokOfficeIcon(ROK_OFFICE_ICONS.close))),
     rokOfficeEl('div', { className: 'rok-of__body' },
       rokOfficeEl('div', null, rokOfficeEl('h2', null, name),
-        rokOfficeEl('p', { className: 'rok-of__mut' }, [agent.title, roomName ? rokOfficeText(`现在在${roomName}`, `In the ${roomName.toLowerCase()}`) : ''].filter(Boolean).join(rokOfficeText('，', ', ')))),
-      ...(dressing ? [
-        chips(rokOfficeText('帽子', 'Hat'), ROK_OFFICE_HATS, look.wear.hat, hat => store.dress(agent.id, { hat })),
-        chips(rokOfficeText('衣服', 'Clothes'), ROK_OFFICE_CLOTHES, look.wear.kind, cloth => store.dress(agent.id, { cloth })),
-        rokOfficeEl('p', { key: 'hint', className: 'rok-of__mut' }, rokOfficeText('只保存在这台电脑上。在健身房里会换成运动服。', 'Kept on this computer only. In the gym everyone wears sportswear.')),
-      ] : [
-        rokOfficeEl('div', { key: 'state', className: 'rok-of__state' },
-          rokOfficeEl('b', null, status === 'wait' ? rokOfficeNeed(agent) : status === 'busy' ? rokOfficeText('工作中', 'Working') : rokOfficeText('空闲', 'Idle')),
-          rokOfficeEl('span', null, rokOfficeAgo(status === 'wait' ? agent.pendingAction?.since ?? at : at))),
-        last ? rokOfficeEl('div', { key: 'last' }, rokOfficeEl('h3', null, rokOfficeText('最近一条消息', 'Last message')), rokOfficeEl('p', { className: 'rok-of__clamp' }, last)) : null,
-        usage ? rokOfficeEl('div', { key: 'usage', style: { display: 'flex', gap: 26 } }, number(rokOfficeCount(usage.total), rokOfficeText('今日 Token', 'Tokens today')), number(usage.requests, rokOfficeText('今日请求', 'Requests today'))) : null,
-      ])),
-    rokOfficeEl('div', { className: 'rok-of__foot' },
-      note ? rokOfficeEl('span', { className: 'rok-of__note', role: note.error ? 'alert' : 'status', 'data-error': note.error ? '' : undefined }, note.text) : null,
-      rokOfficeEl('div', { className: 'rok-of__send' },
-        rokOfficeEl('textarea', { ref: field, rows: 1, value: text, 'aria-label': rokOfficeText(`给${name}发消息`, `Message ${name}`), placeholder: rokOfficeText('发消息', 'Message'), onChange: event => setText(event.target.value),
-          onKeyDown: event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } } }),
-        rokOfficeEl('button', { type: 'button', 'aria-label': rokOfficeText('发送', 'Send'), disabled: !text.trim() || pending !== null, onClick: () => void send() }, rokOfficeIcon(ROK_OFFICE_ICONS.send, { width: 2 }))),
-      rokOfficeEl('div', { className: 'rok-of__acts' },
-        rokOfficeEl('button', { type: 'button', 'data-kind': status, onClick: () => store.openChat(agent.id) }, status === 'wait' ? rokOfficeText('去处理', 'Open and respond') : rokOfficeText('打开对话', 'Open chat')),
-        status === 'busy' ? rokOfficeEl('button', { type: 'button', disabled: pending !== null, onClick: () => void stop() }, rokOfficeText('停止任务', 'Stop')) : null)));
+        rokOfficeEl('p', null, [agent.title, roomName ? rokOfficeText(`现在在${roomName}`, `In the ${roomName.toLowerCase()}`) : ''].filter(Boolean).join(rokOfficeText('，', ', ')))),
+      chips(rokOfficeText('帽子', 'Hat'), ROK_OFFICE_HATS, look.wear.hat, hat => store.dress(agent.id, { hat })),
+      chips(rokOfficeText('衣服', 'Clothes'), ROK_OFFICE_CLOTHES, look.wear.kind, cloth => store.dress(agent.id, { cloth })),
+      rokOfficeEl('p', null, rokOfficeText('只保存在这台电脑上。在健身房里会换成运动服。', 'Kept on this computer only. In the gym everyone wears sportswear.')),
+      note ? rokOfficeEl('span', { className: 'rok-of__note', role: note.error ? 'alert' : 'status', 'data-error': note.error ? '' : undefined }, note.text) : null),
+    rokOfficeEl('div', { className: 'rok-of__acts' },
+      rokOfficeEl('button', { type: 'button', onClick: () => store.openChat(agent.id) }, rokOfficeText('打开对话', 'Open chat')),
+      status === 'busy' ? rokOfficeEl('button', { type: 'button', disabled: pending, onClick: () => void stop() }, rokOfficeText('停止任务', 'Stop')) : null));
 }
