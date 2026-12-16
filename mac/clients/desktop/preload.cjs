@@ -46,6 +46,10 @@ contextBridge.exposeInMainWorld('localBot', {
   deleteQuickPhrase: id => ipcRenderer.invoke('rokbot-local:suggestions-phrase-delete', { id }),
   reorderQuickPhrases: ids => ipcRenderer.invoke('rokbot-local:suggestions-phrase-reorder', { ids }),
   downloadAttachmentsZip: payload => ipcRenderer.invoke('rokbot-local:download-attachments-zip', payload),
+  // Features offered by the Host (renderer extensions/client-features.js).
+  featuresList: () => ipcRenderer.invoke('rokbot-local:features', { action: 'list' }),
+  featuresChoose: ({ id, enabled, consent } = {}) => ipcRenderer.invoke('rokbot-local:features', { action: 'choose', id, enabled, consent }),
+  featureFrameUrl: ({ id, version } = {}) => `sand-canvas://feature/${encodeURIComponent(String(id ?? ''))}?v=${encodeURIComponent(String(version ?? ''))}`,
   // Canvases (renderer extensions/canvas.js): frames over sand-canvas://, data from /local/canvases.
   canvasList: ({ agentId } = {}) => ipcRenderer.invoke('rokbot-local:canvas', { action: 'list', agentId }),
   canvasGet: ({ id } = {}) => ipcRenderer.invoke('rokbot-local:canvas', { action: 'get', id }),

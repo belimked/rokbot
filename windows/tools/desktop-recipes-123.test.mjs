@@ -71,7 +71,7 @@ for (const target of ['windows', 'mac', 'linux-x64', 'linux-arm64']) {
       const source = await readFile(new URL(name, extensionsUrl));
       const carriers = committed.filter(({ recipe }) => addedBytes(recipe).includes(source));
       const inOffice = OFFICE_TARGETS.includes(target);
-      const expected = name.startsWith('office') ? Number(inOffice) : name === 'list-mode-button.js' ? Number(!inOffice) : 1;
+      const expected = (name.startsWith('office') || ['client-features.js', 'feature-settings.js'].includes(name)) ? Number(inOffice) : name === 'list-mode-button.js' ? Number(!inOffice) : 1;
       assert.equal(carriers.length, expected, `${target}: ${name} must be included verbatim in ${expected} recipe(s)`);
     }
 

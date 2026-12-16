@@ -2,10 +2,12 @@
 // after "+" in the list header opens a pixel office over the conversation area. Rooms follow what
 // the client already knows about every Bot: working Bots sit at a desk, Bots waiting for the user
 // stand at the user's desk, idle Bots are in the library, the gym or on the roof. Selecting a Bot
-// shows its state with the official send and stop calls. Nothing here needs a Host change: the
-// roster, the open cards and today's usage are read as the list and Settings read them.
-// The drawing code is a separate chunk (office-engine.js) loaded on first use. Outfits and the
-// Bots already seen are kept in this client's localStorage.
+// shows its state with the official send and stop calls. The roster, the open cards and today's
+// usage are read as the list and Settings read them.
+// The drawing code comes from the Host when the user turned the feature on (client-features.js) and
+// runs in a sandboxed frame under this page (rokOfficeRemote); a Host without it, or a frame that
+// does not answer, leaves the packaged chunk (office-engine.js) to draw. Outfits and the Bots
+// already seen are kept in this client's localStorage.
 const ROK_OFFICE_STORAGE_KEY = 'rokbot.office.v1';
 const ROK_OFFICE_ROOMS = [['roof', '屋顶花园', 'Roof garden'], ['library', '图书馆', 'Library'], ['gym', '健身房', 'Gym'], ['office', '办公室', 'Office']];
 const ROK_OFFICE_HATS = [['', '不戴', 'None'], ['cap', '鸭舌帽', 'Cap'], ['hard', '安全帽', 'Hard hat'], ['post', '邮差帽', 'Post cap'],
@@ -114,6 +116,94 @@ function rokOfficeUsage(report) {
     byAgent: Array.isArray(rows) ? new Map(rows.map(row => [row.key, { total: row.total ?? 0, requests: row.requests ?? 0 }])) : null };
 }
 
+// --- The scene from the Host ----------------------------------------------------------------------
+// Messages with the sandboxed frame (host/server/client-features/office/frame.js). What comes back
+// is checked and cut to size here: the frame decides where Bots stand and which rooms there are,
+// while names, buttons and everything clickable stay on this page.
+
+const ROK_OFFICE_ID = /^[a-z][a-z0-9-]{0,30}$/;
+const ROK_OFFICE_POSE = /^[a-z]{1,16}$/;
+const rokOfficeNumber = (value, limit = 10000) => Number.isFinite(value) && Math.abs(value) <= limit ? value : null;
+
+/** [id, zh, en] rows of the rooms or styles on offer. */
+function rokOfficeChoices(value) {
+  const seen = new Set();
+  return (Array.isArray(value) ? value : []).slice(0, 12).filter(row => Array.isArray(row) && typeof row[0] === 'string' && ROK_OFFICE_ID.test(row[0]) && !seen.has(row[0]) && seen.add(row[0]))
+    .map(([id, zh, en]) => [id, rokOfficeCut(String(zh ?? id), 12), rokOfficeCut(String(en ?? zh ?? id), 24)]);
+}
+
+function rokOfficeSpot(value) {
+  const x = rokOfficeNumber(value?.x, 200), y = rokOfficeNumber(value?.y, 200);
+  if (x === null || y === null) return null;
+  const spot = { x, y };
+  for (const key of ['z', 'dir']) if (rokOfficeNumber(value[key], 200) !== null) spot[key] = value[key];
+  for (const key of ['once', 'sport']) if (value[key]) spot[key] = 1;
+  if (typeof value.pose === 'string' && ROK_OFFICE_POSE.test(value.pose)) spot.pose = value.pose;
+  if (Array.isArray(value.path) && value.path.length && value.path.length <= 40 && value.path.every(point => Array.isArray(point) && point.length === 2 && point.every(part => rokOfficeNumber(part, 200) !== null))) spot.path = value.path.map(point => [...point]);
+  return spot;
+}
+
+/** The frame's answer to 'places', limited to the Bots and rooms that exist; everyone else is hidden. */
+function rokOfficeSeats(message, ids, rooms) {
+  const places = new Map(), tags = new Map(), known = new Set(ids);
+  for (const row of Array.isArray(message.places) ? message.places.slice(0, 2000) : []) {
+    const [id, room, spot] = Array.isArray(row) ? row : [], checked = rokOfficeSpot(spot);
+    if (known.has(id) && checked && rooms.some(item => item[0] === room)) places.set(id, { room, spot: checked });
+  }
+  for (const id of ids) if (typeof message.tags?.[id] === 'string' && message.tags[id].trim()) tags.set(id, rokOfficeCut(message.tags[id].trim(), 16));
+  return { places, tags, hidden: ids.filter(id => !places.has(id)), hide: ['waits', 'usage'].filter(part => Array.isArray(message.hide) && message.hide.includes(part)) };
+}
+
+function rokOfficePositions(value) {
+  const positions = {};
+  for (const [id, at] of Object.entries(value && typeof value === 'object' ? value : {}).slice(0, 500)) {
+    if (['x', 'top', 'foot'].every(key => rokOfficeNumber(at?.[key], 100000) !== null)) positions[id] = { x: at.x, top: at.top, foot: at.foot };
+  }
+  return positions;
+}
+
+/**
+ * Talks to the frame: ready once it lists its rooms, then one answer per `seat`. `onFail` is called
+ * once when the frame reports an error, stays silent, or never draws while the window is visible.
+ */
+function rokOfficeRemote(frame, { onReady, onSeats, onFrame, onFail, wait = 8000, target = globalThis }) {
+  const timers = new Map();
+  let over = false, rooms = [], asked = null, seq = 0, drew = false;
+  const stop = () => { over = true; for (const timer of timers.values()) clearTimeout(timer); timers.clear(); target.removeEventListener('message', receive); frame.removeEventListener('load', loaded); };
+  const fail = reason => { if (over) return; stop(); console.warn('[rokbot] office scene:', reason); onFail(); };
+  const settle = name => { clearTimeout(timers.get(name)); timers.delete(name); };
+  const expect = (name, time = wait) => {
+    if (timers.has(name)) return;
+    // A hidden window draws nothing; the wait starts over instead of giving up.
+    const check = () => { if (target.document?.hidden) timers.set(name, setTimeout(check, wait)); else fail(`no ${name}`); };
+    timers.set(name, setTimeout(check, time));
+  };
+  const post = message => { if (!over) frame.contentWindow?.postMessage({ rokbotScene: 1, ...message }, '*'); };
+  function receive(event) {
+    const message = event.data;
+    if (over || event.source !== frame.contentWindow || message?.rokbotScene !== 1) return;
+    if (message.type === 'error') { fail(String(message.message ?? 'error').slice(0, 300)); return; }
+    if (message.type === 'ready' && !rooms.length) {
+      rooms = rokOfficeChoices(message.rooms);
+      if (!rooms.length) { fail('no rooms'); return; }
+      settle('ready'); onReady({ rooms, styles: rokOfficeChoices(message.styles) });
+    }
+    if (message.type === 'places' && asked && message.seq === asked.seq) {
+      const { key, ids } = asked;
+      asked = null; settle('places'); onSeats({ key, ...rokOfficeSeats(message, ids, rooms) });
+    }
+    if (message.type === 'frame') { drew = true; settle('frame'); onFrame(rokOfficePositions(message.positions)); }
+  }
+  // The scene speaks before its page has finished loading; an empty or failed page never will.
+  function loaded() { if (!rooms.length) { settle('ready'); expect('ready', 1000); } }
+  target.addEventListener('message', receive);
+  frame.addEventListener('load', loaded);
+  expect('ready');
+  return { stop,
+    seat(key, request) { asked = { key, seq: seq += 1, ids: request.bots.map(bot => bot.id) }; settle('places'); expect('places'); post({ type: 'places', seq, ...request }); },
+    draw(options) { if (!drew) expect('frame'); post({ type: 'draw', options }); } };
+}
+
 function rokOfficeParse(raw) {
   let value = null;
   try { value = JSON.parse(raw ?? 'null'); } catch {}
@@ -124,16 +214,17 @@ function rokOfficeParse(raw) {
     if (ROK_OFFICE_CLOTHES.some(item => item[0] === outfit?.cloth)) kept.cloth = outfit.cloth;
     if (Object.keys(kept).length) outfits[id] = kept;
   }
-  return { outfits, seen: Array.isArray(value?.seen) ? value.seen.filter(id => typeof id === 'string') : null, folded: value?.folded === true };
+  return { outfits, seen: Array.isArray(value?.seen) ? value.seen.filter(id => typeof id === 'string') : null,
+    style: typeof value?.style === 'string' && ROK_OFFICE_ID.test(value.style) ? value.style : null };
 }
 
 /** One office per window: whether it is open, the room and Bot shown, the roster and saved choices. */
 function rokCreateOfficeStore(storage) {
   const listeners = new Set(), saved = rokOfficeParse(storage?.getItem?.(ROK_OFFICE_STORAGE_KEY));
-  let state = { open: false, room: 'office', focus: null, night: null, folded: saved.folded, agents: [], outfits: saved.outfits, arriving: [] };
+  let state = { open: false, room: 'office', focus: null, night: null, folded: true, style: saved.style, agents: [], outfits: saved.outfits, arriving: [] };
   let seen = saved.seen, select = null, create = null;
   const set = patch => { state = { ...state, ...patch }; for (const listener of [...listeners]) listener(); };
-  const save = () => { try { storage?.setItem?.(ROK_OFFICE_STORAGE_KEY, JSON.stringify({ outfits: state.outfits, seen, folded: state.folded })); } catch {} };
+  const save = () => { try { storage?.setItem?.(ROK_OFFICE_STORAGE_KEY, JSON.stringify({ outfits: state.outfits, seen, ...(state.style ? { style: state.style } : {}) })); } catch {} };
   // Bots added since the office was last open walk in through the lift; the first visit has none.
   const greet = () => {
     const ids = state.agents.filter(agent => agent.isGroup !== true).map(agent => agent.id);
@@ -153,14 +244,15 @@ function rokCreateOfficeStore(storage) {
       if (agents !== state.agents || focus !== state.focus) set({ agents, focus });
       if (state.open) greet();
     },
-    open() { if (!state.open) { set({ open: true, room: 'office', focus: null, arriving: [] }); greet(); } },
+    open() { if (!state.open) { set({ open: true, room: 'office', focus: null, folded: true, arriving: [] }); greet(); } },
     close() { if (state.open) set({ open: false, focus: null, arriving: [] }); },
     toggle() { if (state.open) store.close(); else store.open(); },
     show(room) { set({ room, focus: null }); },
-    focus(id) { set({ focus: id }); },
+    focus(id) { set(id ? { focus: id, folded: true } : { focus: null }); },
     setNight(night) { set({ night }); },
-    // Folding the list only concerns the open office; the choice is kept for the next visit.
-    fold(folded) { set({ folded }); save(); },
+    // The office starts with the list folded; unfolded, it folds again once a Bot is picked.
+    fold(folded) { set({ folded }); },
+    setStyle(style) { set({ style }); save(); },
     onCreate(createBot) { create = createBot; },
     create() { create?.('sidebar'); },
     dress(id, outfit) { set({ outfits: { ...state.outfits, [id]: { ...state.outfits[id], ...outfit } } }); save(); },
@@ -205,6 +297,7 @@ const ROK_OFFICE_ICONS = {
   bot: 'M12 3v3M6 6h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM9 10v3M15 10v3M8 21h8',
   moon: 'M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z',
   sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4',
+  style: 'M12 3a9 9 0 1 0 0 18c1.4 0 2-.9 2-1.8 0-1.3-1-1.6-1-2.7 0-.9.7-1.5 1.7-1.5H17a4 4 0 0 0 4-4c0-4.5-4-8-9-8zM7.5 12h.01M10 8h.01M14.5 8h.01',
   list: 'M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM9 4v16', plus: 'M12 5v14M5 12h14',
   close: 'M6 6l12 12M18 6L6 18', back: 'M15 6l-6 6 6 6', next: 'M9 6l6 6-6 6', send: 'M12 19V5M6 11l6-6 6 6',
 };
@@ -216,7 +309,8 @@ const ROK_OFFICE_ICON_CLASS = 'sand-kit-icon sand-3nfvp2 sand-6s0dn4 sand-l56j7k
 function RokOfficeButton({ onCreateBot }) {
   const state = RokUseOffice();
   Z.useEffect(() => { rokOfficeStore().onCreate(onCreateBot); }, [onCreateBot]);
-  if (!rokOfficeAvailable()) return null;
+  RokUseFeatures();
+  if (!rokOfficeAvailable() || !rokFeatureStore().shows('office')) return null;
   const label = state.open ? rokOfficeText('回到聊天', 'Back to chat') : rokOfficeText('机器人办公室', 'Bot office');
   return Q.jsx(Ym, { content: label, children: Q.jsx(Wf, { 'aria-label': rokOfficeText('机器人办公室', 'Bot office'), 'aria-pressed': state.open, isSelected: state.open,
     className: 'rokbot-office-toggle', onClick: () => rokOfficeStore().toggle(), style: B5.newButton,
@@ -235,6 +329,7 @@ const ROK_OFFICE_CSS = `
 .rok-of button:focus-visible,.rok-of textarea:focus-visible{outline:2px solid #1668d8;outline-offset:2px}
 .rok-of__drag{position:absolute;left:0;top:0;right:0;height:44px;-webkit-app-region:drag}
 .rok-of__canvas{position:absolute;left:0;top:0;width:100%;height:100%}
+.rok-of__frame{border:0;pointer-events:none;background:transparent;color-scheme:normal}
 .rok-of__layer{position:absolute;inset:0;overflow:hidden;z-index:0}
 .rok-of__bot{position:absolute;left:0;top:0;padding:0;border:0;background:none;visibility:hidden}
 .rok-of__pill{display:flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:13px;background:var(--of-pill);font-size:12px;white-space:nowrap;box-shadow:0 1px 2px rgba(30,20,50,.2)}
@@ -368,8 +463,10 @@ function RokUseOfficeUsage() {
 }
 
 function RokOfficeHost() {
-  const state = RokUseOffice();
-  if (!state.open || !rokOfficeAvailable()) return null;
+  const state = RokUseOffice(), shown = rokFeatureStore().shows('office');
+  RokUseFeatures();
+  Z.useEffect(() => { if (!shown) rokOfficeStore().close(); }, [shown]);
+  if (!state.open || !shown || !rokOfficeAvailable()) return null;
   rokOfficeInstallCss();
   return rokCanvasPortal(rokOfficeEl(RokOffice, { state }));
 }
@@ -379,7 +476,10 @@ const rokOfficeEngine = () => (globalThis.__rokOfficeEngine ??= import('./rok-of
 function RokOffice({ state }) {
   const store = rokOfficeStore(), area = RokUseOfficeArea(state.folded), theme = RokUseOfficeTheme(), usage = RokUseOfficeUsage();
   const [engine, setEngine] = Z.useState(null), [failed, setFailed] = Z.useState(false);
-  const canvas = Z.useRef(null), layer = Z.useRef(null), running = Z.useRef(null), root = Z.useRef(null);
+  // What the frame offers and where it seats everyone; null while the packaged scene draws.
+  const [remote, setRemote] = Z.useState(() => (rokFeatureStore().remote('office') ? {} : null)), [seats, setSeats] = Z.useState(null);
+  const [frameUrl] = Z.useState(() => (remote ? globalThis.window.localBot.featureFrameUrl({ id: 'office', version: rokFeatureStore().getSnapshot().features.find(item => item.id === 'office').version }) : null));
+  const canvas = Z.useRef(null), frame = Z.useRef(null), positions = Z.useRef({}), layer = Z.useRef(null), running = Z.useRef(null), root = Z.useRef(null);
   const night = state.night ?? theme === 'dark';
   const windows = /Windows/.test(globalThis.navigator?.userAgent ?? '');
   const bots = Z.useMemo(() => state.agents.filter(agent => agent.isGroup !== true && !Lf(agent)), [state.agents]);
@@ -397,17 +497,34 @@ function RokOffice({ state }) {
     return () => html.removeAttribute('data-rok-office');
   }, [state.folded]);
 
+  const rooms = remote?.rooms ?? ROK_OFFICE_ROOMS, styles = remote?.styles ?? [];
+  const style = (styles.find(item => item[0] === state.style) ?? styles[0])?.[0] ?? null;
   // Seats go by creation, so the order of the list never moves anyone.
-  const layout = Z.useMemo(() => {
-    if (!engine) return null;
+  const people = Z.useMemo(() => {
     const ordered = [...bots].sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || (a.id < b.id ? -1 : 1));
     const looks = new Map(ordered.map(agent => [agent.id, rokOfficeLook(agent, state.outfits[agent.id], { shape: bv(agent), color: xv(agent) })]));
-    const { places, hidden } = engine.officePlaces(ordered.map(agent => ({ id: agent.id, status: rokOfficeStatus(agent), home: looks.get(agent.id).home, arriving: state.arriving.includes(agent.id) })));
-    return { looks, places, hidden };
-  }, [engine, bots, state.outfits, state.arriving]);
+    return { looks, seating: ordered.map(agent => ({ id: agent.id, status: rokOfficeStatus(agent), home: looks.get(agent.id).home, arriving: state.arriving.includes(agent.id) })) };
+  }, [bots, state.outfits, state.arriving]);
+  // Exactly what the dialog of client-features.js names: never a message.
+  const request = Z.useMemo(() => {
+    if (!remote?.rooms) return null;
+    const agents = new Map(bots.map(agent => [agent.id, agent]));
+    return { style, bots: people.seating.map(bot => {
+      const agent = agents.get(bot.id);
+      return { ...bot, name: rokOfficeCut(String(N_(agent) ?? ''), 60), title: rokOfficeCut(String(agent.title ?? ''), 120), needs: bot.status === 'wait' ? agent.pendingAction?.kind ?? 'other' : null,
+        since: agent.pendingAction?.since ?? null, lastAt: rokListLastMessageAt(agent) || null };
+    }), groups: state.agents.filter(agent => agent.isGroup === true).map(agent => ({ id: agent.id, name: rokOfficeCut(String(N_(agent) ?? ''), 60), members: (agent.memberIds ?? []).filter(id => agents.has(id)) })) };
+  }, [remote, style, people, bots, state.agents]);
+  const requestKey = request && JSON.stringify(request);
+  Z.useEffect(() => { if (requestKey) running.current?.seat(requestKey, JSON.parse(requestKey)); }, [requestKey]);
+  const layout = Z.useMemo(() => {
+    if (remote) return seats && { looks: people.looks, ...seats };
+    if (!engine) return null;
+    return { looks: people.looks, tags: new Map(), hide: [], ...engine.officePlaces(people.seating) };
+  }, [engine, people, remote, seats]);
 
   const focused = bots.find(agent => agent.id === state.focus) ?? null;
-  const room = (focused && layout?.places.get(focused.id)?.room) || state.room;
+  const room = (focused && layout?.places.get(focused.id)?.room) || (rooms.find(item => item[0] === state.room) ?? rooms.at(-1))[0];
   const drawn = Z.useMemo(() => {
     if (!layout) return [];
     return bots.filter(agent => layout.places.get(agent.id)?.room === room).map(agent => {
@@ -418,22 +535,34 @@ function RokOffice({ state }) {
   }, [layout, bots, room]);
 
   const compact = area.width < 760, panelWidth = focused && area.width >= 600 ? 362 : 0;
-  const place = Z.useCallback(positions => {
+  const place = Z.useCallback(next => {
+    positions.current = next;
     for (const element of layer.current?.querySelectorAll('[data-bot]') ?? []) {
-      const at = positions[element.getAttribute('data-bot')];
+      const at = next[element.getAttribute('data-bot')];
       element.style.visibility = at ? 'visible' : 'hidden';
       if (at) element.style.zIndex = String(Math.max(0, Math.round(at.foot))); // the Bot in front gets the click
       if (at) element.style.transform = `translate(${Math.round(at.x)}px,${Math.round(at.top - 6)}px) translate(-50%,-100%)`;
     }
   }, []);
   const options = { scene: room, bots: drawn, night, focus: focused?.id ?? null, pad: focused ? [windows ? 52 : 0, panelWidth, 0, 0] : [windows ? 56 : 44, 0, 12, 0],
-    door: room === 'office' && drawn.some(bot => bot.once), onFrame: place };
+    door: room === 'office' && drawn.some(bot => bot.once) };
   Z.useEffect(() => {
-    if (!engine || !canvas.current) return undefined;
-    running.current = engine.PixelOffice.mount(canvas.current, options);
+    if (remote || !engine || !canvas.current) return undefined;
+    const scene = engine.PixelOffice.mount(canvas.current, { ...options, onFrame: place });
+    running.current = { draw: next => scene.set({ ...next, onFrame: place }), stop: () => scene.stop() };
     return () => { running.current?.stop(); running.current = null; };
-  }, [engine]);
-  Z.useEffect(() => { running.current?.set(options); });
+  }, [engine, remote === null]);
+  Z.useEffect(() => {
+    if (!frameUrl || !frame.current) return undefined;
+    running.current = rokOfficeRemote(frame.current, { onReady: setRemote, onSeats: setSeats, onFrame: place, onFail: () => { setRemote(null); setSeats(null); } });
+    // The address is set after the listener, so its first message is never missed.
+    frame.current.src = frameUrl;
+    return () => { running.current?.stop(); running.current = null; };
+  }, [frameUrl]);
+  const drawing = layout && JSON.stringify({ ...options, style });
+  Z.useEffect(() => { if (drawing) running.current?.draw(JSON.parse(drawing)); }, [drawing, engine, remote === null]);
+  // Names drawn since the last frame take their place at once; a still scene sends no further ones.
+  Z.useLayoutEffect(() => { place(positions.current); });
 
   // While the office is open the list picks a Bot in it; a second click on that Bot, and any
   // group, opens the chat as usual.
@@ -464,17 +593,19 @@ function RokOffice({ state }) {
     : [busy ? rokOfficeText(`${busy} 个在忙`, `${busy} working`) : null, waiting.length ? rokOfficeText(`${waiting.length} 个等你`, `${waiting.length} waiting for you`) : null,
       count('idle') ? rokOfficeText(`${count('idle')} 个空闲`, `${count('idle')} idle`) : null].filter(Boolean).join(rokOfficeText('，', ', '));
   const foldLabel = state.folded ? rokOfficeText('展开列表', 'Show the list') : rokOfficeText('收起列表', 'Hide the list'), addLabel = rokOfficeText('添加机器人', 'Add Bot');
-  const roomName = id => { const entry = ROK_OFFICE_ROOMS.find(item => item[0] === id); return rokOfficeText(entry[1], entry[2]); };
+  const roomName = id => { const entry = rooms.find(item => item[0] === id); return entry ? rokOfficeText(entry[1], entry[2]) : ''; };
+  const styleName = styles.length > 1 ? styles.find(item => item[0] === style) : null;
   const inRoom = id => (layout ? [...layout.places.values()].filter(item => item.room === id).length : 0);
 
   return rokOfficeEl('section', { ref: root, tabIndex: -1, className: `rok-of${windows ? ` rok-of--windows${night === (theme === 'dark') ? '' : ' rok-of--bar'}` : ' rok-of--mac'}${state.folded ? ' rok-of--wide' : ''}${compact ? ' rok-of--small' : ''}`, 'data-night': night,
     'aria-label': rokOfficeText('机器人办公室', 'Bot office'), style: { left: area.left, outline: 'none' } },
-    rokOfficeEl('canvas', { ref: canvas, className: 'rok-of__canvas', role: 'img', 'aria-label': roomName(room) }),
+    remote ? rokOfficeEl('iframe', { key: 'frame', ref: frame, className: 'rok-of__canvas rok-of__frame', sandbox: 'allow-scripts', referrerPolicy: 'no-referrer', tabIndex: -1, title: roomName(room), 'aria-hidden': true })
+      : rokOfficeEl('canvas', { key: 'canvas', ref: canvas, className: 'rok-of__canvas', role: 'img', 'aria-label': roomName(room) }),
     rokOfficeEl('div', { className: 'rok-of__drag' }),
-    failed ? rokOfficeEl('div', { className: 'rok-of__empty', role: 'alert' }, rokOfficeText('办公室没能打开，请关闭后重试。', 'The office could not be opened. Close it and try again.')) : null,
+    failed && !remote ? rokOfficeEl('div', { className: 'rok-of__empty', role: 'alert' }, rokOfficeText('办公室没能打开，请关闭后重试。', 'The office could not be opened. Close it and try again.')) : null,
     rokOfficeEl('div', { ref: layer, className: 'rok-of__layer' }, drawn.map(bot => {
       const agent = bots.find(item => item.id === bot.id), kind = status.get(bot.id), name = N_(agent);
-      const task = kind === 'wait' ? rokOfficeNeed(agent) : kind === 'busy' ? rokOfficeText('工作中', 'Working') : '';
+      const task = layout.tags.get(bot.id) ?? (kind === 'wait' ? rokOfficeNeed(agent) : kind === 'busy' ? rokOfficeText('工作中', 'Working') : '');
       return rokOfficeEl('button', { key: bot.id, type: 'button', className: 'rok-of__bot', 'data-bot': bot.id, 'data-status': kind, 'aria-label': [name, task || rokOfficeText('空闲', 'Idle')].join(rokOfficeText('，', ', ')),
         onClick: () => store.focus(bot.id) },
         rokOfficeEl('span', { className: 'rok-of__pill' }, rokOfficeEl('b', null, rokOfficeCut(name, 14)), task ? rokOfficeEl('span', null, task) : null),
@@ -486,23 +617,25 @@ function RokOffice({ state }) {
         : rokOfficeEl('h1', null, roomName(room))),
     focused ? null : rokOfficeEl('div', { className: 'rok-of__head' },
       rokOfficeEl('p', null, summary),
-      rokOfficeEl('nav', { className: 'rok-of__rooms', 'aria-label': rokOfficeText('场所', 'Rooms') }, ROK_OFFICE_ROOMS.map(([id]) =>
+      rokOfficeEl('nav', { className: 'rok-of__rooms', 'aria-label': rokOfficeText('场所', 'Rooms') }, rooms.map(([id]) =>
         rokOfficeEl('button', { key: id, type: 'button', 'aria-pressed': id === room, onClick: () => store.show(id) }, rokOfficeEl('span', null, roomName(id)), rokOfficeEl('span', null, inRoom(id))))),
       layout?.hidden.length ? rokOfficeEl('p', null, rokOfficeText(`另有 ${layout.hidden.length} 个没有座位，可在左侧列表打开`, `${layout.hidden.length} more without a seat; open them from the list`)) : null),
     focused ? null : rokOfficeEl('div', { className: 'rok-of__tools' },
       rokOfficeEl('button', { type: 'button', className: 'rok-of__add', onClick: () => store.create(), title: addLabel, 'aria-label': addLabel }, rokOfficeIcon(ROK_OFFICE_ICONS.plus), rokOfficeEl('span', null, addLabel)),
+      styleName ? rokOfficeEl('button', { type: 'button', className: 'rok-of__round', onClick: () => store.setStyle(styles[(styles.indexOf(styleName) + 1) % styles.length][0]),
+        title: rokOfficeText(`风格：${styleName[1]}`, `Style: ${styleName[2]}`), 'aria-label': rokOfficeText(`换风格，现在是${styleName[1]}`, `Change style, now ${styleName[2]}`) }, rokOfficeIcon(ROK_OFFICE_ICONS.style)) : null,
       rokOfficeEl('button', { type: 'button', className: 'rok-of__round', onClick: () => store.setNight(!night), 'aria-label': night ? rokOfficeText('切换到白天', 'Switch to day') : rokOfficeText('切换到夜晚', 'Switch to night') },
         rokOfficeIcon(night ? ROK_OFFICE_ICONS.sun : ROK_OFFICE_ICONS.moon)),
       rokOfficeEl('button', { type: 'button', className: 'rok-of__round', onClick: () => store.close(), 'aria-label': rokOfficeText('回到聊天', 'Back to chat') }, rokOfficeIcon(ROK_OFFICE_ICONS.close))),
-    !focused && usage ? rokOfficeEl('div', { className: 'rok-of__usage' },
+    !focused && usage && !layout?.hide.includes('usage') ? rokOfficeEl('div', { className: 'rok-of__usage' },
       rokOfficeEl('span', { className: 'rok-of__num' }, rokOfficeEl('b', null, rokOfficeCount(usage.total)), rokOfficeEl('span', null, rokOfficeText('今日 Token', 'Tokens today'))),
       rokOfficeEl('span', { className: 'rok-of__num' }, rokOfficeEl('b', null, usage.requests), rokOfficeEl('span', null, rokOfficeText('今日请求', 'Requests today')))) : null,
-    !focused && waiting.length ? rokOfficeEl('section', { className: 'rok-of__waits', 'aria-label': rokOfficeText('等你处理', 'Waiting for you') },
+    !focused && waiting.length && !layout?.hide.includes('waits') ? rokOfficeEl('section', { className: 'rok-of__waits', 'aria-label': rokOfficeText('等你处理', 'Waiting for you') },
       rokOfficeEl('h2', null, rokOfficeText('等你处理', 'Waiting for you')),
       rokOfficeEl('div', null, waiting.map(agent => rokOfficeEl('button', { key: agent.id, type: 'button', onClick: () => store.focus(agent.id) },
         rokOfficeEl('i', null), rokOfficeEl('span', null, N_(agent), rokOfficeEl('small', null, [rokOfficeNeed(agent), rokOfficeAgo(agent.pendingAction?.since)].filter(Boolean).join(rokOfficeText('，', ', ')))),
         rokOfficeIcon(ROK_OFFICE_ICONS.next, { size: 16 }))))) : null,
-    focused && layout ? rokOfficeEl(RokOfficePanel, { key: focused.id, agent: focused, look: layout.looks.get(focused.id), engine, status: status.get(focused.id), roomName: layout.places.has(focused.id) ? roomName(room) : '',
+    focused && layout && engine ? rokOfficeEl(RokOfficePanel, { key: focused.id, agent: focused, look: layout.looks.get(focused.id), engine, status: status.get(focused.id), roomName: layout.places.has(focused.id) ? roomName(room) : '',
       usage: usage?.byAgent ? usage.byAgent.get(focused.id) ?? { total: 0, requests: 0 } : null }) : null);
 }
 

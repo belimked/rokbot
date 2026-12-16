@@ -357,7 +357,7 @@ export function specForTarget(target = 'windows') {
       { replace: '...Eb.map(e=>[e,`usage`]),[`manage-plan`,`usage`],[`personal-usage`,`usage`],[`usage-breakdown`,`usage`],',
         text: '...Eb.map(e=>[e,`general`]),[`manage-plan`,`usage`],[`personal-usage`,`general`],[`usage-breakdown`,`general`],' },
       { replace: '[`import-memory`,`general`],[`selfie`,`general`]]',
-        text: '[`import-memory`,`general`],[`selfie`,`general`],[`input-suggestions`,`general`],[`proactive-interaction`,`general`],[`migrate`,`general`],[`about`,`updates`],[`avatar-style`,`general`],[`list-arrangement`,`general`],[`voice`,`general`],[`connection`,`general`],[`remote-desktop`,`computer`],[`rokbot-updates`,`updates`],[`rokbot-about`,`updates`]]' },
+        text: '[`import-memory`,`general`],[`selfie`,`general`],[`input-suggestions`,`general`],[`proactive-interaction`,`general`],[`migrate`,`general`],[`about`,`updates`],[`avatar-style`,`general`],[`list-arrangement`,`general`],[`voice`,`general`],[`connection`,`general`],[`remote-desktop`,`computer`],[`rokbot-updates`,`updates`],[`rokbot-about`,`updates`]' + (office ? ',[`features`,`general`]' : '') + ']' },
       { append: extension('avatar-style.js') },
     ]),
 
@@ -405,8 +405,9 @@ export function specForTarget(target = 'windows') {
       { replace: '(0,$.jsx)(Kn,{children:(0,$.jsx)(n,{id:`NFRGrQ`})})', text: 'null' },
       { replace: '(0,$.jsx)(yt,{as:`span`,color:`tertiary`,level:`sm`,children:v})]}):null', text: 'null]}):null' },
       { replace: 'children:[f,h,g,_,C,v,y,b,x,S,n,w,T,E,D,O,k]',
-        text: 'children:[f,h,(0,$.jsx)(RokAvatarStyleSettings,{}),(0,$.jsx)(RokListArrangementSettings,{}),(0,$.jsx)(RokModelSettings,{}),(0,$.jsx)(RokUsageSettings,{}),(0,$.jsx)(GrokRealtimeVoiceSettings,{}),g,_,C,v,y,b,x,S,n,w,T,D,O,k]' },
+        text: 'children:[f,h,(0,$.jsx)(RokAvatarStyleSettings,{}),(0,$.jsx)(RokListArrangementSettings,{}),' + (office ? '(0,$.jsx)(RokFeatureSettings,{}),' : '') + '(0,$.jsx)(RokModelSettings,{}),(0,$.jsx)(RokUsageSettings,{}),(0,$.jsx)(GrokRealtimeVoiceSettings,{}),g,_,C,v,y,b,x,S,n,w,T,D,O,k]' },
       { append: extension('general-pane.js') },
+      ...(office ? [{ append: extension('feature-settings.js') }] : []),
     ]),
 
     // Settings > Computer: the Host manages the Bot's computer; this computer's access stays.
@@ -437,7 +438,7 @@ export function specForTarget(target = 'windows') {
     edit(chunks.eagerApp, [
       { prepend: I18N },
       { replace: 'let f;e[5]===Symbol.for(`react.memo_cache_sentinel`)?(f=(0,Q.jsx)(bFn,{}),e[5]=f):f=e[5];',
-        text: 'let f=(0,Q.jsxs)(Q.Fragment,{children:[(0,Q.jsx)(bFn,{}),(0,Q.jsx)(RokNeedsModelBanner,{}),(0,Q.jsx)(RokModelConfigHost,{}),(0,Q.jsx)(RokBatchImageHost,{}),(0,Q.jsx)(RokCanvasStageHost,{})' + (office ? ',(0,Q.jsx)(RokOfficeHost,{})' : '') + ']});' },
+        text: 'let f=(0,Q.jsxs)(Q.Fragment,{children:[(0,Q.jsx)(bFn,{}),(0,Q.jsx)(RokNeedsModelBanner,{}),(0,Q.jsx)(RokModelConfigHost,{}),(0,Q.jsx)(RokBatchImageHost,{}),(0,Q.jsx)(RokCanvasStageHost,{})' + (office ? ',(0,Q.jsx)(RokOfficeHost,{}),(0,Q.jsx)(RokFeatureHost,{})' : '') + ']});' },
       // Canvases (extensions/canvas.js): a RokBot canvas link (`/canvas/app/<id>`) is an ordinary
       // link to the link classifier, and the link component draws it as a canvas card that opens
       // the canvas inside the app; Bot details list the Bot's canvases after its routines.
@@ -514,6 +515,7 @@ export function specForTarget(target = 'windows') {
         { insertAfter: 'icon:`plus`,style:B5.newButton})})', text: ',(0,Q.jsx)(RokOfficeButton,{onCreateBot:f==null?h:f.onCreateBot})' },
         { replace: '(ut=()=>{y(`workspace`),g(),lt(),fe()}', text: '(ut=()=>{rokOfficeStore().close(),y(`workspace`),g(),lt(),fe()}' },
         { insertAfter: 'closeNewChat:fe,isLauncherOpen:pe}=ce,me=f.desktopWindow,he;', text: 'RokUseOfficeYield(le);' },
+        { append: extension('client-features.js') },
         { append: extension('office.js') },
       ] : []),
       { append: extension('settings-links.js') },

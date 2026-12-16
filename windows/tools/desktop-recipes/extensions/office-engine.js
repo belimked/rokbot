@@ -3,6 +3,9 @@
 //   mount(canvas, { scene, bots, night, focus, door, pad, onFrame }) -> { set, reset, stop }
 //   portrait(canvas, bot)   one Bot, 44x52 px
 //   officePlaces(bots)      which room and seat every Bot has
+//   OFFICE_SCENE            the rooms and styles on offer
+// The Host serves the same file to clients that load the scene from it (host/server/client-features
+// /office/scene.js, kept identical by host/tests/client-features.test.mjs).
 // Original isometric pixel office. Everything is drawn in code on a low-resolution canvas and scaled up.
 export const PixelOffice = (function () {
   const WW = 640, WH = 470, OY = 118, WALL = 66;
@@ -421,8 +424,9 @@ export const PixelOffice = (function () {
       if (st.onFrame) { const o = {}; for (const k in pos) o[k] = { x: ox + pos[k][0] * cam.z, top: oy + pos[k][1] * cam.z, foot: oy + pos[k][2] * cam.z, pose: pos[k][3] }; st.onFrame(o, cam.z); }
     }
     let raf = 0, last = -99; const reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches; if (reduce) st.still = true;
-    const loop = t => { if (t - last > 60) { last = t; render(t); } raf = requestAnimationFrame(loop); }; render(0); raf = requestAnimationFrame(loop);
-    return { set(o) { Object.assign(st, o); if (reduce) st.still = true; }, reset(id) { delete live[id]; }, stop() { cancelAnimationFrame(raf); } };
+    let drawn = ''; // a still scene is drawn again only after a change
+    const loop = t => { if (t - last > 60) { last = t; const size = st.still ? `${canvas.clientWidth},${canvas.clientHeight},${window.devicePixelRatio}` : ''; if (!st.still || size !== drawn) { render(t); drawn = size; } } raf = requestAnimationFrame(loop); }; render(0); raf = requestAnimationFrame(loop);
+    return { set(o) { Object.assign(st, o); if (reduce) st.still = true; drawn = ''; }, reset(id) { delete live[id]; }, stop() { cancelAnimationFrame(raf); } };
   }
   function portrait(canvas, b, scale) { const s = botSprite(b, 'idle', -1, 0), g = canvas.getContext('2d'); canvas.width = 44; canvas.height = 52; g.clearRect(0, 0, 44, 52); g.drawImage(s, 0, 0); }
   return { mount, portrait, SPOT };
@@ -459,6 +463,10 @@ const OFFICE_ROOMS = {
   ],
 };
 const OFFICE_ENTRANCE = [[9.15, 1.5], [9.15, 11.6], [7.9, 11.7], [7.9, 14.2], [4.0, 14.3]];
+export const OFFICE_SCENE = {
+  rooms: [['roof', '屋顶花园', 'Roof garden'], ['library', '图书馆', 'Library'], ['gym', '健身房', 'Gym'], ['office', '办公室', 'Office']],
+  styles: [['classic', '经典', 'Classic']],
+};
 export const OFFICE_LIFT = { x: 11.2, y: 1.05 };
 
 /**

@@ -12,7 +12,7 @@ function office(globals = {}) {
   const module = { exports: {} };
   const context = vm.createContext({ console, module, exports: module.exports, navigator: { userAgent: '' }, ...globals });
   vm.runInContext(`${groups};globalThis.__groups = typeof RokBotListGroups === 'undefined' ? module.exports : RokBotListGroups;`, context);
-  const names = ['rokOfficeStatus', 'rokOfficeJob', 'rokOfficeLook', 'rokOfficeUsage', 'rokOfficeLastText', 'rokOfficeParse', 'rokOfficeAgo', 'rokOfficeCount', 'rokCreateOfficeStore', 'rokOfficeAvailable'];
+  const names = ['rokOfficeStatus', 'rokOfficeJob', 'rokOfficeLook', 'rokOfficeUsage', 'rokOfficeLastText', 'rokOfficeParse', 'rokOfficeAgo', 'rokOfficeCount', 'rokOfficeChoices', 'rokOfficeSeats', 'rokOfficePositions', 'rokOfficeRemote', 'rokCreateOfficeStore', 'rokOfficeAvailable'];
   vm.runInContext(`const rokListGroupOf = agent => __groups.groupOf(agent);${read('office.js')};globalThis.out = { ${names} };`, context);
   return context.out;
 }
@@ -71,8 +71,8 @@ test('the store remembers outfits, greets only new Bots and survives damaged sto
   assert.deepEqual(plain(second.getSnapshot().outfits.a), { hat: 'cap', cloth: 'suit' });
   second.focus('b'); second.feed([a]);
   assert.equal(second.getSnapshot().focus, null);
-  assert.deepEqual(plain(rokOfficeParse('{broken')), { outfits: {}, seen: null, folded: false });
-  assert.deepEqual(plain(rokOfficeParse('{"outfits":{"a":{"hat":"crown"}},"seen":5}')), { outfits: {}, seen: null, folded: false });
+  assert.deepEqual(plain(rokOfficeParse('{broken')), { outfits: {}, seen: null, style: null });
+  assert.deepEqual(plain(rokOfficeParse('{"outfits":{"a":{"hat":"crown"}},"seen":5}')), { outfits: {}, seen: null, style: null });
 });
 
 test('opening a chat leaves the office and selects the Bot', () => {
@@ -82,13 +82,14 @@ test('opening a chat leaves the office and selects the Bot', () => {
   assert.equal(store.getSnapshot().open, false); assert.deepEqual(picked, ['a']);
 });
 
-test('the folded list is remembered without marking any Bot as new', () => {
-  const { rokCreateOfficeStore } = office(), disk = storage(), first = rokCreateOfficeStore(disk);
-  first.fold(true);
-  const second = rokCreateOfficeStore(disk);
-  assert.equal(second.getSnapshot().folded, true);
-  second.feed([{ id: 'a' }]); second.open();
-  assert.deepEqual(plain(second.getSnapshot().arriving), []);
+test('the list is folded when the office opens and again once a Bot is picked', () => {
+  const { rokCreateOfficeStore } = office(), store = rokCreateOfficeStore(storage({ 'rokbot.office.v1': '{"folded":false}' }));
+  const folded = () => store.getSnapshot().folded;
+  store.feed([{ id: 'a' }]); store.open(); assert.equal(folded(), true);
+  store.fold(false); assert.equal(folded(), false);
+  store.focus('a'); assert.equal(folded(), true);
+  store.fold(false); store.focus(null); assert.equal(folded(), false);
+  store.close(); store.open(); assert.equal(folded(), true);
 });
 
 test('adding a Bot from the office uses the create call of the list header', () => {
@@ -115,4 +116,106 @@ test('a crowd fills every seat before anyone goes without', () => {
   assert.equal(places.size + hidden.length, 60);
   assert.equal(new Set([...places.values()].map(place => place.spot)).size, places.size);
   assert.ok(places.size >= 8 + 9 + 9 + 9);
+});
+
+test('the frame can only seat known Bots in rooms it announced', () => {
+  const { rokOfficeChoices, rokOfficeSeats, rokOfficePositions } = office();
+  const rooms = rokOfficeChoices([['office', '办公室', 'Office'], ['office', 'x', 'x'], ['<b>', 'x', 'x'], 'no', ['lab', '一个特别特别特别特别长的房间名', 'Lab']]);
+  assert.deepEqual(plain(rooms.map(row => row[0])), ['office', 'lab']);
+  assert.ok([...rooms[1][1]].length <= 13);
+  const seats = rokOfficeSeats({ places: [['a', 'office', { x: 1, y: 2, pose: 'type', path: [[1, 2], [3, 4]], onclick: 'x' }], ['b', 'cellar', { x: 1, y: 1 }], ['c', 'lab', { x: Infinity, y: 1 }], ['ghost', 'lab', { x: 1, y: 1 }], null],
+    tags: { a: ' 写报告写报告写报告写报告写报告写报告 ', ghost: 'x', b: 5 }, hide: ['waits', 'nav'] }, ['a', 'b', 'c'], rooms);
+  assert.deepEqual(plain([...seats.places]), [['a', { room: 'office', spot: { x: 1, y: 2, pose: 'type', path: [[1, 2], [3, 4]] } }]]);
+  assert.deepEqual(plain(seats.hidden), ['b', 'c']);
+  assert.deepEqual([...seats.tags.keys()], ['a']); assert.ok([...seats.tags.get('a')].length <= 17);
+  assert.deepEqual(plain(seats.hide), ['waits']);
+  assert.deepEqual(plain(rokOfficePositions({ a: { x: 1, top: 2, foot: 3, z: 9 }, b: { x: '1', top: 2, foot: 3 }, c: null })), { a: { x: 1, top: 2, foot: 3 } });
+});
+
+/** A window whose timers run by hand, with a frame that records what it is sent. */
+function stage() {
+  const timers = new Map(), listeners = new Set(), sent = [], events = [];
+  let id = 0;
+  const source = { postMessage: message => sent.push(plain(message)) }, target = { document: { hidden: false }, addEventListener: (_, listener) => listeners.add(listener), removeEventListener: (_, listener) => listeners.delete(listener) };
+  const { rokOfficeRemote } = office({ console: { warn() {} }, setTimeout: run => { timers.set(id += 1, run); return id; }, clearTimeout: timer => timers.delete(timer) });
+  const on = name => value => events.push([name, value]);
+  const scene = rokOfficeRemote({ contentWindow: source, addEventListener() {}, removeEventListener() {} }, { target, onReady: on('ready'), onSeats: on('seats'), onFrame: on('frame'), onFail: on('fail') });
+  return { scene, sent, events, target, timers, listeners, elapse: () => { for (const [timer, run] of [...timers]) { timers.delete(timer); run(); } },
+    say: (data, from = source) => { for (const listener of [...listeners]) listener({ source: from, data: { rokbotScene: 1, ...data } }); } };
+}
+
+test('the scene from the Host seats and draws, and only its own frame is heard', () => {
+  const { scene, sent, events, say, elapse } = stage(), rooms = [['office', '办公室', 'Office']];
+  say({ type: 'ready', rooms }, {});
+  assert.equal(events.length, 0);
+  say({ type: 'ready', rooms });
+  scene.seat('old', { bots: [{ id: 'a' }] }); scene.seat('new', { bots: [{ id: 'a' }] });
+  say({ type: 'places', seq: 1, places: [['a', 'office', { x: 9, y: 9 }]] });
+  say({ type: 'places', seq: 2, places: [['a', 'office', { x: 1, y: 1 }]] });
+  scene.draw({ scene: 'office' }); say({ type: 'frame', positions: {} });
+  elapse();
+  assert.deepEqual(events.map(([name, value]) => [name, value?.key]), [['ready', undefined], ['seats', 'new'], ['frame', undefined]]);
+  assert.deepEqual(sent.map(message => message.type), ['places', 'places', 'draw']);
+});
+
+test('a silent or failing frame gives way to the packaged scene once', () => {
+  const silent = stage();
+  silent.target.document.hidden = true; silent.elapse();
+  assert.equal(silent.events.length, 0, 'a hidden window keeps waiting');
+  silent.target.document.hidden = false; silent.elapse(); silent.say({ type: 'error', message: 'late' });
+  assert.deepEqual(silent.events.map(([name]) => name), ['fail']);
+  assert.equal(silent.timers.size + silent.listeners.size, 0);
+  const broken = stage();
+  broken.say({ type: 'ready', rooms: [['office', '办公室', 'Office']] }); broken.scene.draw({}); broken.say({ type: 'error', message: 'x' });
+  assert.deepEqual(broken.events.map(([name]) => name), ['ready', 'fail']);
+});
+
+/** The pure part of client-features.js against a Host that keeps one answer. */
+function features({ enabled = null, renew = false, host = true, used = false, consent = 1 } = {}) {
+  const context = vm.createContext({ console: { warn() {} } }), disk = storage(used ? { 'rokbot.office.v1': '{"seen":["a"]}' } : {}), chosen = [];
+  vm.runInContext(`${read('client-features.js')};globalThis.create = rokCreateFeatureStore;`, context);
+  let current = { enabled, renew };
+  const reply = () => (host ? { features: [{ id: 'office', consent, version: 'v1', title: { zh: '办公室', en: 'Office' }, ...current }, { id: 'future' }] } : { unsupported: true });
+  const api = { featuresList: async () => reply(), featureFrameUrl: () => 'x', featuresChoose: async choice => { chosen.push(plain(choice)); current = { enabled: choice.enabled, renew: false }; return reply(); } };
+  return { store: context.create(api, disk), again: () => context.create(api, disk), chosen };
+}
+
+test('a new feature is asked about once; unknown ones are ignored', async () => {
+  const { store, chosen } = features();
+  assert.equal(store.asking(), null); assert.equal(store.shows('office'), false);
+  await store.load();
+  assert.equal(store.asking().id, 'office'); assert.deepEqual(chosen, []);
+  assert.deepEqual(plain(store.getSnapshot().features.map(item => item.id)), ['office']);
+  store.later('office'); assert.equal(store.asking(), null); assert.equal(store.shows('office'), false);
+  await store.choose('office', true);
+  assert.deepEqual(chosen, [{ id: 'office', enabled: true, consent: 1 }]);
+  assert.equal(store.shows('office'), true); assert.equal(store.remote('office'), true);
+});
+
+test('people already using the office keep it without being asked, unless it needs more than before', async () => {
+  const current = features({ used: true });
+  await current.store.load();
+  assert.deepEqual(current.chosen, [{ id: 'office', enabled: true, consent: 1 }]); assert.equal(current.store.asking(), null);
+  const renewed = features({ used: true, renew: true, consent: 2 });
+  await renewed.store.load();
+  assert.deepEqual(renewed.chosen, []); assert.equal(renewed.store.asking().renew, true);
+  assert.equal(renewed.store.shows('office'), true); assert.equal(renewed.store.remote('office'), false);
+  const refused = features({ used: true, enabled: false });
+  await refused.store.load();
+  assert.equal(refused.store.shows('office'), false); assert.equal(refused.store.asking(), null);
+});
+
+test('an older Host leaves the packaged office as it was, also before it has answered', async () => {
+  const { store, again } = features({ host: false });
+  await store.load();
+  assert.equal(store.asking(), null);
+  for (const item of [store, again()]) { assert.equal(item.shows('office'), true); assert.equal(item.remote('office'), false); }
+});
+
+test('the features section has a registered settings anchor; without one the whole page fails', () => {
+  for (const target of OFFICE_TARGETS) {
+    const spec = JSON.stringify(specForTarget(target));
+    assert.ok(spec.includes('[`features`,`general`]') && spec.includes('RokFeatureSettings') && read('feature-settings.js').includes("anchorId: 'features'"), target);
+  }
+  assert.ok(!JSON.stringify(specForTarget('linux-x64')).includes('RokFeature'));
 });

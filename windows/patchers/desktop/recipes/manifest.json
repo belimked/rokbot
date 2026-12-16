@@ -51,9 +51,9 @@
       "source": "dist/renderer/assets/chunk-general-pane-WEnSpiwZ.js",
       "newFile": false,
       "recipe": "005.gbp.gz",
-      "sha256": "9c00a01cd3811c1ca94aa5e356ae54b4763ec12480a3b083786521e843fac048",
-      "targetBytes": 284383,
-      "addedBytes": 146742
+      "sha256": "2df515513ff3df2ab9f7f04b3f58b47be548308922f270c9183bed895287dea0",
+      "targetBytes": 285955,
+      "addedBytes": 148314
     },
     {
       "path": "dist/renderer/assets/chunk-marketplace-browse-model-CDmOB2L5.js",
@@ -132,9 +132,9 @@
       "source": "dist/renderer/assets/index.eager-app-BDcuaw5P.js",
       "newFile": false,
       "recipe": "014.gbp.gz",
-      "sha256": "7dbc805a0ddf7b857d8af8626d0b2e8dc7e65e6824ccd27b9ecdd10b55126392",
-      "targetBytes": 3778105,
-      "addedBytes": 165356
+      "sha256": "ea260b0b33258c11507f9910e5bccad2ee34a6731c321ed9386ce8f015dcff58",
+      "targetBytes": 3796766,
+      "addedBytes": 184017
     },
     {
       "path": "dist/renderer/assets/index.eager-common-Cl8fOArH.js",
@@ -150,18 +150,18 @@
       "source": "dist/renderer/assets/index.eager-platform-DsZQjJbR.js",
       "newFile": false,
       "recipe": "016.gbp.gz",
-      "sha256": "1c655d5fcaeff70d427cd01d7c075e7516598a4f2dd0ce9ceb8e6d0069458150",
-      "targetBytes": 3235061,
-      "addedBytes": 60042
+      "sha256": "74711da369691e1abac40b2e0caaa0110dd88a72f5d861fb3c518ba3c2f6869d",
+      "targetBytes": 3235084,
+      "addedBytes": 60065
     },
     {
       "path": "dist/renderer/assets/rok-office-engine.js",
       "source": null,
       "newFile": true,
       "recipe": "017.gbp.gz",
-      "sha256": "8bf7e3cbebd631d47c97066fb211bcfd57b86ce58a9df12f8576acc9aee0290c",
-      "targetBytes": 62345,
-      "addedBytes": 62345
+      "sha256": "761077f1ff98d65a12afc526d2e689928b37bef4e227f632b3b54531dc6e1823",
+      "targetBytes": 63053,
+      "addedBytes": 63053
     },
     {
       "path": "dist/renderer/assets/rok-usage-charts.js",

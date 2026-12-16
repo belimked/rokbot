@@ -23,6 +23,7 @@ import voiceCallSettings from './voice-call-settings.cjs';
 import { externalHttpUrl } from './external-url.mjs';
 import { installExternalLinks } from './external-links.mjs';
 import { CANVAS_SCHEME, canvasAppId, createCanvasBridge } from './canvas-bridge.mjs';
+import { createFeatureBridge, parseFeatureFrameUrl } from './feature-bridge.mjs';
 import { HTML_PREVIEW_SCHEME, createHtmlPreview } from './html-preview.mjs';
 import { auth, boot, theme, language, experiments, createLocalServices, desktopEdges, localFailureFor, probeLocalMethod } from './local-services.mjs';
 import { createModelBridge } from './model-bridge.mjs';
@@ -169,6 +170,10 @@ async function openBrowser(value) {
 // Canvases open inside the workspace (renderer extensions/canvas.js); canvas-bridge.mjs serves
 // their frames over sand-canvas:// with this device's credential and calls /local/canvases.
 const canvasBridge = createCanvasBridge({ getConfig: () => config, openExternal: openBrowser,
+  request: (...args) => { if (!gateway) throw new Error(localText('未连接 Host。', 'Not connected to a Host.')); return gateway.request(...args); } });
+// Features the Host offers (renderer extensions/client-features.js); feature-bridge.mjs serves their
+// sandboxed frames over the same scheme.
+const featureBridge = createFeatureBridge({ getConfig: () => config,
   request: (...args) => { if (!gateway) throw new Error(localText('未连接 Host。', 'Not connected to a Host.')); return gateway.request(...args); } });
 // HTML attachment previews read through the current gateway (draft attachments from the staging folder).
 let stagedAttachments = null;
@@ -604,6 +609,10 @@ ipcMain.handle('rokbot-local:canvas', (event, payload) => {
   if (!trusted(event, mainWindow)) throw new Error('Unexpected renderer');
   return canvasBridge.handle(payload ?? {});
 });
+ipcMain.handle('rokbot-local:features', (event, payload) => {
+  if (!trusted(event, mainWindow)) throw new Error('Unexpected renderer');
+  return featureBridge.handle(payload ?? {});
+});
 ipcMain.handle('rokbot-local:usage', (event, payload) => {
   if (!trusted(event, mainWindow)) throw new Error('Unexpected renderer');
   return modelBridge.getUsage(payload);
@@ -1029,7 +1038,7 @@ ipcMain.handle('sand:coordinator-port-request', event => {
 protocol.registerSchemesAsPrivileged([{ scheme: CANVAS_SCHEME, privileges: { standard: true, secure: true } },
   { scheme: HTML_PREVIEW_SCHEME, privileges: { standard: true, secure: true } }]);
 app.whenReady().then(async () => {
-protocol.handle(CANVAS_SCHEME, request => canvasBridge.frame(request.url));
+protocol.handle(CANVAS_SCHEME, request => (parseFeatureFrameUrl(request.url) ? featureBridge : canvasBridge).frame(request.url));
 protocol.handle(HTML_PREVIEW_SCHEME, htmlPreview);
 setLocaleSource(() => clientSettings.language === 'system' ? app.getLocale() : clientSettings.language);
 await mkdir(profile, { recursive: true, mode: 0o700 });
