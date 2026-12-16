@@ -509,14 +509,18 @@ export function specForTarget(target = 'windows') {
       { append: `\n${listGroupsSource}\n${extension('list-arrangement.js')}${office ? '' : `\n${extension('list-mode-button.js')}`}` },
       { append: extension('batch-image-download.js') },
       { append: extension('canvas.js') },
-      // The Bot office (extensions/office.js; macOS and Windows): the header button after "+", and
+      // The Bot office (extensions/office.js, office-create.js; macOS and Windows): the header button after "+", and
       // closing the office whenever the app itself opens a conversation or the new chat composer.
       ...(office ? [
-        { insertAfter: 'icon:`plus`,style:B5.newButton})})', text: ',(0,Q.jsx)(RokOfficeButton,{onCreateBot:f==null?h:f.onCreateBot})' },
+        { insertAfter: 'icon:`plus`,style:B5.newButton})})', text: ',(0,Q.jsx)(RokOfficeButton,{})' },
+        // "+" and "New Bot" in its menu open the office's dialog while the office is on.
+        { replace: 'icon:`plus`,onClick:()=>h(`sidebar`),style:B5.newButton', text: 'icon:`plus`,onClick:()=>rokCreateBot(()=>h(`sidebar`)),style:B5.newButton' },
+        { replace: '(m=()=>n.onCreateBot(i),', text: '(m=()=>rokCreateBot(()=>n.onCreateBot(i)),' },
         { replace: '(ut=()=>{y(`workspace`),g(),lt(),fe()}', text: '(ut=()=>{rokOfficeStore().close(),y(`workspace`),g(),lt(),fe()}' },
         { insertAfter: 'closeNewChat:fe,isLauncherOpen:pe}=ce,me=f.desktopWindow,he;', text: 'RokUseOfficeYield(le);' },
         { append: extension('client-features.js') },
         { append: extension('office.js') },
+        { append: extension('office-create.js') },
       ] : []),
       { append: extension('settings-links.js') },
     ]),

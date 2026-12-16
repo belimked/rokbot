@@ -10,10 +10,10 @@ const groups = readFileSync(new URL('../../mac/clients/desktop/list-groups.cjs',
 /** The pure part of office.js, with the shared list helper it uses. */
 function office(globals = {}) {
   const module = { exports: {} };
-  const context = vm.createContext({ console, module, exports: module.exports, navigator: { userAgent: '' }, ...globals });
+  const context = vm.createContext({ console, setTimeout: () => 0, module, exports: module.exports, navigator: { userAgent: '' }, ...globals });
   vm.runInContext(`${groups};globalThis.__groups = typeof RokBotListGroups === 'undefined' ? module.exports : RokBotListGroups;`, context);
-  const names = ['rokOfficeStatus', 'rokOfficeJob', 'rokOfficeLook', 'rokOfficeUsage', 'rokOfficeLastText', 'rokOfficeParse', 'rokOfficeAgo', 'rokOfficeCount', 'rokOfficeChoices', 'rokOfficeSeats', 'rokOfficePositions', 'rokOfficeRemote', 'rokCreateOfficeStore', 'rokOfficeAvailable'];
-  vm.runInContext(`const rokListGroupOf = agent => __groups.groupOf(agent);${read('office.js')};globalThis.out = { ${names} };`, context);
+  const names = ['rokCreateBot', 'rokOfficeNewBot', 'rokOfficeNewLook', 'ROK_OFFICE_SHAPES', 'ROK_OFFICE_TINTS', 'ROK_OFFICE_HEADS', 'ROK_OFFICE_COLORS', 'rokOfficeStatus', 'rokOfficeJob', 'rokOfficeLook', 'rokOfficeUsage', 'rokOfficeLastText', 'rokOfficeParse', 'rokOfficeAgo', 'rokOfficeCount', 'rokOfficeChoices', 'rokOfficeSeats', 'rokOfficePositions', 'rokOfficeRemote', 'rokCreateOfficeStore', 'rokOfficeAvailable'];
+  vm.runInContext(`const rokListGroupOf = agent => __groups.groupOf(agent);${read('office.js')};${read('office-create.js')};globalThis.out = { ${names} };`, context);
   return context.out;
 }
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -92,13 +92,42 @@ test('the list is folded when the office opens and again once a Bot is picked', 
   store.close(); store.open(); assert.equal(folded(), true);
 });
 
-test('adding a Bot from the office uses the create call of the list header', () => {
-  const store = office().rokCreateOfficeStore(storage()), calls = [];
-  store.create();
-  store.onCreate(from => calls.push(from));
-  store.open(); store.create();
-  assert.deepEqual(calls, ['sidebar']);
-  assert.equal(store.getSnapshot().open, true);
+test('"+" opens the dialog over the chat; cancelling goes back, adding shows the office', () => {
+  const store = office().rokCreateOfficeStore(storage()), shown = () => { const { open, creating } = store.getSnapshot(); return [open, creating]; };
+  store.feed([{ id: 'a' }]);
+  store.create(); assert.deepEqual(shown(), [true, true]);
+  store.cancelCreate(); assert.deepEqual(shown(), [false, false]);
+  store.open(); store.show('gym'); store.create(); store.cancelCreate(); assert.deepEqual(shown(), [true, false]);
+  store.create(); store.created('b', { hat: 'cap' }); store.feed([{ id: 'b' }, { id: 'a' }]);
+  assert.deepEqual(shown(), [true, false]);
+  assert.equal(store.getSnapshot().room, 'office');
+  assert.deepEqual(plain(store.getSnapshot().arriving), ['b']);
+  assert.deepEqual(plain(store.getSnapshot().outfits.b), { hat: 'cap' });
+});
+
+test('"+" keeps the official flow where the office is off', () => {
+  let shows = false, official = 0;
+  const { rokCreateBot } = office({ navigator: { userAgent: 'Electron/43' }, rokFeatureStore: () => ({ shows: () => shows }) });
+  rokCreateBot(() => { official += 1; }); assert.equal(official, 1);
+  shows = true; rokCreateBot(() => { official += 1; }); assert.equal(official, 1);
+  office({ rokFeatureStore: () => ({ shows: () => true }) }).rokCreateBot(() => { official += 1; }); assert.equal(official, 2, 'Web client');
+});
+
+test('a new Bot gets a look nobody has yet, drawn alike in the dialog and the office', () => {
+  const { rokOfficeNewBot, rokOfficeNewLook, ROK_OFFICE_SHAPES, ROK_OFFICE_TINTS, ROK_OFFICE_HEADS, ROK_OFFICE_COLORS } = office();
+  assert.equal(new Set(ROK_OFFICE_SHAPES.map(([id]) => ROK_OFFICE_HEADS[id])).size, 6);
+  for (const [id] of ROK_OFFICE_TINTS) assert.ok(ROK_OFFICE_COLORS[id], id);
+  const used = ROK_OFFICE_TINTS.slice(0, 8).map(([id]) => ({ id, avatarColor: id, avatarShape: 'blob' }));
+  const look = rokOfficeNewLook(used, 'seed');
+  assert.equal(look.avatarColor, ROK_OFFICE_TINTS[8][0]); assert.notEqual(look.avatarShape, 'blob');
+  assert.deepEqual(plain(rokOfficeNewBot({ name: ' 小林 ', title: ' 跟单 ', duties: '', ...look })), { name: '小林', title: '跟单', description: '', ...look });
+});
+
+test('a Bot that finishes while the office is open is celebrated once', () => {
+  const store = office().rokCreateOfficeStore(storage({ 'rokbot.office.v1': '{"seen":["a"]}' })), finished = () => plain(store.getSnapshot().finished);
+  store.feed([{ id: 'a', isComposingMessage: true }]); store.open();
+  store.feed([{ id: 'a', pendingAction: { kind: 'question' } }]); assert.deepEqual(finished(), [], 'it waits for the user');
+  store.feed([{ id: 'a', isComposingMessage: true }]); store.feed([{ id: 'a' }]); assert.deepEqual(finished(), ['a']);
 });
 
 test('every Bot has its own seat and a status change moves nobody else at rest', () => {

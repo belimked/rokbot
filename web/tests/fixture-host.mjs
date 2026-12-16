@@ -72,6 +72,13 @@ function api(method, input) {
   if (method === 'readAttachmentImage') return { dataUrl: IMAGE };
   if (['skillsCatalog', 'getMcpCatalog', 'getTrays', 'getEffectiveMcpPlugins', 'getAsyncTasks', 'getSubagents',
     'getAgentWorkflows'].includes(method) || method.startsWith('list')) return [];
+  if (method === 'createAgent') {
+    received.created = [...(received.created ?? []), input];
+    const agent = { ...AGENT, ...input, id: `new-${agents.length}`, harness: 'local', isGroup: false, memberIds: [], createdAt: Date.now(), updatedAt: Date.now() };
+    agents = [agent, ...agents];
+    return { agent, transcript: [] };
+  }
+  if (method === 'kickstartAgent') return { isIntroductionInFlight: true };
   if (method === 'sendPrompt') { received.sends.push(input); return { accepted: true }; }
   if (method === 'promptAcceptanceStatus') return { outcome: 'not_found' };
   return method.startsWith('get') ? {} : null;
