@@ -73,7 +73,7 @@ test('the registry lists the pages in order, each with a group, title, descripti
   assert.deepEqual(pages.map(page => page.id), [
     'overview', 'usage', 'tasks', 'learning',
     'bots', 'skills', 'apps', 'prompts', 'webhooks',
-    'devices', 'notifications', 'network', 'execution', 'federation',
+    'devices', 'notifications', 'client-features', 'network', 'execution', 'federation',
     'models', 'speech', 'media', 'web-tools', 'web-client', 'updates',
     'users', 'account', 'system', 'diagnostics', 'backup', 'logs',
   ]);

@@ -130,6 +130,7 @@ import { createSpeedTest } from "./speedtest.mjs";
 import { SuggestionsService, SuggestionsSettings } from "./suggestions.mjs";
 import { createTasksProactiveApi } from "./tasks-proactive-api.mjs";
 import { LearningService } from "./learning.mjs";
+import { ClientFeatures } from "./client-features.mjs";
 import { JobDescriptions } from "./job-descriptions.mjs";
 
 const publicDir = fileURLToPath(new URL("./public/", import.meta.url));
@@ -757,6 +758,8 @@ export async function createSelfHostServer(options = {}) {
     ...options.learningOptions,
   }).load();
   learning.start();
+  const clientFeatures = await new ClientFeatures({ dataDir,
+    users: () => auth.users().map((user) => ({ id: user.id, name: user.displayName || user.username || user.id })) }).load();
   const jobDescriptions = await new JobDescriptions({ dataDir, connectors, applications, ...options.jobDescriptionOptions }).load();
   const usageFilterFor = (userId, isAdmin) =>
     isAdmin || !userId ? null : (row) => Boolean(row?.agentId && canAccessAgent(userId, row.agentId));
@@ -1766,6 +1769,11 @@ export async function createSelfHostServer(options = {}) {
       const handled = await learning.handle({ request, response, path, prefix: '/admin/api' });
       if (handled !== false) return handled;
     }
+    if (path === '/admin/api/client-features' || path.startsWith('/admin/api/client-features/')) {
+      requireAdmin(actor);
+      const handled = await clientFeatures.handleAdmin({ request, response, path });
+      if (handled !== false) return handled;
+    }
     if (path === '/admin/api/job-descriptions' || path.startsWith('/admin/api/job-descriptions/')) {
       requireAdmin(actor);
       const handled = await jobDescriptions.handle({ request, response, path, prefix: '/admin/api' });
@@ -2665,6 +2673,12 @@ export async function createSelfHostServer(options = {}) {
     if (path.startsWith("/local/speedtest/")) {
       const found = device(request);
       if (await speedTest.handle(request, response, path, url, found.id)) return;
+    }
+    if (path === "/local/features" || path.startsWith("/local/features/")) {
+      const found = device(request);
+      limiter.check(`features:${found.id}`, 120);
+      const handled = await clientFeatures.handleDevice({ request, response, path, userId: found.userId });
+      if (handled !== false) return handled;
     }
     if (request.method === "GET" && path === "/local/usage") {
       const found = device(request, web);

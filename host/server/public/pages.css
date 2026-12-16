@@ -133,7 +133,11 @@
 .learning-tier { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 #learning-tiers input[type="number"] { width: 84px; min-width: 0; flex: none; }
 .learning-tier sand-select { width: 96px; flex: none; }
-#learning-form > .actions { padding: 12px 16px; }
+#learning-form > .actions, #client-features-list .actions { padding: 12px 16px; }
+.feature-users { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 4px 16px 12px; }
+.feature-users[hidden] { display: none; }
+.feature-user { display: flex; align-items: center; gap: 8px; }
+#client-features-list .row-control :is(input[type="text"], textarea) { width: min(360px, 100%); }
 #learning-bots sand-select { width: 130px; flex: none; }
 #jobs-title { min-width: 0; flex: 1; }
 .jobs-page { padding: 10px 16px; border-top: var(--hairline) solid var(--sand-border-tertiary-translucent); }

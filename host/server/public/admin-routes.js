@@ -35,6 +35,7 @@ export const modules = {
   devices: ['devices.js', 'createDevices'],
   'web-client': ['web-client.js', 'createWebClientPage'],
   updates: ['updates.js', 'createUpdatesPage'],
+  'client-features': ['client-features.js', 'createClientFeaturesPage', { lazy: true }],
   network: ['network.js', 'createNetworkEditor'],
   execution: ['execution.js', 'createExecutionEditor'],
   federation: ['federation.js', 'createFederationEditor'],
@@ -106,6 +107,10 @@ export const pages = [
     description: '设置通知频率、发送测试通知，并配置 Apple 与 Android 推送通道。',
     tabs: [{ id: 'main', label: '通知与推送',
       blocks: [{ view: 'devices', only: ['section:has(#notification-frequency)', 'section:has(#device-test-agent)', '#push-form'] }] }] },
+
+  { id: 'client-features', group: '电脑与设备', label: '功能推送', icon: 'toggles',
+    description: '选择推送给桌面端用户的功能，以及推送给谁。',
+    tabs: [{ id: 'main', label: '功能推送', blocks: [{ view: 'client-features' }] }] },
 
   { id: 'network', group: '电脑与设备', label: '远程访问', icon: 'link',
     description: '配置 Host 对外访问地址与 Tailcat 远程连接。',
