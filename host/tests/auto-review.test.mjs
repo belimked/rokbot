@@ -45,6 +45,8 @@ const args = { target: { action: 'run', arguments: { command: 'ver' } }, convers
 const withPolicy = (policy, extra = {}) => ({ ...args, target: { action: 'mcp', arguments: { tool_name: 'send_email', ...extra,
   project_permissions: { auto_run: { allow_instructions: [], block_instructions: [], ...policy } } } } });
 const read = (raw, target = args.target) => readClassification(raw, SHIPPED_PARAMETERS, target);
+/** Messages API system text: the cached prompt block, then a retry note when there is one. */
+const systemText = body => body.system.map(block => block.text).join('\n\n');
 
 test('the contract constants are the shipped schema (and drift is reported)', () => {
   assert.deepEqual(contractDrift(SHIPPED_PARAMETERS), []);
@@ -82,8 +84,34 @@ test('a malformed classification is retried once, with what was wrong, and then 
   assert.equal(requests.length, 2);
   assert.match(logs[0], /retrying after: Auto-review model did not return one complete classification/);
   assert.match(logs[1], /^Local auto-review ALLOW; model=m; request=msg_1$/);
-  assert.doesNotMatch(bodies[0].system, /previous answer/);
-  assert.match(bodies[1].system, /Your previous answer could not be used: Auto-review model did not return one complete classification\. Call the classify_auto_review_action tool again/);
+  assert.doesNotMatch(systemText(bodies[0]), /previous answer/);
+  assert.match(systemText(bodies[1]), /Your previous answer could not be used: Auto-review model did not return one complete classification\. Call the classify_auto_review_action tool again/);
+});
+
+test('the Messages API prompt is one cached block, unchanged by a retry note', async t => {
+  // 66, 2026-12-09: without a breakpoint a gateway's own caching wrote the ~75k-character prompt
+  // to the cache on every review and read back ~3k tokens; the stable prompt now carries one.
+  const { instance, bodies } = await classifier(t, [textOnly, valid]);
+  await instance.execute(undefined, args);
+  const [first, retry] = bodies;
+  assert.equal(first.system.length, 1);
+  assert.deepEqual(first.system[0].cache_control, { type: 'ephemeral' });
+  assert.equal(retry.system.length, 2);
+  assert.deepEqual(retry.system[0], first.system[0]);
+  assert.equal(retry.system[1].cache_control, undefined);
+  assert.match(retry.system[1].text, /^Your previous answer could not be used/);
+  // The tools and the user content carry no breakpoint of their own: only the prompt is reused.
+  assert.equal(first.tools[0].cache_control, undefined);
+  assert.equal(typeof first.messages[0].content, 'string');
+});
+
+test('the review prompt cache follows ROKBOT_ANTHROPIC_CACHE_TTL', async t => {
+  const previous = process.env.ROKBOT_ANTHROPIC_CACHE_TTL;
+  process.env.ROKBOT_ANTHROPIC_CACHE_TTL = '1h';
+  t.after(() => { if (previous === undefined) delete process.env.ROKBOT_ANTHROPIC_CACHE_TTL; else process.env.ROKBOT_ANTHROPIC_CACHE_TTL = previous; });
+  const { instance, bodies } = await classifier(t, [valid]);
+  await instance.execute(undefined, args);
+  assert.deepEqual(bodies[0].system[0].cache_control, { type: 'ephemeral', ttl: '1h' });
 });
 
 test('an unusable BLOCK is retried with its problem, and a second one fails closed', async t => {
@@ -91,7 +119,7 @@ test('an unusable BLOCK is retried with its problem, and a second one fails clos
   const { instance, logs, requests, bodies } = await classifier(t, [broken, broken]);
   await assert.rejects(instance.execute(undefined, args), /A BLOCK needs blocked_effect/);
   assert.equal(requests.length, 2);
-  assert.match(bodies[1].system, /previous answer could not be used: A BLOCK needs blocked_effect, one of none, /);
+  assert.match(systemText(bodies[1]), /previous answer could not be used: A BLOCK needs blocked_effect, one of none, /);
   assert.match(logs.at(-1), /Local auto-review failed: A BLOCK needs blocked_effect/);
 });
 
@@ -234,7 +262,7 @@ test('the classifier is told to name a saved Allow rule on every surface, not on
   const saved = 'Run git status in ~/workspace';
   const cases = [
     ['anthropic', reply([{ type: 'tool_use', id: 't1', name: TOOL_NAME, input: { ...ALLOW, matched_allow_instruction: saved } }]),
-      body => body.system],
+      systemText],
     ['openai', () => new Response(JSON.stringify({ id: 'msg_1', model: 'm', usage: {},
       choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null,
         tool_calls: [{ id: 't1', type: 'function', function: { name: TOOL_NAME, arguments: JSON.stringify({ ...ALLOW, matched_allow_instruction: saved }) } }] } }] }),
@@ -280,7 +308,7 @@ test('the Allow-reporting note widens nothing: unmatched or invented entries sti
   assert.equal(blocked.result.value.proposedAllowRule, BLOCK.proposed_allow_rule);
   // The note rides on every request, including retries.
   assert.equal(bodies.length, 3);
-  for (const body of bodies) assert.match(body.system, /matched_allow_instruction/);
+  for (const body of bodies) assert.match(systemText(body), /matched_allow_instruction/);
 });
 
 // --- Approval cards -------------------------------------------------------------------------

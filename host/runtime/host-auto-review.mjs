@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { recordUsage } from './usage-ledger.mjs';
-import { anthropicEndpoint, anthropicHeaders, anthropicOptions, anthropicUsage } from './anthropic-messages.mjs';
+import { anthropicCacheControl, anthropicEndpoint, anthropicHeaders, anthropicOptions, anthropicUsage } from './anthropic-messages.mjs';
 import { chatEndpoint, chatReasoning, maxTokensParameter } from './openai-chat.mjs';
 import { reasons, responsesEndpoint, responsesUsage } from './openai-responses.mjs';
 import { postWithFallback } from './model-common.mjs';
@@ -55,6 +55,20 @@ const retryNote = (name, problem) => (problem
 const systemPrompt = (library, tool, { forced, problem }) =>
   library.SAND_AUTO_REVIEW_CLASSIFIER_SYSTEM_PROMPT + ALLOW_RULE_REPORTING
   + (forced ? '' : onlyTool(tool.function.name)) + retryNote(tool.function.name, problem);
+/**
+ * Messages API system blocks. The shipped prompt is ~75k characters and identical on every review,
+ * so it is marked for the prompt cache: without a breakpoint the Host asked for no caching, and a
+ * gateway that adds its own (66, 2026-12-09) wrote the whole prompt to the cache on each review
+ * (~28k of ~31k tokens at the cache-write price) while reading back only ~3k. A retry note goes in
+ * a second block so it does not change the cached prefix.
+ */
+const anthropicSystem = (library, tool, { problem, cacheControl }) => {
+  const blocks = [{ type: 'text', text: systemPrompt(library, tool, { forced: false }),
+    ...(cacheControl ? { cache_control: { ...cacheControl } } : {}) }];
+  const note = retryNote(tool.function.name, problem).trim();
+  if (note) blocks.push({ type: 'text', text: note });
+  return blocks;
+};
 
 function single(calls, name, truncated) {
   if (truncated || calls.length !== 1 || calls[0].name !== name) throw new ReviewOutputError('Auto-review model did not return one complete classification');
@@ -106,7 +120,7 @@ async function classifyWithAnthropic(config, library, tool, content, signal, fet
   const { http } = await postWithFallback({ fetchImpl, url: anthropicEndpoint(config.baseUrl), apiKey: config.apiKey, signal, state,
     headers: body => anthropicHeaders(config.apiKey, { body }), optional: ['fallbacks', 'thinking.display', 'output_config'],
     build: () => ({ model: config.model, ...anthropicOptions(config.model, { effort: reviewEffort(config) ?? 'low', maxTokens: OUTPUT_LIMIT }),
-      system: systemPrompt(library, tool, { forced: false, problem }),
+      system: anthropicSystem(library, tool, { problem, cacheControl: anthropicCacheControl({ cacheTtl: config.cacheTtl }) }),
       messages: [{ role: 'user', content }], tool_choice: { type: 'auto', disable_parallel_tool_use: true },
       tools: [{ name: tool.function.name, description: tool.function.description ?? '', input_schema: tool.function.parameters }] }) });
   const reply = await http.json();
