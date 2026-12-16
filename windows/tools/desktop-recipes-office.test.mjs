@@ -12,7 +12,7 @@ function office(globals = {}) {
   const module = { exports: {} };
   const context = vm.createContext({ console, setTimeout: () => 0, module, exports: module.exports, navigator: { userAgent: '' }, ...globals });
   vm.runInContext(`${groups};globalThis.__groups = typeof RokBotListGroups === 'undefined' ? module.exports : RokBotListGroups;`, context);
-  const names = ['rokCreateBot', 'rokOfficeNewBot', 'rokOfficeNewLook', 'ROK_OFFICE_SHAPES', 'ROK_OFFICE_TINTS', 'ROK_OFFICE_HEADS', 'ROK_OFFICE_COLORS', 'rokOfficeStatus', 'rokOfficeJob', 'rokOfficeLook', 'rokOfficeUsage', 'rokOfficeReply', 'rokOfficeParse', 'rokOfficeAgo', 'rokOfficeCount', 'rokOfficeChoices', 'rokOfficeSeats', 'rokOfficePositions', 'rokOfficeRemote', 'rokCreateOfficeStore', 'rokOfficeAvailable'];
+  const names = ['rokCreateBot', 'rokOfficeNewBot', 'rokOfficeNewLook', 'ROK_OFFICE_SHAPES', 'ROK_OFFICE_TINTS', 'ROK_OFFICE_HEADS', 'ROK_OFFICE_COLORS', 'rokOfficeStatus', 'rokOfficeJob', 'rokOfficeLook', 'rokOfficeUsage', 'rokOfficeReply', 'rokOfficeQueued', 'rokOfficeDoing', 'rokOfficeMoves', 'rokOfficeRecent', 'rokOfficeParse', 'rokOfficeAgo', 'rokOfficeCount', 'rokOfficeChoices', 'rokOfficeSeats', 'rokOfficePositions', 'rokOfficeRemote', 'rokCreateOfficeStore', 'rokOfficeAvailable'];
   vm.runInContext(`const rokListGroupOf = agent => __groups.groupOf(agent);${read('office.js')};${read('office-create.js')};globalThis.out = { ${names} };`, context);
   return context.out;
 }
@@ -99,8 +99,8 @@ test('the drawer stays open from one Bot to the next and closes with the last', 
   const store = office().rokCreateOfficeStore(storage()), drawer = () => store.getSnapshot().drawer;
   store.feed([{ id: 'a' }, { id: 'b' }]); store.open(); store.focus('a'); assert.equal(drawer(), false);
   store.setDrawer('look'); store.focus('b'); assert.equal(drawer(), 'look');
-  store.setDrawer('need'); store.focus('b'); assert.equal(drawer(), 'need');
-  store.focus('a'); assert.equal(drawer(), false); // the question was b's
+  store.setDrawer('tasks'); store.focus('a'); assert.equal(drawer(), 'tasks');
+  store.visit('b', 'talk'); assert.deepEqual([store.getSnapshot().focus, drawer()], ['b', 'talk']);
   store.focus(null); assert.equal(drawer(), false);
   store.focus('a'); store.setDrawer('look'); store.close(); store.open(); assert.equal(drawer(), false);
 });
@@ -167,6 +167,44 @@ test('every Bot has its own seat and a status change moves nobody else at rest',
   const after = engine.officePlaces(bots.map((bot, i) => (i === 4 ? { ...bot, status: 'busy' } : bot))).places;
   assert.equal(after.get('b4').room, 'office'); assert.equal(after.get('b4').spot.pose, 'type');
   for (const [id, place] of before) if (id !== 'b4') assert.deepEqual(after.get(id), place);
+});
+
+test('everyone without work can be called in; work, questions and the rest keep their places', () => {
+  const bots = Array.from({ length: 24 }, (_, i) => ({ id: `b${i}`, status: i === 0 ? 'wait' : i < 3 ? 'busy' : 'idle', home: 'office' }));
+  const { places, hidden } = engine.officePlaces(bots), inside = [...places].filter(([, place]) => place.room === 'office');
+  assert.deepEqual(hidden, []); assert.equal(places.size, 24);
+  assert.equal(inside.length, 1 + 9 + 6, 'a place to wait, nine desks and the lounge');
+  assert.equal(new Set([...places.values()].map(place => place.spot)).size, 24);
+  assert.equal(places.get('b1').spot.pose, 'type'); assert.equal(places.get('b3').spot.pose, 'sit');
+  assert.ok(!engine.officePlaces(bots.slice(0, 8).map(bot => ({ ...bot, home: 'gym' }))).places.get('b5').room.includes('office'));
+  const store = office().rokCreateOfficeStore(storage()); store.feed([{ id: 'a' }]); store.open(); store.show('gym'); store.gather(true);
+  assert.deepEqual([store.getSnapshot().gathered, store.getSnapshot().room], [true, 'office']);
+});
+
+test('a Bot that leaves the room on view is noticed, others are not', () => {
+  const { rokOfficeMoves } = office(), at = rooms => new Map(Object.entries(rooms).map(([id, room]) => [id, { room }]));
+  const before = at({ a: 'office', b: 'office', c: 'gym' });
+  assert.deepEqual(plain(rokOfficeMoves(before, at({ a: 'library', b: 'office', c: 'roof', d: 'gym' }), 'office')), [{ id: 'a', to: 'library' }]);
+  assert.deepEqual(plain(rokOfficeMoves(null, before, 'office')), []);
+});
+
+test('a card comes with what led to it, also when much was said since', () => {
+  const { rokOfficeRecent } = office(), entry = (id, kind = 'send-message', more = {}) => ({ id, kind, ...more }), user = id => entry(id, 'message', { role: 'user' });
+  const widget = id => entry(id, 'send-message', { message: { type: 'widget' } });
+  const talk = [entry('old'), user('u1'), entry('duties'), entry('t', 'tool-call'), widget('ask'), ...Array.from({ length: 5 }, (_, i) => entry(`n${i}`))];
+  const ids = (asked, limit) => plain(rokOfficeRecent(talk, asked, limit).rows.map(row => row.entry.id));
+  assert.deepEqual(ids('ask', 3), ['u1', 'duties', 'ask', 'n0', 'n1', 'n2', 'n3', 'n4']);
+  assert.deepEqual(ids(null, 3), ['n2', 'n3', 'n4']);
+  const stale = rokOfficeRecent([widget('w1'), user('u'), widget('w2')], 'w2').rows.map(row => row.isStale);
+  assert.deepEqual(plain(stale), [true, false, false]);
+});
+
+test('work in line and the task on hand are told apart', () => {
+  const { rokOfficeQueued, rokOfficeDoing, rokOfficeReply } = office(), queued = { id: 'a', activeProgress: { phase: 'queued', summary: '排队中，下一个就是' } };
+  assert.deepEqual([rokOfficeQueued(queued), rokOfficeQueued({ ...queued, isComposingMessage: true }), rokOfficeQueued({ id: 'b' })], [true, false, false]);
+  assert.equal(rokOfficeDoing({ id: 'a', isComposingMessage: true, activeProgress: { phase: 'working', summary: '整理 报价单' } }), '整理 报价单');
+  assert.equal(rokOfficeDoing({ id: 'a', isComposingMessage: true, activeProgress: { phase: 'working', summary: '正在处理中…' } }), '');
+  assert.equal(rokOfficeReply(queued, { last: null, at: 0 }), '', 'still on its way');
 });
 
 test('a crowd fills every seat before anyone goes without', () => {

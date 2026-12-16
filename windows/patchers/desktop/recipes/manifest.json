@@ -132,9 +132,9 @@
       "source": "dist/renderer/assets/index.eager-app-BDcuaw5P.js",
       "newFile": false,
       "recipe": "014.gbp.gz",
-      "sha256": "8273f4241f3cc88f0c6ae1f21f93325bc8b65f27439fc4477a894649c3289bc1",
-      "targetBytes": 3822027,
-      "addedBytes": 209304
+      "sha256": "5b4d9cd1628a33d7df1b8e75e6f8e4b36f5a1914734fe3df46a00916c3242d7a",
+      "targetBytes": 3841813,
+      "addedBytes": 229090
     },
     {
       "path": "dist/renderer/assets/index.eager-common-Cl8fOArH.js",
@@ -159,9 +159,9 @@
       "source": null,
       "newFile": true,
       "recipe": "017.gbp.gz",
-      "sha256": "4275852d52f5945ffcf8c070932b75a584b644c530956ef321f4da9b9046121a",
-      "targetBytes": 67380,
-      "addedBytes": 67380
+      "sha256": "4f8a336f521454a6187ffc6770b54812c69d54b66d01df78e7dcc0d72bddf962",
+      "targetBytes": 68293,
+      "addedBytes": 68293
     },
     {
       "path": "dist/renderer/assets/rok-usage-charts.js",
@@ -177,9 +177,9 @@
       "source": null,
       "newFile": true,
       "recipe": "019.gbp.gz",
-      "sha256": "131b92fdb334f60fede194c26bf02c604d07bb8298abfe945d2e045fbe0b1f08",
-      "targetBytes": 113538,
-      "addedBytes": 113538
+      "sha256": "61732e0944de2be3ddb861fd4220feafd42a4ca767ef18ce2ffa6de3f4ddecc0",
+      "targetBytes": 113994,
+      "addedBytes": 113994
     },
     {
       "path": "dist/renderer/assets/rok-usage-format.js",

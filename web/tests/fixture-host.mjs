@@ -45,7 +45,7 @@ if (!bundle) throw new Error('Usage: node web/tests/fixture-host.mjs <RokBotLoca
 const dataDir = await mkdtemp(join(tmpdir(), 'rokbot-web-fixture-'));
 const received = { sends: [], uploads: [], methods: [] };
 const streams = new Set();
-let entries = ENTRIES, agents = [AGENT];
+let entries = ENTRIES, agents = [AGENT], rpc = {};
 
 const body = request => new Promise((resolve, reject) => {
   const chunks = [];
@@ -78,6 +78,8 @@ function api(method, input) {
     agents = [agent, ...agents];
     return { agent, transcript: [] };
   }
+  // What the running Host answers by action, e.g. the task snapshots (scene `rpc`, keyed action or action:agentId).
+  if (method === 'localApplicationRpc') return rpc[`${input.action}:${input.agentId}`] ?? rpc[input.action] ?? null;
   if (method === 'kickstartAgent') return { isIntroductionInFlight: true };
   if (method === 'sendPrompt') { received.sends.push(input); return { accepted: true }; }
   if (['respondToWidget', 'resolveAutoReviewApproval'].includes(method)) {
@@ -106,6 +108,7 @@ const core = http.createServer(async (request, response) => {
       const scene = await body(request);
       if (scene.agents) agents = scene.agents;
       if (scene.entries) entries = scene.entries;
+      if (scene.rpc) rpc = scene.rpc;
       if (scene.displayName) await host.profile.save({ displayName: scene.displayName, avatarDataUrl: null });
       return json(response, { ok: true });
     }
