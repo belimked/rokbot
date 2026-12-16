@@ -42,6 +42,7 @@ export const modules = {
   sharing: ['sharing.js', 'createSharingEditor'],
   usage: ['usage.js', 'createUsagePage'],
   tasks: ['tasks.js', 'createTasksPage', { lazy: true }],
+  learning: ['learning.js', 'createLearningPage', { lazy: true }],
   system: ['system.js', 'createSystemPage'],
   diagnostics: ['diagnostics.js', 'createDiagnosticsPage', { lazy: true }],
   backup: ['backup.js', 'createBackupPage', { lazy: true }],
@@ -68,6 +69,10 @@ export const pages = [
       { id: 'board', label: '任务进度', blocks: [{ view: 'tasks', only: ['#tasks-board-section'] }] },
       { id: 'proactive', label: '主动互动', blocks: [{ view: 'tasks', only: ['#proactive-defaults-section', '#proactive-bots-section', '#proactive-history-section'] }] },
     ] },
+
+  { id: 'learning', group: '日常', label: '定期学习', icon: 'book', layout: 'wide',
+    description: '让 Bot 定期从知识库了解与自己岗位有关的新内容，并设置多久学习一次。',
+    tabs: [{ id: 'main', label: '定期学习', blocks: [{ view: 'learning' }] }] },
 
   { id: 'bots', group: 'Bot', label: 'Bot 与数据', icon: 'toggles',
     description: '开关 Bot 的内置能力，以及打包发布或导入分享的 Bot 与技能。',

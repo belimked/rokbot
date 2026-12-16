@@ -14,35 +14,46 @@ const tools = [
 const textResult = value => ({ content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }] });
 
 export class Applications {
-  constructor({ connectors, plugins, hostCall }) { Object.assign(this, { connectors, plugins, hostCall }); }
+  constructor({ connectors, plugins, hostCall }) { Object.assign(this, { connectors, plugins, hostCall }); this.builtins = new Map(); }
   async load() {
-    const store = this.connectors.store;
-    await store.mutate(data => {
-      let row = data.connectors.find(row => row.id === BUILDER_ID);
-      check(!row || row.builtin, 409, 'Built-in application ID conflicts with an existing application');
-      if (!row) { row = { ...validateConnector({ id: BUILDER_ID, name: names.en, description: descriptions.en,
-        url: 'http://app.invalid/builder', auth: { type: 'none' } }), builtin: true, installed: true }; data.connectors.push(row); }
-      Object.assign(row, { tools, connectionStatus: 'connected', localizedName: names, localizedDescription: descriptions });
-    });
     this.connectors.mcp.builtinClient = row => {
-      check(row.id === BUILDER_ID, 404, 'Built-in application not found');
-      return { listTools: async () => ({ tools }), close: async () => {}, callTool: async ({ name, arguments: args = {} }) => {
-        if (name === 'application_development_guide') return textResult(await readFile(new URL('./application-guide.md', import.meta.url), 'utf8'));
-        const input = args.path ? (await this.hostCall('localApplicationRpc', { action: 'read', path: args.path })).package : args.package;
-        const preview = this.plugins.preview(input);
-        if (name === 'validate_application') return textResult({ valid: true, id: preview.package.id, version: preview.package.version, files: preview.files });
-        check(name === 'submit_application', 404, 'Unknown application tool');
-        check(!this.connectors.store.data.connectors.some(row => row.id === preview.package.id), 409, 'This application already exists; import updates in Host administration');
-        await this.plugins.publish(preview.package);
-        await this.plugins.update(preview.package.id, { enabled: true });
-        return textResult({ id: preview.package.id, available: true, installed: false, next: 'Add this application in Connected Apps, then authorize it if requested.' });
+      const app = this.builtins.get(row.id);
+      check(app, 404, 'Built-in application not found');
+      return { listTools: async () => ({ tools: app.tools }), close: async () => {}, callTool: async ({ name, arguments: args = {} }) => {
+        check(app.tools.some(tool => tool.name === name), 404, 'Unknown application tool');
+        return textResult(await app.call(name, args));
       } };
     };
+    this.addBuiltin({ id: BUILDER_ID, names, descriptions, tools }, (name, args) => this.#build(name, args));
+    await this.saveBuiltin(BUILDER_ID, {});
     return this;
+  }
+  /** Makes a built-in application known; Bots see it once saveBuiltin has added its row. */
+  addBuiltin(app, call) { this.builtins.set(app.id, { ...app, call }); }
+  async saveBuiltin(id, { enabled } = {}) {
+    const app = this.builtins.get(id);
+    await this.connectors.store.mutate(data => {
+      let row = data.connectors.find(row => row.id === id);
+      check(!row || row.builtin, 409, 'Built-in application ID conflicts with an existing application');
+      if (!row) { row = { ...validateConnector({ id, name: app.names.en, description: app.descriptions.en,
+        url: `http://app.invalid/${id === BUILDER_ID ? 'builder' : id}`, auth: { type: 'none' } }), builtin: true, installed: true }; data.connectors.push(row); }
+      Object.assign(row, { tools: app.tools, connectionStatus: 'connected', localizedName: app.names, localizedDescription: app.descriptions });
+      if (enabled !== undefined) row.enabled = enabled;
+    });
+  }
+  async #build(name, args) {
+    if (name === 'application_development_guide') return readFile(new URL('./application-guide.md', import.meta.url), 'utf8');
+    const input = args.path ? (await this.hostCall('localApplicationRpc', { action: 'read', path: args.path })).package : args.package;
+    const preview = this.plugins.preview(input);
+    if (name === 'validate_application') return { valid: true, id: preview.package.id, version: preview.package.version, files: preview.files };
+    check(!this.connectors.store.data.connectors.some(row => row.id === preview.package.id), 409, 'This application already exists; import updates in Host administration');
+    await this.plugins.publish(preview.package);
+    await this.plugins.update(preview.package.id, { enabled: true });
+    return { id: preview.package.id, available: true, installed: false, next: 'Add this application in Connected Apps, then authorize it if requested.' };
   }
   get(id, includePackage = true) {
     const row = this.connectors.resolve(id), visible = this.connectors.store.public(row);
-    if (row.builtin) return { ...visible, kind: 'builtin', name: names, description: descriptions, skills: [], configuration: [] };
+    if (row.builtin) return { ...visible, kind: 'builtin', name: row.localizedName, description: row.localizedDescription, skills: [], configuration: [] };
     if (row.pluginId) return { ...visible, ...this.plugins.get(row.id, includePackage), kind: 'package' };
     return { ...visible, kind: 'remote' };
   }

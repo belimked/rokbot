@@ -24,6 +24,7 @@ import { preserveGatewayReplyFields } from './local-harness-bridge.mjs';
 import { createListArrangement, withListArrangement, subscribeWithListArrangement, transcriptTailReader, rosterRefresher } from './list-arrangement.mjs';
 import { subscribeVoiceCallStream, withLocalVoiceCall } from './local-voice-call.mjs';
 import { installLocalOnboarding, withLocalOnboarding } from './local-onboarding.mjs';
+import { rememberLearned } from './learning-memory.mjs';
 import { withSearchAnswer } from './search-answer.mjs';
 import { installVaultHostBoundaries, legacyVaultBoxPolicy, protectHostLog, vaultCardClient } from './vault-host.mjs';
 
@@ -266,6 +267,7 @@ try {
     if (args?.action === 'rokbot.task-progress.nudge') {
       return host.transcript?.rokbotTaskProgress?.nudge?.(args.agentId, args.payload) ?? { ok: false, reason: 'unavailable' };
     }
+    if (args?.action === 'rokbot.learning.remember') return rememberLearned(host, args);
     if (args?.action === 'rokbot.proactive.overview') {
       return { items: host.transcript?.rokbotProactive?.getOverview?.(args.agentIds) ?? [] };
     }

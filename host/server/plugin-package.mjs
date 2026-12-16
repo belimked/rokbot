@@ -10,7 +10,7 @@ const localized = (value, max, label) => typeof value === 'string' ? { en: textF
 export function validatePlugin(input) {
   check(input?.schemaVersion === 1 && ['rokbot-plugin', 'rokbot-app', 'grokbot-plugin', 'grokbot-app'].includes(input.kind), 400, 'Unsupported plugin format');
   const id = packageId(input.id), files = validateFiles(input.files), paths = new Map(files.map(file => [file.path, file]));
-  check(!['executor', 'preview', 'import', 'app-builder'].includes(id), 400, 'Reserved plugin ID');
+  check(!['executor', 'preview', 'import', 'app-builder', 'job-descriptions'].includes(id), 400, 'Reserved plugin ID');
   const version = textField(input.version, 80, 'plugin version');
   check(/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version), 400, 'Invalid plugin version');
   const name = localized(input.name, 100, 'plugin name'), description = localized(input.description, 2000, 'plugin description');

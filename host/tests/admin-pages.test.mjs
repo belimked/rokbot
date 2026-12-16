@@ -71,7 +71,7 @@ const blockShows = (block, id) => block.only ? mentions(block.only, id) : !menti
 
 test('the registry lists the pages in order, each with a group, title, description, icon and at most 2 tabs', async () => {
   assert.deepEqual(pages.map(page => page.id), [
-    'overview', 'usage', 'tasks',
+    'overview', 'usage', 'tasks', 'learning',
     'bots', 'skills', 'apps', 'prompts', 'webhooks',
     'devices', 'notifications', 'network', 'execution', 'federation',
     'models', 'speech', 'media', 'web-tools', 'web-client', 'updates',

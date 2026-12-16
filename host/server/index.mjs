@@ -129,6 +129,8 @@ import { routeCanvasApi } from "./canvas-api.mjs";
 import { createSpeedTest } from "./speedtest.mjs";
 import { SuggestionsService, SuggestionsSettings } from "./suggestions.mjs";
 import { createTasksProactiveApi } from "./tasks-proactive-api.mjs";
+import { LearningService } from "./learning.mjs";
+import { JobDescriptions } from "./job-descriptions.mjs";
 
 const publicDir = fileURLToPath(new URL("./public/", import.meta.url));
 const assetTypes = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
@@ -746,6 +748,16 @@ export async function createSelfHostServer(options = {}) {
     },
     limiter,
   });
+  const learning = await new LearningService({
+    dataDir,
+    connectors,
+    models,
+    hostCall: internalHostClient(hostUrl, internalToken),
+    ownsAgent: (agentId) => tenants.canAccessAgent(PRIMARY_USER_ID, agentId),
+    ...options.learningOptions,
+  }).load();
+  learning.start();
+  const jobDescriptions = await new JobDescriptions({ dataDir, connectors, applications, ...options.jobDescriptionOptions }).load();
   const usageFilterFor = (userId, isAdmin) =>
     isAdmin || !userId ? null : (row) => Boolean(row?.agentId && canAccessAgent(userId, row.agentId));
   // ?timeZone= (default: the Host's) and an optional ?period=today|7d|30d to return one period.
@@ -1748,6 +1760,16 @@ export async function createSelfHostServer(options = {}) {
         requireAdmin(actor);
         return sendJson(response, 200, { settings: await autoCompactionSettings.save(await jsonBody(request)) });
       }
+    }
+    if (path === '/admin/api/learning' || path.startsWith('/admin/api/learning/')) {
+      requireAdmin(actor);
+      const handled = await learning.handle({ request, response, path, prefix: '/admin/api' });
+      if (handled !== false) return handled;
+    }
+    if (path === '/admin/api/job-descriptions' || path.startsWith('/admin/api/job-descriptions/')) {
+      requireAdmin(actor);
+      const handled = await jobDescriptions.handle({ request, response, path, prefix: '/admin/api' });
+      if (handled !== false) return handled;
     }
     if (path.startsWith('/admin/api/tasks') || path.startsWith('/admin/api/proactive')) {
       if (method !== 'GET') requireAdmin(actor);
@@ -3244,6 +3266,7 @@ export async function createSelfHostServer(options = {}) {
       await federation.close();
       await network.close();
       desktopCapabilities.close(); browserProviders.close(); localExecProxy.close();
+      learning.stop();
       if (modelContextSyncTimer) clearInterval(modelContextSyncTimer);
       await models.close();
       await voice.close(); await synthesis.close(); await voiceConfig.close();
