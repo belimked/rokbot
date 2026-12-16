@@ -25,6 +25,8 @@ export const DEFAULT_LEARNING_TOOL = 'learning_updates';
 const AGENT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const DAY_MS = 24 * 60 * 60_000, MINUTE_MS = 60_000;
 const MAX_TIERS = 6, MAX_ITEMS = 40, MAX_ITEM_CHARS = 4000, MAX_BATCH_CHARS = 40_000, MAX_FACTS = 8, MAX_FACT_CHARS = 300, MAX_HISTORY = 100, MAX_KNOWN = 60;
+// Thinking counts against the output limit: at 1500 a reasoning model was cut off before its answer.
+const MAX_OUTPUT_TOKENS = 6000;
 
 export function defaultLearningSettings() {
   return { version: 1, enabled: false, scope: 'new', enabledAt: null, connectorId: '', toolName: DEFAULT_LEARNING_TOOL,
@@ -143,7 +145,7 @@ export function parseFacts(output) {
 }
 
 export class LearningService {
-  constructor({ dataDir, connectors, models, hostCall, ownsAgent = () => true, fetchImpl, now = Date.now, scanMs = MINUTE_MS, timeoutMs = 60_000, distill = null }) {
+  constructor({ dataDir, connectors, models, hostCall, ownsAgent = () => true, fetchImpl, now = Date.now, scanMs = MINUTE_MS, timeoutMs = 120_000, distill = null }) {
     Object.assign(this, { connectors, models, hostCall, ownsAgent, fetchImpl, now, scanMs, timeoutMs });
     this.settingsPath = join(dataDir, 'learning-settings.json');
     this.statePath = join(dataDir, 'learning-state.json');
@@ -271,12 +273,14 @@ export class LearningService {
   async #distill(agent, items, known) {
     const routing = (await this.models?.currentOrEmpty?.())?.routing;
     if (!routing || !isConfiguredModelRouting(routing)) throw new Error('还没有配置模型');
-    const route = modelRouteForScenario(routing, 'memoryExtraction', { agentId: agent.id, direct: true });
+    const chosen = modelRouteForScenario(routing, 'memoryExtraction', { agentId: agent.id, direct: true });
+    // Picking facts needs little thinking, and it runs often.
+    const route = chosen.efforts?.includes('low') ? { ...chosen, effort: 'low' } : chosen;
     const signal = AbortSignal.timeout(this.timeoutMs);
     const session = createModelSession({ ...route, fetchImpl: this.fetchImpl ?? globalThis.fetch,
       selectRequest: async () => ({ ...route, requestOptions: reasoningOptions(route.model, route.effort), fallbacks: [] }),
       onUsage: usage => recordUsage(this.usageDirectory, { ...usage, kind: 'memory', agentId: agent.id }).catch(() => {}) });
-    const stream = session.getExecutor(learningMessages(agent, items, known)).stream({ signal }, 'bot-learning', [], { maxTokens: 1500 });
+    const stream = session.getExecutor(learningMessages(agent, items, known)).stream({ signal }, 'bot-learning', [], { maxTokens: MAX_OUTPUT_TOKENS });
     let output = '';
     for await (const part of stream.fullStream) if (part?.type === 'text-delta') output += part.textDelta ?? part.text ?? part.delta ?? '';
     await stream.response;
