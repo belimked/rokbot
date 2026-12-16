@@ -97,6 +97,26 @@ export function createTasksPage({ api, toast, act }) {
       <div id="tasks-bot-cards" class="tasks-cards"></div>
     </section>
 
+    <section id="run-limit-section" class="section" hidden>
+      <div class="section-head">
+        <h2 class="section-title">同时执行的任务</h2>
+      </div>
+      <form id="run-limit-form" class="card form-card">
+        <div class="row">
+          <span class="row-copy"><span class="row-title">限制同时执行的任务数量</span><span class="row-hint">超出的任务自动排队，用户发来的消息排在后台任务前面。等用户回答或批准的 Bot 不占名额。</span></span>
+          <span class="row-control auto" id="run-limit-enabled-slot"></span>
+        </div>
+        <label class="row">
+          <span class="row-copy"><span class="row-title">最多同时执行</span><span class="row-hint">对整个 Host 生效；调小时，正在执行的任务会先做完</span></span>
+          <span class="row-control auto"><input id="run-limit-value" type="number" min="1" max="100" required /></span>
+        </label>
+        <div class="row">
+          <span class="row-copy"><span id="run-limit-now" class="row-hint" role="status"></span></span>
+          <span class="row-control auto"><button class="btn btn-primary" type="submit">保存</button></span>
+        </div>
+      </form>
+    </section>
+
     <section id="proactive-defaults-section" class="section">
       <div class="section-head">
         <h2 class="section-title">全局主动互动策略</h2>
@@ -579,15 +599,39 @@ export function createTasksPage({ api, toast, act }) {
 
   $('#tasks-refresh').addEventListener('click', () => { void load(); });
 
+  // Administrators only; for everyone else the request is refused and the section stays away.
+  const runLimitInput = toggle(true, t('限制同时执行的任务数量'));
+  $('#run-limit-enabled-slot').append(runLimitInput);
+  function renderRunLimit(data) {
+    $('#run-limit-section').hidden = !data;
+    if (!data) return;
+    runLimitInput.checked = data.enabled;
+    $('#run-limit-value').value = String(data.limit);
+    $('#run-limit-value').disabled = !data.enabled;
+    $('#run-limit-now').textContent = data.running === null ? t('暂时读不到执行情况')
+      : data.queue.length ? t('正在执行 {0} 个，排队 {1} 个：{2}', data.running, data.queue.length, data.queue.map(item => item.name).join(', '))
+        : t('正在执行 {0} 个，没有排队', data.running);
+  }
+  runLimitInput.addEventListener('change', () => { $('#run-limit-value').disabled = !runLimitInput.checked; });
+  $('#run-limit-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    act(event.submitter, async () => {
+      renderRunLimit(await api('/admin/api/run-limit', { method: 'PUT', body: { enabled: runLimitInput.checked, limit: Number($('#run-limit-value').value) } }));
+      toast(t('已保存'));
+    });
+  });
+
   async function load() {
     if (loading) return;
     loading = true;
     try {
-      const [overviewRes, proactiveRes, historyRes] = await Promise.all([
+      const [overviewRes, proactiveRes, historyRes, limitRes] = await Promise.all([
         api('/admin/api/tasks/overview'),
         api('/admin/api/proactive/settings'),
         api('/admin/api/proactive/history?limit=40'),
+        api('/admin/api/run-limit').catch(() => null),
       ]);
+      renderRunLimit(limitRes);
       $('#tasks-error').hidden = true;
       overviewItems = overviewRes?.items ?? [];
       proactiveData = { settings: proactiveRes?.settings ?? null, bots: proactiveRes?.bots ?? [] };

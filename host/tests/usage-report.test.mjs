@@ -141,8 +141,8 @@ test('CSV: Chinese headers, local times, "未记录" for missing fields, quoting
     input: 10, cached: 2, cacheWrite: 0, output: 3, reasoning: 0, total: 13, durationMs: null, status: 'error', error: 'HTTP 429', requestId: 'r1' }], 'Asia/Shanghai');
   const [head, line] = csv.slice(1).trim().split('\r\n');
   assert.ok(csv.startsWith('﻿'));
-  assert.equal(head, '时间,Bot,场景,模型,服务商,配置,输入 Token,缓存命中 Token,缓存写入 Token,输出 Token,推理 Token,合计 Token,缓存命中率,输出吞吐（tok/s）,耗时（毫秒）,状态,错误,请求 ID');
-  assert.equal(line, '2026-11-25 09:02:03,"写作,助手",输入建议,m1,未记录,未记录,10,2,0,3,0,13,20.0%,未记录,未记录,失败,HTTP 429,r1');
+  assert.equal(head, '时间,Bot,场景,模型,服务商,配置,输入 Token,缓存命中 Token,缓存写入 Token,输出 Token,推理 Token,合计 Token,缓存命中率,输出吞吐（tok/s）,耗时（毫秒）,状态,错误,请求 ID,错误详情');
+  assert.equal(line, '2026-11-25 09:02:03,"写作,助手",输入建议,m1,未记录,未记录,10,2,0,3,0,13,20.0%,未记录,未记录,失败,HTTP 429,r1,');
 
   const directory = await ledger(t, { '2026-11-25': [row('a', '2026-11-25T01:00:00Z', { agentId: 'bot-1' }), row('b', '2026-11-25T02:00:00Z')] });
   const result = await usageExport(directory, { timeZone: 'UTC', now: NOW, range: 'today', filters: { agent: 'bot-1' }, names: { agents: { 'bot-1': '写作助手' } } });

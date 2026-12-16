@@ -53,6 +53,8 @@ import { installAutoCompaction } from './auto-compaction.mjs';
 import { createTaskProgressHub, isStopTaskPrompt } from './task-progress.mjs';
 import { publishAutomationsForSession } from './local-state-tools.mjs';
 import { createProactiveEngine } from './proactive-engine.mjs';
+import { installRunLimit } from './run-limit.mjs';
+import { describeTurnFailure } from './turn-failure-notice.mjs';
 import { isSummarizingAgent } from './host-summarize.mjs';
 import { Models } from '../server/models.mjs';
 import {
@@ -654,6 +656,34 @@ export function postUndeliveredText(tm, session, text, entryIdsBeforeRun, { next
   const sendId = nextEntryId(entries, 'send-message', readSessionStoredIds(session));
   persistTranscriptEntry(tm, session, createSendMessageEntry(sendId, { type: 'text', content: text }, Date.now()));
   return true;
+}
+
+const REPEATED_FAILURE_MS = 30 * 60_000;
+const shownFailures = new WeakMap();
+
+/**
+ * A turn the person is waiting on failed: say so in the chat, where every client shows it, and
+ * return the tray fields. The same failure again, with nothing else from the Bot in between, adds no
+ * further message for a while; the tray counts it. A failure to write the message must not replace
+ * the original error.
+ */
+function postTurnFailure(tm, session, error, entryIdsBeforeRun, { errorCode, userText, nextEntryId, createSendMessageEntry }) {
+  const agentId = session.id, describe = partial => describeTurnFailure(error, { errorCode, userText, partial, agentId });
+  let failure = describe(false);
+  try {
+    const sent = readSessionTranscriptEntries(tm, session).filter(entry => entry?.kind === 'send-message');
+    if (sent.some(entry => !entryIdsBeforeRun.has(entry.id))) failure = describe(true);
+    const shown = shownFailures.get(tm) ?? new Map(), last = shown.get(agentId);
+    shownFailures.set(tm, shown);
+    const repeated = last?.key === failure.key && Date.now() - last.at < REPEATED_FAILURE_MS && sent.at(-1)?.id === last.entryId;
+    if (!repeated && postUndeliveredText(tm, session, failure.text, entryIdsBeforeRun, { nextEntryId, createSendMessageEntry })) {
+      const entryId = readSessionTranscriptEntries(tm, session).findLast(entry => entry?.kind === 'send-message')?.id;
+      shown.set(agentId, { key: failure.key, at: Date.now(), entryId });
+    }
+  } catch (writeError) {
+    tm.hostLog?.(`turn failure message was not saved: ${writeError?.message ?? writeError}`, 'error');
+  }
+  return { detail: failure.detail, rawDetail: failure.copy };
 }
 
 /** Text of the last send-message this turn added (entries not in `entryIdsBeforeRun`). */
@@ -1962,11 +1992,13 @@ async function runCardResumeTurn(
       } catch (error) {
         tm.hostLog?.(`${label} resume turn failed: ${error?.message ?? error}`, 'error');
         if (error?.name !== 'AbortError' && !tm.disposed && !tm.sessions?.isAgentGone?.(agentId)) {
+          const notice = postTurnFailure(tm, session, error, entryIdsBeforeRun, { nextEntryId, createSendMessageEntry });
           try {
             tm.trayErrors?.pushError?.({
               agentId,
               title: 'Bot failed to respond',
               titleKind: 'bot_failed_to_respond',
+              ...notice,
             });
           } catch {}
         }
@@ -2610,15 +2642,15 @@ export function installLocalHarnessBridge(library, { extensions, emitGatewayEven
               if (options.awaitTurn === false && !options.hidden && error?.name !== 'AbortError' &&
                   !this.tm.sessions.isAgentGone?.(agentId) && (this.currentTurnEpoch?.(session) ?? epoch) === epoch) {
                 const firstTokenStall = classified?.code === 'SAND-E0402';
+                const notice = postTurnFailure(this.tm, session, error, entryIdsBeforeRun, {
+                  errorCode: classified?.code, userText: trimmed, nextEntryId, createSendMessageEntry });
                 try {
                   this.tm.trayErrors?.pushError?.({
                     agentId,
                     title: 'Bot failed to respond',
                     titleKind: 'bot_failed_to_respond',
-                    ...(firstTokenStall ? {
-                      errorKind: 'first_token_stall',
-                      detail: 'The model did not start responding in time.',
-                    } : {}),
+                    ...notice,
+                    ...(firstTokenStall ? { errorKind: 'first_token_stall' } : {}),
                   });
                 } catch {
                   // A tray subscriber must not replace the original turn failure.
@@ -2632,7 +2664,13 @@ export function installLocalHarnessBridge(library, { extensions, emitGatewayEven
           };
           const promised = Promise.resolve(
             this.tm.runLifecycle?.enqueueExclusiveRun
-              ? this.tm.runLifecycle.enqueueExclusiveRun(agentId, runTurn, { lane: 'user', source: 'user-send' })
+              ? this.tm.runLifecycle.enqueueExclusiveRun(agentId, runTurn, {
+                lane: 'user', source: 'user-send',
+                // Stopped while it waited in line (run-limit.mjs): it never began.
+                onCancelled: () => {
+                  if (nonce) { try { session.db?.writeKv?.('lastTurnSettlement', JSON.stringify({ clientNonce: nonce, outcome: 'cancelled', settledAtMs: Date.now() })); } catch {} }
+                },
+              })
               : runTurn(),
           ).finally(() => {
             leased?.[Symbol.dispose]?.();
@@ -2771,6 +2809,10 @@ export function decorateHostExtensionsFor2bb5e41(extension, api, { context, libr
       });
       api.rokbotTaskProgress = taskProgress;
       context?.onStop?.(() => taskProgress.dispose());
+    }
+    if (!api.rokbotRunLimit && (process.env.ROKBOT_RUN_LIMIT ?? '1') !== '0') {
+      const runLimit = installRunLimit(api, { dataDir, log: (line) => (api.hostLog ? api.hostLog(line) : console.log(line)) });
+      if (runLimit) context?.onStop?.(() => runLimit.dispose());
     }
     if (!api.rokbotProactive && (process.env.ROKBOT_PROACTIVE ?? '1') !== '0') {
       const proactive = createProactiveEngine({

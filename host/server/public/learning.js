@@ -35,7 +35,7 @@ export function createLearningPage({ api, toast, act }) {
     <p id="learning-error" class="error" role="alert" hidden></p>
     <section class="section">
       <div class="section-head"><h2 class="section-title">学习设置</h2>
-        <p class="section-hint">Bot 定期到知识库查看有没有新内容，把与自己岗位有关的记入记忆。设定了岗位或职责的 Bot 才会学习；没有新内容时不调用模型，也不会发消息。</p></div>
+        <p class="section-hint">Bot 定期到知识库查看有没有新内容，逐条对照自己的职责，用得上的才记入记忆。写了职责的 Bot 才会学习，没写的会主动问你；没有新内容时不调用模型，也不会发消息。</p></div>
       <p id="learning-problem" class="hint" hidden></p>
       <form id="learning-form" class="card form-card">
         <div class="row"><span class="row-copy"><span class="row-title">启用定期学习</span><span class="row-hint">整理内容使用「模型」页的记忆提取模型</span></span><span class="row-control auto" id="learning-enabled-slot"></span></div>
@@ -116,11 +116,12 @@ export function createLearningPage({ api, toast, act }) {
   function botRow(bot) {
     const row = node('div', 'proactive-bot-row'), info = node('div', 'proactive-bot-info'), head = node('div', 'tasks-task-topline'), controls = node('div', 'proactive-bot-controls');
     head.append(node('strong', '', bot.name), badge(bot.learns ? everyText(bot.everyMinutes) : t('不学习'), bot.learns ? 'accent' : ''));
-    if (bot.learns && !bot.hasRole) head.append(badge(t('未设定岗位')));
+    if (bot.learns && !bot.hasRole) head.append(badge(t('未写职责')));
     if (bot.result === 'error') head.append(badge(t('上次失败'), 'danger'));
     const details = [`${t('上次')} ${formatTime(bot.lastAt)}`];
     if (bot.nextAt && !data.problem) details.push(`${t('下次')} ${formatTime(Math.max(bot.nextAt, Date.now()))}`);
     details.push(t('已学到 {0} 条', bot.learned));
+    if (bot.needsDuties && bot.askedAt) details.push(`${t('已问过职责')} ${formatTime(bot.askedAt)}`);
     info.append(head, node('div', 'tasks-task-notes', details.join(' · ')));
     const own = select([['', t('跟随全局')], ['on', t('学习')], ['off', t('不学习')]], bot.override === null ? '' : bot.override ? 'on' : 'off', `${bot.name} ${t('定期学习')}`);
     own.addEventListener('change', () => void act(own, async () => {
@@ -138,8 +139,14 @@ export function createLearningPage({ api, toast, act }) {
       renderStatus();
     }) });
     run.disabled = Boolean(data.problem) || !bot.hasRole;
-    if (!bot.hasRole) run.title = t('设定岗位或职责后才会学习');
-    controls.append(own, run);
+    if (!bot.hasRole) run.title = t('写好职责后才会学习');
+    controls.append(own);
+    if (bot.needsDuties) controls.append(button(t('让它问职责'), { size: 'sm', onClick: event => act(event.currentTarget, async () => {
+      data = await api(`${API}/${encodeURIComponent(bot.agentId)}/ask`, { method: 'POST', body: {} });
+      toast(t('已让 Bot 在对话里提问'));
+      renderStatus();
+    }) }));
+    if (bot.hasRole) controls.append(run);
     row.append(info, controls);
     return row;
   }

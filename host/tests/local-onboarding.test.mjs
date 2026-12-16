@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import {
+  ASK_DUTIES_PROMPT,
+  askForDuties,
   installLocalOnboarding,
   LOCAL_ONBOARDING_KICKSTART_PROMPT,
   onboardingPrompt,
@@ -244,6 +246,27 @@ test('a position chosen in the dialog is named in the first turn and not asked f
   assert.match(withDuties, /长期职责/);
   assert.doesNotMatch(withDuties, /不要再问称呼和岗位/);
   assert.equal(onboardingPrompt('p', { title: ' ', description: 'x' }), 'p');
+});
+
+test('a Bot without duties asks in a chat that already has messages, at a fitting moment', async () => {
+  const ctx = createHarnessMock({ runImpl: async ({ pushSendMessage }) => { pushSendMessage('平时主要让我做什么？'); return { sentMessageCount: 1, text: '' }; } });
+  const { agent } = await ctx.api.createAgent({ name: '小林', isKickstartRequested: false });
+  ctx.manager.listAgentsSync = () => [...ctx.agents.values()];
+  const noon = new Date(2026, 11, 16, 12).getTime(), ask = (now, manual) => askForDuties(ctx.manager, { agentId: agent.id, manual }, now);
+  const entries = ctx.entriesByAgent.get(agent.id);
+  assert.equal((await ask(noon)).reason, 'unused');
+  entries.push({ kind: 'message', role: 'user', id: 'u1', content: '你好', timestampMs: noon - 60_000 });
+  assert.equal((await ask(noon)).reason, 'recent');
+  assert.equal((await ask(noon + 11 * 3_600_000)).reason, 'night');
+  assert.equal((await ask(noon + 5 * 24 * 3_600_000)).reason, 'unused');
+  assert.equal(ctx.runnerRuns.length, 0);
+  assert.deepEqual(await ask(noon + 30 * 60_000), { ok: true });
+  await waitFor(() => ctx.runnerRuns.length === 1 && ctx.agents.get(agent.id).isRunning === false, { label: 'question asked' });
+  assert.equal(ctx.runnerRuns[0].prompt, ASK_DUTIES_PROMPT);
+  assert.equal(ctx.runnerRuns[0].options.hidden, true);
+  assert.equal(entries.at(-1).message.content, '平时主要让我做什么？');
+  assert.deepEqual(await ask(noon + 11 * 3_600_000, true), { ok: true }, 'the button works at any time');
+  assert.equal((await askForDuties(ctx.manager, { agentId: 'nobody', manual: true })).ok, false);
 });
 
 test('unit 1: createAgent schedules onboarding asynchronously, persists SendToUser welcome, and settles isRunning to false', async () => {
@@ -514,7 +537,8 @@ const textOfBody = (body) => (body.messages ?? [])
 
 async function bootRealHost(t, handleChat) {
   const stateDir = await realpath(await mkdtemp(join(tmpdir(), 'rokbot-local-onboarding-')));
-  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  // The Host may still be closing its files.
+  t.after(() => rm(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
   const { workSeed, reliableDir } = await materializeSeed(stateDir);
   const tokenFile = join(stateDir, 'internal-host-token');
   await writeFile(tokenFile, '0123456789abcdef0123456789abcdef0123456789abcdef\n', { mode: 0o600 });
@@ -620,6 +644,87 @@ const transcriptOf = async (api, agentId) => {
 };
 
 if (configuredSeed || configuredArchive) {
+  test('e2e: a refused model request is explained once in the chat, and a Bot asks for its duties', async (t) => {
+    let refuse = true;
+    const { host, api, requests } = await bootRealHost(t, async (_req, res, body) => {
+      if (refuse) {
+        res.writeHead(401, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Invalid API key sk-abcdefgh12345678', code: 'invalid_api_key' } }));
+        return;
+      }
+      if ((body.messages ?? []).at(-1)?.role === 'tool') { sseSay(res, ''); return; }
+      sseSendToUser(res, '平时主要让我处理什么工作？', `call_${requests.length}`);
+    });
+    const { agent } = await api.createAgent({ name: '小林', description: '', isKickstartRequested: false });
+    const said = async () => (await transcriptOf(api, agent.id)).filter((e) => e.kind === 'send-message').map((e) => e.message.content);
+    const idle = () => waitFor(async () => (await api.listAgents()).find((a) => a.id === agent.id)?.isRunning !== true, { label: 'idle' });
+    await api.sendPrompt({ agentId: agent.id, prompt: '你好', awaitTurn: false, clientNonce: 'n1' });
+    await waitFor(async () => (await said()).length === 1, { label: 'failure message' });
+    await idle();
+    const [text] = await said();
+    assert.match(text, /^⚠️ 这次没能回复。模型服务不认可当前的密钥/);
+    assert.match(text, /gpt-4o-mini.*HTTP 401 · Invalid API key \[redacted\]/);
+    const before = requests.length;
+    await api.sendPrompt({ agentId: agent.id, prompt: '在吗', awaitTurn: false, clientNonce: 'n2' });
+    await waitFor(() => requests.length > before, { label: 'second request' });
+    await new Promise((r) => setTimeout(r, 500));
+    await idle();
+    assert.equal((await said()).length, 1, 'the same failure is not repeated');
+    refuse = false;
+    assert.deepEqual(await askForDuties(host, { agentId: agent.id, manual: true }), { ok: true });
+    await waitFor(async () => (await said()).length === 2, { label: 'duties question' });
+    assert.equal((await said())[1], '平时主要让我处理什么工作？');
+    const asked = requests.at(-1).messages.some((m) => JSON.stringify(m.content ?? '').includes('[补充职责]'));
+    assert.ok(asked);
+  });
+
+  test('e2e: over the run limit Bots wait in line, can be stopped there, and a group still answers', async (t) => {
+    const gates = [];
+    const { host, api, requests } = await bootRealHost(t, async (_req, res, body) => {
+      if ((body.messages ?? []).at(-1)?.role === 'tool') { sseSay(res, ''); return; }
+      // The memory note after a turn is not a turn.
+      if (textOfBody(body).includes('Existing memory:')) { sseSay(res, 'NONE'); return; }
+      const gate = deferred(); gates.push(gate);
+      await gate.promise;
+      sseSendToUser(res, '好的', `call_${requests.length}`);
+    });
+    const limiter = host.transcript.rokbotRunLimit;
+    await writeFile(join(process.env.ROKBOT_DATA_DIR, 'run-limit.json'), JSON.stringify({ limit: 1 }));
+    limiter.reload();
+    const ids = [];
+    for (const name of ['甲', '乙', '丙']) ids.push((await api.createAgent({ name, description: '', isKickstartRequested: false })).agent.id);
+    const [a, b, c] = ids;
+    const said = async (id) => (await transcriptOf(api, id)).filter((e) => e.kind === 'send-message').length;
+    const send = (agentId, n) => api.sendPrompt({ agentId, prompt: `做事 ${n}`, awaitTurn: false, clientNonce: `l${n}` });
+    await send(a, 1);
+    await waitFor(() => gates.length === 1, { label: 'first turn' });
+    await send(b, 2); await send(c, 3);
+    await waitFor(() => limiter.queued(c)?.position === 2, { label: 'two in line' });
+    assert.equal(gates.length, 1);
+    assert.equal(host.transcript.rokbotTaskProgress.getSnapshot(b).activeProgress.phase, 'queued');
+    assert.equal(host.transcript.rokbotTaskProgress.getSummary(b).summary, '排队中，下一个就是');
+    assert.equal((await api.interruptAgentRun({ id: b })).hadActiveRun, true);
+    await waitFor(() => limiter.queued(c)?.position === 1, { label: 'c moved up' });
+    gates[0].resolve();
+    await waitFor(() => gates.length === 2, { label: 'c started' });
+    assert.equal(await said(a), 1);
+    gates[1].resolve();
+    await waitFor(async () => (await said(c)) === 1 && limiter.status().running === 0, { label: 'c done' });
+    assert.equal(await said(b), 0);
+    // The stopped Bot takes the next message as usual.
+    await send(b, 4);
+    await waitFor(() => gates.length === 3, { label: 'b started' });
+    gates[2].resolve();
+    await waitFor(async () => (await said(b)) === 1 && limiter.status().running === 0, { label: 'b done' });
+    // A room and its members share one limit; the room must not hold the place its member needs.
+    const room = (await api.createGroup({ name: '群', memberAgentIds: [a, b] })).agent.id;
+    await send(room, 5);
+    await waitFor(() => gates.length >= 4, { label: 'a member of the room works' });
+    const open = setInterval(() => { for (const gate of gates) gate.resolve(); }, 20);
+    try { await waitFor(() => limiter.status().running === 0 && limiter.status().queue.length === 0 && gates.length >= 5, { label: 'room done' }); }
+    finally { clearInterval(open); }
+  });
+
   test('e2e 1 & 2 & 3: real 7891cb0 host runs onboarding once via SendToUser, kickstartAgent is idempotent, and suppression flags skip it', async (t) => {
     const onboardingGate = deferred();
     const { host, api, requests } = await bootRealHost(t, async (_req, res, body) => {

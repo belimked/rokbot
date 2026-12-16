@@ -23,22 +23,24 @@ export function usageCounts(raw = {}) {
 // Optional request details (every field may be missing in older rows, shown as "not recorded"):
 // agentId (the bot), durationMs (request start to the end of the response), ttftMs (request start
 // to first streamed token), generationMs (first token to end of stream, decode-only duration),
-// status ("ok", "error" or "cancelled") and error (a short code such as "HTTP 429", never a message).
+// status ("ok", "error" or "cancelled"), error (a short code such as "HTTP 429") and detail (the
+// message of a failure; the caller removes credentials with safeErrorText).
 export const USAGE_STATUSES = Object.freeze(['ok', 'error', 'cancelled']);
 const shortText = (value, limit = 200) => typeof value === 'string' && value.trim() ? value.trim().slice(0, limit) : undefined;
 export async function recordUsage(directory, { raw, model, kind = 'chat', effort, requestId, profileId, providerId, agentId,
-  durationMs, ttftMs, generationMs, status, error, at = new Date() }) {
+  durationMs, ttftMs, generationMs, status, error, detail, at = new Date() }) {
   const known = USAGE_STATUSES.includes(status) ? status : undefined;
   // A failed or cancelled request is kept without token counts; a finished one needs them.
   if (!directory || ((!raw || !Object.keys(raw).length) && (!known || known === 'ok'))) return;
   const timestamp = at.toISOString();
-  const agent = shortText(agentId), code = known === 'error' ? shortText(error, 80) : undefined;
+  const agent = shortText(agentId), code = known === 'error' ? shortText(error, 80) : undefined,
+    message = known === 'error' ? shortText(detail, 500) : undefined;
   const entry = { id: randomUUID(), at: timestamp, model, kind, effort, requestId,
     ...(profileId ? { profileId } : {}), ...(providerId ? { providerId } : {}), ...(agent ? { agentId: agent } : {}),
     ...(Number.isFinite(durationMs) && durationMs >= 0 ? { durationMs: Math.round(durationMs) } : {}),
     ...(Number.isFinite(ttftMs) && ttftMs >= 0 ? { ttftMs: Math.round(ttftMs) } : {}),
     ...(Number.isFinite(generationMs) && generationMs > 0 ? { generationMs: Math.round(generationMs) } : {}),
-    ...(known ? { status: known } : {}), ...(code ? { error: code } : {}), ...usageCounts(raw ?? {}) };
+    ...(known ? { status: known } : {}), ...(code ? { error: code } : {}), ...(message ? { detail: message } : {}), ...usageCounts(raw ?? {}) };
   await mkdir(directory, { recursive: true, mode: 0o700 });
   // Each process appends one short JSON line; no read/modify/write race with the admin server.
   await appendFile(join(directory, timestamp.slice(0, 10) + '.jsonl'), JSON.stringify(entry) + '\n', { mode: 0o600 });
@@ -60,7 +62,7 @@ export const ledgerCache = { maxRows: 200000 };
 const files = new Map();
 let parsedRows = 0;
 // Text fields kept per row for the report (usage-report.mjs) besides the counts.
-const DETAIL_FIELDS = ['kind', 'effort', 'requestId', 'profileId', 'providerId', 'agentId', 'status', 'error'];
+const DETAIL_FIELDS = ['kind', 'effort', 'requestId', 'profileId', 'providerId', 'agentId', 'status', 'error', 'detail'];
 const ROW_FIELDS = ['id', 'model', 'atMs', ...USAGE_FIELDS, ...DETAIL_FIELDS, 'durationMs', 'ttftMs', 'generationMs'];
 /** The version of a ledger file, "size:mtimeMs", or null when it does not exist. */
 export async function ledgerKey(path) {

@@ -129,6 +129,7 @@ import { routeCanvasApi } from "./canvas-api.mjs";
 import { createSpeedTest } from "./speedtest.mjs";
 import { SuggestionsService, SuggestionsSettings } from "./suggestions.mjs";
 import { createTasksProactiveApi } from "./tasks-proactive-api.mjs";
+import { createRunLimitApi } from "./run-limit.mjs";
 import { LearningService } from "./learning.mjs";
 import { ClientFeatures } from "./client-features.mjs";
 import { JobDescriptions } from "./job-descriptions.mjs";
@@ -739,6 +740,7 @@ export async function createSelfHostServer(options = {}) {
     webhooks,
   });
   const canAccessAgent = (userId, agentId) => tenants.canAccessAgent(userId ?? PRIMARY_USER_ID, agentId);
+  const runLimitApi = createRunLimitApi({ dataDir, hostCall: internalHostClient(hostUrl, internalToken) });
   const tasksProactiveApi = createTasksProactiveApi({
     dataDir,
     hostCall: internalHostClient(hostUrl, internalToken),
@@ -1777,6 +1779,11 @@ export async function createSelfHostServer(options = {}) {
     if (path === '/admin/api/job-descriptions' || path.startsWith('/admin/api/job-descriptions/')) {
       requireAdmin(actor);
       const handled = await jobDescriptions.handle({ request, response, path, prefix: '/admin/api' });
+      if (handled !== false) return handled;
+    }
+    if (path === '/admin/api/run-limit') {
+      requireAdmin(actor);
+      const handled = await runLimitApi({ request, response, path, prefix: '/admin/api' });
       if (handled !== false) return handled;
     }
     if (path.startsWith('/admin/api/tasks') || path.startsWith('/admin/api/proactive')) {

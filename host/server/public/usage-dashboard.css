@@ -223,6 +223,8 @@
 .rud-status-ok i { background: var(--rud-ok); }
 .rud-status-error { color: var(--rud-bad); } .rud-status-error i { background: var(--rud-failed); box-shadow: 0 0 0 3px color-mix(in srgb, var(--rud-failed) 20%, transparent); }
 .rud-status-cancelled { color: var(--rok-usage-ink-3); }
+.rud-req:has(> .rud-req-detail) { row-gap: 2px; padding-top: 9px; padding-bottom: 9px; }
+.rud-req-detail { grid-column: 1 / -1; min-width: 0; color: var(--rud-failed); font-family: var(--font-mono, ui-monospace, Menlo, monospace); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; white-space: normal; user-select: text; }
 .rud-status-code { padding: 0 5px; border-radius: 4px; background: color-mix(in srgb, var(--rud-failed) 12%, transparent); font-family: var(--font-mono, ui-monospace, Menlo, monospace); font-size: 11px; }
 .rud-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 2px; }
 .rud-pager-text { color: var(--rok-usage-ink-3); font-size: 12px; }

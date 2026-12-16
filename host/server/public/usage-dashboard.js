@@ -949,7 +949,7 @@ export function mountUsageDashboard(root, { load, exportCsv, locale, range = def
     const missing = value => el(document, 'span', { class: 'rud-missing' }, text.notRecorded);
     const rows = items.map((item, index) => {
       const time = requestTime(item.at), status = item.status;
-      const badge = status ? el(document, 'span', { class: `rud-status rud-status-${status}`, title: item.error ?? text.status[status] ?? status },
+      const badge = status ? el(document, 'span', { class: `rud-status rud-status-${status}`, title: item.detail ?? item.error ?? text.status[status] ?? status },
         el(document, 'i', { 'aria-hidden': 'true' }), text.status[status] ?? status, status === 'error' && item.error ? el(document, 'span', { class: 'rud-status-code' }, item.error) : null) : missing();
       const tokens = el(document, 'span', { class: 'rud-req-tokens', title: `${text.input} ${formatExactCount(item.input, locale)}（${text.cached} ${formatExactCount(item.cached, locale)}）· ${text.output} ${formatExactCount(item.output, locale)}${item.reasoning ? `（${text.reasoning} ${formatExactCount(item.reasoning, locale)}）` : ''}` },
         el(document, 'strong', {}, formatCount(item.total, locale)),
@@ -976,7 +976,8 @@ export function mountUsageDashboard(root, { load, exportCsv, locale, range = def
         el(document, 'div', { class: 'rud-cell rud-req-tps', role: 'cell', title: totalTpsStr ? fill(text.totalTpsSub, totalTpsStr) : undefined }, tpsStr ?? missing()),
         el(document, 'div', { class: 'rud-cell rud-req-duration', role: 'cell' }, durStr ?? missing()),
         el(document, 'div', { class: 'rud-cell rud-req-status', role: 'cell' }, badge),
-        el(document, 'div', { class: 'rud-row-meta' }, metaItems.map(m => el(document, 'span', { class: 'rud-meta-pill' }, m))));
+        el(document, 'div', { class: 'rud-row-meta' }, metaItems.map(m => el(document, 'span', { class: 'rud-meta-pill' }, m))),
+        item.detail ? el(document, 'div', { class: 'rud-req-detail', role: 'cell' }, item.detail) : null);
     });
     const head = el(document, 'div', { class: 'rud-req rud-req-head', role: 'row' },
       [text.time, text.bot, text.scene, text.model, text.tokens, text.hitShort, text.tps, text.duration, text.state].map((name, index) =>

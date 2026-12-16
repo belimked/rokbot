@@ -491,6 +491,7 @@ const OFFICE_NEWCOMERS = [[4.0, 14.3, 1], [9.1, 12.4, -1], [11.6, 12.2, -1], [11
 export const OFFICE_SCENE = {
   rooms: [['roof', '屋顶花园', 'Roof garden'], ['library', '图书馆', 'Library'], ['gym', '健身房', 'Gym'], ['office', '办公室', 'Office']],
   styles: [['classic', '经典', 'Classic']],
+  gathers: true, // knows home: 'office', the Bots the user called in
 };
 export const OFFICE_LIFT = { x: 11.2, y: 1.05 };
 
@@ -508,7 +509,7 @@ function officeEntrance(spot) {
 const OFFICE_DOZE_MS = 2 * 60 * 60 * 1000;
 
 /**
- * bots: [{ id, status: 'busy' | 'wait' | 'idle', home: 'library' | 'gym' | 'roof', arriving, done,
+ * bots: [{ id, status: 'busy' | 'wait' | 'idle', home: 'library' | 'gym' | 'roof' | 'office', arriving, done,
  * lastAt }] in a stable order; `done` is a Bot that finished its task a moment ago. Returns { places: Map(id -> { room, spot }), hidden: [id] }; `hidden` found no seat.
  */
 export function officePlaces(bots) {
@@ -522,13 +523,15 @@ export function officePlaces(bots) {
     if (mood) OFFICE_MOODS.set(bot.id, mood);
   };
   let lounge = 0;
-  for (const bot of bots) {
+  const called = bots.filter(bot => bot.home === 'office' && bot.status === 'idle' && !bot.done && !bot.arriving);
+  const findHome = bot => {
     const wish = rooms.includes(bot.home) ? bot.home : rooms[0];
     const free = room => OFFICE_ROOMS[room].length - taken[room];
     const room = free(wish) > 0 ? wish : rooms.reduce((best, item) => (free(item) > free(best) ? item : best));
     if (free(room) > 0) homes.set(bot.id, [room, OFFICE_ROOMS[room][taken[room]++]]);
     else homes.set(bot.id, ['office', OFFICE_LOUNGE[lounge++]]);
-  }
+  };
+  for (const bot of bots) if (!called.includes(bot)) findHome(bot);
   const desks = OFFICE_DESKS.map(([row, column]) => PixelOffice.SPOT.desk(row, column)), used = new Set();
   const atDesk = (bot, desk) => (bot.status === 'busy' ? desk : { ...desk, pose: 'sit' });
   // A Bot keeps the desk of its position in the list when nobody else works there.
@@ -541,9 +544,18 @@ export function officePlaces(bots) {
     const index = desks.findIndex((_, item) => !used.has(item));
     if (index >= 0) { used.add(index); put(bot, 'office', atDesk(bot, desks[index])); } else put(bot, 'office', OFFICE_LOUNGE[lounge++]);
   }
+  // Called in by the user: at a free desk, its own if possible, then in the lounge. The rest stay where they are.
+  const seatless = [];
+  for (const bot of called) { const own = bots.indexOf(bot) % desks.length; if (used.has(own)) seatless.push(bot); else { used.add(own); put(bot, 'office', atDesk(bot, desks[own])); } }
+  for (const bot of seatless) {
+    const index = desks.findIndex((_, item) => !used.has(item));
+    if (index >= 0) { used.add(index); put(bot, 'office', atDesk(bot, desks[index])); }
+    else if (lounge < OFFICE_LOUNGE.length) put(bot, 'office', OFFICE_LOUNGE[lounge++]);
+    else findHome(bot);
+  }
   let waiting = 0, newcomers = 0;
   for (const bot of bots) {
-    if (busy.includes(bot)) continue;
+    if (busy.includes(bot) || places.has(bot.id)) continue;
     if (bot.status === 'wait') put(bot, 'office', OFFICE_WAITING[waiting++] ?? OFFICE_LOUNGE[lounge++]);
     else if (bot.arriving && newcomers < OFFICE_NEWCOMERS.length) put(bot, 'office', OFFICE_NEWCOMERS[newcomers++]);
     else put(bot, ...homes.get(bot.id));

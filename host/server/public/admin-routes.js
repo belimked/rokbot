@@ -67,7 +67,7 @@ export const pages = [
   { id: 'tasks', group: '日常', label: '任务与互动', icon: 'tasks', layout: 'wide',
     description: '查看各 Bot 的实时任务进度与后台子任务，并按 Bot 人设配置主动互动策略。',
     tabs: [
-      { id: 'board', label: '任务进度', blocks: [{ view: 'tasks', only: ['#tasks-board-section'] }] },
+      { id: 'board', label: '任务进度', blocks: [{ view: 'tasks', only: ['#tasks-board-section', '#run-limit-section'] }] },
       { id: 'proactive', label: '主动互动', blocks: [{ view: 'tasks', only: ['#proactive-defaults-section', '#proactive-bots-section', '#proactive-history-section'] }] },
     ] },
 

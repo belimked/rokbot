@@ -6,15 +6,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { rememberLearned } from '../runtime/learning-memory.mjs';
-import { botLearns, defaultLearningSettings, learningBatches, learningInterval, LearningService, parseFacts, parseUpdates, validateLearningSettings } from '../server/learning.mjs';
+import { botLearns, defaultLearningSettings, learningBatches, learningInterval, learningMessages, LearningService, parseFacts, parseUpdates, validateLearningSettings } from '../server/learning.mjs';
 
 const MINUTE = 60_000, DAY = 24 * 60 * MINUTE, T0 = Date.UTC(2026, 11, 15);
 const answer = (items, cursor = '') => ({ content: [{ type: 'text', text: JSON.stringify({ items, cursor }) }] });
 
-async function setup(t, { reply = () => answer([]), distill = async () => ['用户喜欢表格'], agents, tools = ['learning_updates'] } = {}) {
+async function setup(t, { reply = () => answer([]), distill = async () => ['用户喜欢表格'], agents, tools = ['learning_updates'], onAsk = () => ({ ok: true }) } = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), 'rokbot-learning-'));
   t.after(() => rm(dataDir, { recursive: true, force: true }));
-  const clock = { now: T0 }, discovered = { count: 0 }, calls = [], models = [], remembered = [];
+  const clock = { now: T0 }, discovered = { count: 0 }, calls = [], models = [], remembered = [], asks = [];
   const rows = agents ?? [{ id: 'bot-1', name: '招聘', title: 'HR', description: '招人', createdAt: T0 }];
   const make = () => new LearningService({
     dataDir, now: () => clock.now, ownsAgent: id => id !== 'bot-other',
@@ -24,12 +24,13 @@ async function setup(t, { reply = () => answer([]), distill = async () => ['用�
     },
     hostCall: async (method, args) => {
       if (method === 'listAgents') return rows;
+      if (args.action === 'rokbot.learning.ask-duties') { asks.push(args); return onAsk(args); }
       remembered.push(args);
       return { ok: true, added: args.items };
     },
     distill: async (agent, items, known) => { models.push({ agent, items, known }); return distill(agent, items); },
   }).load();
-  return { service: await make(), make, clock, calls, models, remembered, discovered, dataDir };
+  return { service: await make(), make, clock, calls, models, remembered, asks, discovered, dataDir };
 }
 const on = (extra = {}) => ({ ...defaultLearningSettings(), enabled: true, connectorId: 'kb', ...extra });
 
@@ -116,7 +117,7 @@ test('nothing is requested without the tool, and other users\' Bots are left out
   assert.equal(missing.discovered.count, 2);
   assert.equal(missing.calls.length, 0);
   assert.equal((await missing.service.overview()).problem, 'no-tool');
-  const shared = await setup(t, { agents: [{ id: 'bot-other', name: 'x', createdAt: T0 }, { id: 'bot-2', name: 'y', title: 'HR', createdAt: T0 }] });
+  const shared = await setup(t, { agents: [{ id: 'bot-other', name: 'x', createdAt: T0 }, { id: 'bot-2', name: 'y', title: 'HR', description: '做事', createdAt: T0 }] });
   await shared.service.save(on({ scope: 'all' }));
   await shared.service.scan();
   assert.deepEqual(shared.calls.map(call => call.args.agent_id), ['bot-2']);
@@ -128,11 +129,14 @@ test('answers of the knowledge base and the model are read strictly', () => {
   assert.equal(parseUpdates({ structuredContent: { items: [], cursor: 'c' } }).cursor, 'c');
   assert.throws(() => parseUpdates({ content: [{ type: 'text', text: '没有更新' }] }), /格式/);
   assert.throws(() => parseUpdates({ isError: true, content: [{ type: 'text', text: '坏了' }] }), /坏了/);
-  assert.deepEqual(parseFacts('```json\n["a", "a", 3, " b "]\n```'), ['a', 'b']);
-  assert.deepEqual(parseFacts('[]'), []);
-  assert.equal(parseFacts('没有'), null);
+  const pick = (duty, fact, use = '分拣时') => ({ duty, use, fact }), duties = ['分拣', '装车'];
+  assert.deepEqual(parseFacts(`\`\`\`json\n${JSON.stringify([pick(1, 'a'), pick(2, 'a'), 3, pick(2, ' b ')])}\n\`\`\``, duties), ['a', 'b']);
+  assert.deepEqual(parseFacts(JSON.stringify(['只有事实', pick(0, '无'), pick(3, '没有这条职责'), pick('1', '不是编号'), pick(1, '说不出用处', ' ')]), duties), [], 'a fact has to serve a duty');
+  assert.deepEqual(parseFacts(`资料 1：无\n资料 [2]：1\n结果：${JSON.stringify([pick(1, 'a')])}`, duties), ['a'], 'the matching lines before the result are not read');
+  assert.deepEqual(parseFacts('[]', duties), []);
+  assert.equal(parseFacts('没有', duties), null);
   const items = Array.from({ length: 40 }, (_, i) => ({ id: String(i), text: 'x'.repeat(4000) }));
-  assert.deepEqual(learningBatches(items).map(batch => batch.length), [10, 10, 10, 10]);
+  assert.deepEqual(learningBatches(items).map(batch => batch.length), [5, 5, 5, 5, 5, 5, 5, 5]);
   assert.deepEqual(learningBatches(items).flat(), items, 'nothing is skipped');
 });
 
@@ -154,21 +158,21 @@ test('state files hold no knowledge base content beyond what was learned', async
   assert.doesNotMatch(await readFile(join(dataDir, 'learning-state.json'), 'utf8'), /原文不落盘/);
 });
 
-test('a Bot without a title or description waits until it has one', async t => {
-  const agents = [{ id: 'bot-1', name: '新 Bot', title: '', description: '', createdAt: T0 }];
+test('a Bot waits until its duties are written, a title is not enough', async t => {
+  const agents = [{ id: 'bot-1', name: '新 Bot', title: '财务分析师', description: '', createdAt: T0 }];
   const { service, calls } = await setup(t, { agents, reply: () => answer([{ id: '1', text: '新制度' }]) });
   await service.save(on({ scope: 'all' }));
   await service.scan();
   assert.equal(calls.length, 0);
   const [bot] = (await service.overview()).bots;
   assert.deepEqual([bot.learns, bot.hasRole, bot.nextAt], [true, false, null]);
-  agents[0].title = '财务分析师';
+  agents[0].description = '编制月度报表';
   await service.scan();
   assert.equal(calls.length, 1);
 });
 
 test('only conversations of the owner are asked for, and known facts go along', async t => {
-  const agents = [{ id: 'bot-1', name: '招聘', title: 'HR', createdAt: T0 }, { id: 'room', name: '群', isGroup: true, createdAt: T0 }, { id: 'bot-other', name: '别人的', title: 'x', createdAt: T0 }];
+  const agents = [{ id: 'bot-1', name: '招聘', title: 'HR', description: '招人', createdAt: T0 }, { id: 'room', name: '群', isGroup: true, createdAt: T0 }, { id: 'bot-other', name: '别人的', title: 'x', createdAt: T0 }];
   const { service, calls, models, clock } = await setup(t, { agents, reply: count => answer([{ id: String(count), text: `内容 ${count}` }]) });
   await service.save(on({ scope: 'all' }));
   await service.scan();
@@ -179,10 +183,54 @@ test('only conversations of the owner are asked for, and known facts go along', 
   assert.deepEqual(models[1].known, ['用户喜欢表格']);
 });
 
+test('new duties look at the whole knowledge base again', async t => {
+  const agents = [{ id: 'bot-1', name: '小王', title: '分拣员', description: '分拣', createdAt: T0 }];
+  const { service, calls, models, clock } = await setup(t, { agents, reply: count => answer([{ id: String(count), text: '内容' }], `c${count}`) });
+  await service.save(on());
+  await service.scan(); clock.now += 31 * MINUTE; await service.scan();
+  assert.equal(calls[1].args.cursor, 'c1');
+  agents[0].description = '分拣\n装车';
+  clock.now += 31 * MINUTE; await service.scan();
+  assert.deepEqual([calls[2].args.cursor, calls[2].args.since], ['', '']);
+  assert.deepEqual(models[2].known, ['用户喜欢表格', '用户喜欢表格'], 'what it knows goes along');
+  clock.now += 31 * MINUTE; await service.scan();
+  assert.equal(calls[3].args.cursor, 'c3');
+});
+
+test('a request numbers the duties and leaves the name out', () => {
+  const [system, user] = learningMessages({ name: '市场部小王', title: '快递分拣员', description: '分拣快件\n\n 核对件数 ' }, [{ title: 't', source: 's', text: '内容' }], ['旧']);
+  assert.match(user.content, /岗位：快递分拣员\n职责：\n1\. 分拣快件\n2\. 核对件数\n/);
+  assert.doesNotMatch(user.content + system.content, /市场部/);
+});
+
 test('opening the page finds the tool of a knowledge base that was just added or updated', async t => {
   const { service } = await setup(t, { tools: [] });
   const [row] = service.connectors.store.data.connectors;
   service.connectors.mcp.tools = async () => { row.tools = [{ name: 'learning_updates' }]; };
   await service.save(on());
   assert.equal((await service.overview()).problem, '');
+});
+
+test('a Bot without duties asks its user twice at most, one Bot per scan', async t => {
+  const agents = ['bot-1', 'bot-2', 'bot-3'].map(id => ({ id, name: id, title: '销售', description: '', createdAt: T0 }));
+  agents[2].description = '开发海外客户，回复询盘，跟进报价、样品和订单进度。';
+  const { service, make, clock, asks } = await setup(t, { agents });
+  await service.save(on());
+  await service.scan(); await service.scan(); await service.scan();
+  assert.deepEqual(asks.map(ask => [ask.agentId, ask.manual]), [['bot-1', false], ['bot-2', false]]);
+  const again = await make();
+  clock.now += 3 * DAY; await again.scan(); await again.scan(); await again.scan();
+  assert.equal(asks.length, 4, 'a restart keeps the count');
+  clock.now += 30 * DAY; await again.scan(); await again.scan();
+  assert.equal(asks.length, 4);
+  const { bots } = await again.overview();
+  assert.deepEqual(bots.map(bot => [bot.needsDuties, bot.askedAt !== null]), [[true, true], [true, true], [false, false]]);
+});
+
+test('a Bot that cannot ask now is tried again later', async t => {
+  let ok = false;
+  const { service, asks } = await setup(t, { agents: [{ id: 'bot-1', name: 'x', description: '', createdAt: T0 }], onAsk: () => ({ ok, reason: 'recent' }) });
+  await service.save(on());
+  await service.scan(); ok = true; await service.scan(); await service.scan();
+  assert.equal(asks.length, 2);
 });

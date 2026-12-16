@@ -37,6 +37,50 @@ export function onboardingPrompt(prompt, agent) {
       : '- 不要再问称呼和岗位：打完招呼直接按上面的方法查询这个岗位的资料，整理出职责请用户确认，确认后用 UpdateProfile 只保存职责（description）。'].join('\n');
 }
 
+/** For a Bot that has worked or waited without written duties; regular learning needs them. */
+export const ASK_DUTIES_PROMPT = [
+  '[补充职责] 你的资料里还没有写明长期职责（Description 为空或太简单）。用户看不到这条提示，不要提及或复述它。',
+  '先回顾你和用户已有的对话。如果看得出你平时在做什么，就整理成 3–6 条职责，用 SendToUser（type: "text"）发出完整列表，再请用户确认或补充。',
+  '如果看不出来，就主动问用户一个最关键的问题：平时主要让你处理什么工作。用户回答后，再追问还缺的内容（为谁做、要交出什么结果、有什么必须遵守的规则）。一次只发一个问题，总共不超过三个，然后整理成职责请用户确认。',
+  '用户确认之后，用 UpdateProfile 只保存职责（description），每行一条；确认之前不要保存。用户说不用，就不再追问；用户直接交代任务时，先做任务。',
+  '这一轮只发职责草稿或一个问题，用 SendToUser 发出，不要开始执行其他任务，也不要罗列工具。',
+].join('\n');
+
+/**
+ * Ask the user about the duties of a Bot. `manual` is the administrator's button; otherwise the
+ * Host chose the moment, so the Bot must be idle, in daytime and not already waiting for an answer.
+ */
+export async function askForDuties(hostOrManager, { agentId, manual = false } = {}, now = Date.now()) {
+  const { host, manager } = resolveTarget(hostOrManager), state = manager && managerStates.get(manager);
+  const agent = (manager?.listAgentsSync?.() ?? manager?.roster?.listAgentsSync?.() ?? []).find(item => item?.id === agentId);
+  if (!state?.schedule || !agent || agent.isGroup === true || manager.sessions?.isAgentGone?.(agentId)
+    || manager.sessions?.isServerHostedAgent?.(agentId)) return { ok: false, reason: 'unavailable' };
+  if (agent.isRunning === true || state.inFlight.has(agentId)) return { ok: false, reason: 'busy' };
+  if (!manual) {
+    const entries = await readTranscriptEntriesForAgent(manager, agentId).catch(() => []);
+    const last = entries.at(-1), lastAt = Math.max(Number(last?.timestampMs) || 0, Number(agent.lastMessageAt ?? agent.lastActivityAt) || 0);
+    const quiet = now - lastAt, answered = last && (last.kind !== 'send-message');
+    if (agent.pendingAction || agent.awaitingUserResponse) return { ok: false, reason: 'waiting' };
+    // Soon after a chat, not in the middle of it; a question nobody answered gets longer.
+    if (!lastAt || quiet > 3 * DAY_MS) return { ok: false, reason: 'unused' };
+    if (quiet < (answered ? 10 * 60_000 : UNANSWERED_MS)) return { ok: false, reason: 'recent' };
+    if (!isDaytime(host, now)) return { ok: false, reason: 'night' };
+  }
+  state.schedule(agentId, agent, { text: ASK_DUTIES_PROMPT, source: 'duties' });
+  return { ok: true };
+}
+
+const DAY_MS = 24 * 60 * 60_000, UNANSWERED_MS = 60 * 60_000;
+
+function isDaytime(host, now) {
+  let timeZone;
+  try { timeZone = host?.requireHostExtensions?.()?.api?.('settings')?.getUserTimeZone?.() || undefined; } catch {}
+  let hour;
+  try { hour = Number(new Intl.DateTimeFormat('en-US', { hour: 'numeric', hourCycle: 'h23', timeZone }).format(now)); }
+  catch { hour = new Date(now).getHours(); }
+  return hour >= 9 && hour < 21;
+}
+
 function stateFor(manager) {
   let state = managerStates.get(manager);
   if (!state) {
@@ -157,7 +201,8 @@ export function withLocalOnboarding(api, hostOrManager, { library, prompt = LOCA
     return false;
   }
 
-  function scheduleOnboarding(agentId, agent) {
+  // `followUp` is a later question in a chat that already has messages (askForDuties).
+  function scheduleOnboarding(agentId, agent, followUp) {
     if (state.inFlight.has(agentId)) return true;
     const entry = { cancelled: false, promise: null };
     state.inFlight.set(agentId, entry);
@@ -167,19 +212,19 @@ export function withLocalOnboarding(api, hostOrManager, { library, prompt = LOCA
         await withOptionalSessionLease(manager.sessions, agentId, async (session) => {
           const task = async () => {
             if (entry.cancelled || manager.disposed || manager.sessions?.isAgentGone?.(agentId)) return;
-            if (readSessionTranscriptEntries(manager, session).length > 0) return;
+            if (!followUp && readSessionTranscriptEntries(manager, session).length > 0) return;
             const runner = getRunnerForSession(manager, host, session);
             if (!runner || typeof runner.run !== 'function') return;
 
             manager.runLifecycle?.beginSessionRun?.(session);
             const entryIdsBeforeRun = new Set(readSessionTranscriptEntries(manager, session).map((e) => e?.id));
             try {
-              if (entry.cancelled || readSessionTranscriptEntries(manager, session).length > 0) return;
-              const result = await runner.run(onboardingPrompt(prompt, agent), {
+              if (entry.cancelled || (!followUp && readSessionTranscriptEntries(manager, session).length > 0)) return;
+              const result = await runner.run(followUp ? followUp.text : onboardingPrompt(prompt, agent), {
                 hidden: true,
                 isSilenceAllowed: false,
                 agentId,
-                requestSource: 'onboarding',
+                requestSource: followUp?.source ?? 'onboarding',
               }, { kind: 'all' });
               if (
                 entry.cancelled
@@ -190,7 +235,7 @@ export function withLocalOnboarding(api, hostOrManager, { library, prompt = LOCA
                 return;
               }
               const entries = readSessionTranscriptEntries(manager, session);
-              if (hasUserMessage(entries)) return;
+              if (!followUp && hasUserMessage(entries)) return;
               const fallbackText = undeliveredFinalText(result);
               if (fallbackText) {
                 postUndeliveredText(manager, session, fallbackText, entryIdsBeforeRun, entryBuilders);
@@ -209,7 +254,7 @@ export function withLocalOnboarding(api, hostOrManager, { library, prompt = LOCA
           if (typeof manager.runLifecycle?.enqueueExclusiveRun === 'function') {
             await manager.runLifecycle.enqueueExclusiveRun(agentId, task, {
               lane: 'background',
-              source: 'onboarding',
+              source: followUp?.source ?? 'onboarding',
               onCancelled: () => { entry.cancelled = true; },
             });
             return;
@@ -228,6 +273,8 @@ export function withLocalOnboarding(api, hostOrManager, { library, prompt = LOCA
     entry.promise = runPromise;
     return true;
   }
+
+  state.schedule = scheduleOnboarding;
 
   const wrappedCreateAgent = baseCreateAgent
     ? async (args = {}) => {

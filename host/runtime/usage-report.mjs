@@ -268,7 +268,7 @@ function requestItem(row, labels, prices) {
     cacheHitRate: counts.input > 0 ? counts.cached / counts.input : null,
     outputTokensPerSec: eligible && outDurMs > 0 && counts.output > 0 ? Math.round((counts.output / (outDurMs / 1000)) * 10) / 10 : null,
     totalTokensPerSec: eligible && durationMs > 0 && counts.total > 0 ? Math.round((counts.total / (durationMs / 1000)) * 10) / 10 : null,
-    status: row.status ?? null, error: row.error ?? null,
+    status: row.status ?? null, error: row.error ?? null, ...(row.detail ? { detail: row.detail } : {}),
     cost: prices ? rowCost(row, prices) : null, requestId: row.requestId ?? null };
 }
 
@@ -518,7 +518,7 @@ const localStamp = (iso, zone) => {
 /** The requests as CSV (UTF-8 with BOM for spreadsheets), local times in `zone`. */
 export function usageCsv(items, zone = 'UTC', { priced = false } = {}) {
   const heads = ['时间', 'Bot', '场景', '模型', '服务商', '配置', '输入 Token', '缓存命中 Token', '缓存写入 Token', '输出 Token', '推理 Token',
-    '合计 Token', '缓存命中率', '输出吞吐（tok/s）', ...(priced ? ['花费'] : []), '耗时（毫秒）', '状态', '错误', '请求 ID'];
+    '合计 Token', '缓存命中率', '输出吞吐（tok/s）', ...(priced ? ['花费'] : []), '耗时（毫秒）', '状态', '错误', '请求 ID', '错误详情'];
   const lines = [heads.map(csvCell).join(',')];
   for (const item of items) {
     const hitRate = typeof item.cacheHitRate === 'number' ? item.cacheHitRate : (item.input > 0 ? item.cached / item.input : null);
@@ -528,7 +528,7 @@ export function usageCsv(items, zone = 'UTC', { priced = false } = {}) {
       item.model ?? MISSING, item.provider ?? MISSING, item.profile ?? MISSING, item.input, item.cached, item.cacheWrite, item.output,
       item.reasoning, item.total, hitRate === null ? MISSING : `${(hitRate * 100).toFixed(1)}%`, tps === null ? MISSING : tps,
       ...(priced ? [item.cost === null ? MISSING : Number(item.cost.toFixed(6))] : []),
-      item.durationMs ?? MISSING, item.status ? STATUS_LABELS[item.status] ?? item.status : MISSING, item.error ?? '', item.requestId ?? '']
+      item.durationMs ?? MISSING, item.status ? STATUS_LABELS[item.status] ?? item.status : MISSING, item.error ?? '', item.requestId ?? '', item.detail ?? '']
       .map(csvCell).join(','));
   }
   return '﻿' + lines.join('\r\n') + '\r\n';

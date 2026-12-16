@@ -3,7 +3,7 @@
 // every control, name and click on its own page above this frame; here is only the drawing.
 //   client -> frame  { rokbotScene: 1, type: 'places', seq, bots, groups, style }
 //                    { rokbotScene: 1, type: 'draw', options }
-//   frame -> client  ready { rooms, styles }, places { seq, places, hidden, tags, hide }, frame { positions }, error { message }
+//   frame -> client  ready { rooms, styles, gathers }, places { seq, places, hidden, tags, hide }, frame { positions }, error { message }
 const say = message => window.parent.postMessage({ rokbotScene: 1, ...message }, '*');
 const fail = error => say({ type: 'error', message: String(error?.message ?? error).slice(0, 300) });
 let running = null, shown = '', at = 0;
@@ -29,4 +29,4 @@ addEventListener('message', event => {
     }
   } catch (error) { fail(error); }
 });
-say({ type: 'ready', rooms: OFFICE_SCENE.rooms, styles: OFFICE_SCENE.styles });
+say({ type: 'ready', rooms: OFFICE_SCENE.rooms, styles: OFFICE_SCENE.styles, gathers: OFFICE_SCENE.gathers === true });

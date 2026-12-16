@@ -76,6 +76,7 @@ export function computeActiveProgress({
   workers = [],
   activity = [],
   pendingAction = null,
+  queued = null,
   isRunning = false,
   updatedAtMs = 0,
   nowMs = Date.now(),
@@ -96,11 +97,12 @@ export function computeActiveProgress({
   const blocked = blockedTasks.length + (pendingAction ? 1 : 0);
   const runningWorkers = activeWorkers.length;
 
-  const hasAnything = openTasks.length > 0 || runningWorkers > 0 || runningTurns.length > 0 || isRunning || Boolean(pendingAction);
+  const hasAnything = openTasks.length > 0 || runningWorkers > 0 || runningTurns.length > 0 || isRunning || Boolean(pendingAction) || Boolean(queued);
   if (!hasAnything) return null;
 
   let phase = 'idle';
   if (pendingAction || blockedTasks.length > 0 || stalledWorkers.length > 0) phase = 'blocked';
+  else if (queued && !activelyExecuting) phase = 'queued';
   else if (activelyExecuting) phase = 'working';
   else if (openTasks.length > 0) phase = 'waiting';
 
@@ -112,6 +114,7 @@ export function computeActiveProgress({
   if (pendingAction?.kind === 'approval') summary = '等待操作审批';
   else if (pendingAction?.kind === 'question') summary = '等待你的确认';
   else if (stalledWorkers.length > 0) summary = `后台任务停滞 · ${clip(stalledWorkers[0].title, 40)}`;
+  else if (phase === 'queued') summary = queued.position > 1 ? `排队中，前面还有 ${queued.position - 1} 个` : '排队中，下一个就是';
   else if (blockedTasks.length > 0) summary = `待确认 · ${clip(blockedTasks[0].title, 48)}`;
   else if (currentTask && liveLabel && liveLabel !== currentTask.title) {
     summary = `${clip(currentTask.title, 36)} (${clip(liveLabel, 28)})`;
@@ -229,7 +232,9 @@ export function createTaskProgressHub({
     const latestWorkerAt = workers.reduce((max, w) => Math.max(max, Number(w.lastProgressAtMs || w.startedAtMs) || 0), 0);
     const latestActivityAt = mergedActivity.reduce((max, a) => Math.max(max, Number(a.atMs) || 0), 0);
     const updatedAtMs = Math.max(latestTaskAt, latestWorkerAt, latestActivityAt, 0) || currentNowMs;
+    const queued = tm?.rokbotRunLimit?.queued?.(agentId) ?? null;
     const activeProgress = computeActiveProgress({
+      queued,
       tasks: tracked.tasks,
       workers,
       activity: mergedActivity,
@@ -243,7 +248,11 @@ export function createTaskProgressHub({
       agentId,
       name: rosterEntry?.name || rosterEntry?.title || '',
       isRunning,
+      queued,
       tasks: currentTasks,
+      // Finished within a day, newest first: how far the Bot has come with its list.
+      recentDone: tracked.tasks.filter((t) => t?.status === 'done' && currentNowMs - taskStampMs(t) < STALE_OPEN_MS)
+        .sort((a, b) => taskStampMs(b) - taskStampMs(a)).slice(0, 20),
       archivedCount: Math.max(0, tracked.tasks.length - currentTasks.length),
       tags: tracked.tags,
       workers,

@@ -23,7 +23,7 @@ import { installModelRejectionGuard } from './model-rejection-guard.mjs';
 import { preserveGatewayReplyFields } from './local-harness-bridge.mjs';
 import { createListArrangement, withListArrangement, subscribeWithListArrangement, transcriptTailReader, rosterRefresher } from './list-arrangement.mjs';
 import { subscribeVoiceCallStream, withLocalVoiceCall } from './local-voice-call.mjs';
-import { installLocalOnboarding, withLocalOnboarding } from './local-onboarding.mjs';
+import { askForDuties, installLocalOnboarding, withLocalOnboarding } from './local-onboarding.mjs';
 import { rememberLearned } from './learning-memory.mjs';
 import { withSearchAnswer } from './search-answer.mjs';
 import { installVaultHostBoundaries, legacyVaultBoxPolicy, protectHostLog, vaultCardClient } from './vault-host.mjs';
@@ -268,6 +268,12 @@ try {
       return host.transcript?.rokbotTaskProgress?.nudge?.(args.agentId, args.payload) ?? { ok: false, reason: 'unavailable' };
     }
     if (args?.action === 'rokbot.learning.remember') return rememberLearned(host, args);
+    if (args?.action === 'rokbot.learning.ask-duties') return askForDuties(host, args);
+    if (args?.action === 'rokbot.run-limit.status') return host.transcript?.rokbotRunLimit?.status?.() ?? null;
+    if (args?.action === 'rokbot.run-limit.reload') {
+      host.transcript?.rokbotRunLimit?.reload?.();
+      return { ok: true };
+    }
     if (args?.action === 'rokbot.proactive.overview') {
       return { items: host.transcript?.rokbotProactive?.getOverview?.(args.agentIds) ?? [] };
     }
@@ -288,6 +294,7 @@ try {
     readTail: transcriptTailReader(host),
     readTaskSummary: id => host.transcript?.rokbotTaskProgress?.getSummary?.(id) ?? null,
   });
+  if (host.transcript?.rokbotRunLimit) host.transcript.rokbotPendingOf = agent => listArrangement.decorateNow(agent)?.pendingAction ?? null;
   const getHostHealth = () => {
     const base = host.getHealth();
     const searchIndex = host.hostExtensions?.api('content-search')?.getHealth?.();

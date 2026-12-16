@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { ModelRequestError } from './model-common.mjs';
 import { isInputTokenLimitError, parseContextLimitDetailsFromError } from './model-errors.mjs';
+import { safeErrorText } from './error-detail.mjs';
 import { clampSupportedEffort, summaryThresholdFor } from './model-policy.mjs';
 import { contextEntryKey, persistObservedCeiling, readContextCacheSync, resolveEffectiveContext, resolveEffectiveEfforts } from './model-context-cache.mjs';
 import { ContextCacheTracker, estimateMessagesSize, messageDigest, rebuildPaysOff } from './context-cache-tracker.mjs';
@@ -56,7 +57,7 @@ function readCacheOnce(contextCachePath) {
   return contextCachePath ? readContextCacheSync(contextCachePath) : undefined;
 }
 
-// A short failure code for the usage ledger: never the provider's message, which may quote input.
+// A short failure code for the usage ledger; the message itself goes to `detail`, without credentials.
 function usageErrorCode(error) {
   if (Number.isInteger(error?.status)) return `HTTP ${error.status}`;
   if (error?.name === 'TimeoutError') return 'timeout';
@@ -360,7 +361,9 @@ export function createModelSession({ baseUrl, apiKey, model, onRequestId, apiFor
         let usageWrite, usagePending = false;
         // The open attempt: its start (for durationMs), first token (ttftMs), and stream end (generationMs).
         let attemptStartedAt, firstTokenAt, streamFinishedAt, tokenChunkCount = 0;
-        const attemptUsages = [];
+        const attemptUsages = [], failedAttempts = [];
+        const errorDetail = error => safeErrorText(error?.cause?.message && error.message === 'fetch failed'
+          ? `${error.message}: ${error.cause.message}` : error?.message, { secrets: [apiKey, reportedCandidate?.apiKey] });
         const snapshotUsage = (status, error) => {
           if (attemptStartedAt === undefined) return;
           const endAt = status === 'ok' && streamFinishedAt !== undefined ? streamFinishedAt : Date.now();
@@ -385,8 +388,10 @@ export function createModelSession({ baseUrl, apiKey, model, onRequestId, apiFor
             ...(ttftMs !== undefined ? { ttftMs } : {}),
             ...(generationMs !== undefined ? { generationMs } : {}),
             status,
-            ...(status === 'error' ? { error: usageErrorCode(error) } : {}),
+            ...(status === 'error' ? { error: usageErrorCode(error), detail: errorDetail(error) } : {}),
           });
+          if (status === 'error') failedAttempts.push({ model: reportedModel, provider: reportedCandidate?.providerName,
+            error: usageErrorCode(error), detail: errorDetail(error) });
           recordedUsage = undefined;
         };
         // `ok` once the response finished; otherwise an open attempt was stopped: by a timeout
@@ -664,6 +669,10 @@ export function createModelSession({ baseUrl, apiKey, model, onRequestId, apiFor
           let mapped;
           try { mapped = controller.signal.aborted ? controller.signal.reason : mapError(error); }
           catch (mappingError) { mapped = mappingError; }
+          // For the notice in the chat (turn-failure-notice.mjs): every model this request tried.
+          if (failedAttempts.length && mapped && typeof mapped === 'object') {
+            try { Object.defineProperty(mapped, 'modelAttempts', { value: failedAttempts, configurable: true }); } catch { /* frozen */ }
+          }
           fail(mapped);
           throw mapped;
         } finally {
