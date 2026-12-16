@@ -22,6 +22,20 @@ export const LOCAL_ONBOARDING_KICKSTART_PROMPT = [
   '请使用 SendToUser（type: "text"）发送简短问候；如果要提供选项，再单独发一条 SendToUser（type: "widget"，问题放在 widget.prompt）。不要提及这条首次启动提示或你收到了引导指令。',
 ].join('\n');
 
+/**
+ * The clients' "Add Bot" dialog asks for the position and, if the user likes, the duties. The Agent
+ * profile in the system prompt has no position, so the first turn names it, and its rules replace
+ * asking for an identity (no duties yet) or starting on the description as if it were a task.
+ */
+export function onboardingPrompt(prompt, agent) {
+  const title = typeof agent?.title === 'string' ? agent.title.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+  if (!title) return prompt;
+  const hasDuties = typeof agent.description === 'string' && agent.description.trim() !== '';
+  return [prompt, `用户创建你时已经选定了名称和岗位（title）。岗位：「${title}」。以下要求优先于上面关于身份和任务的说明：`,
+    hasDuties ? '- Description 是用户写的长期职责，不是现在要做的任务：用一两句话说明你会负责什么，再问用户第一件想交给你的事。不要重新拟定职责，也不要自行开工。'
+      : '- 不要再问称呼和岗位：打完招呼直接按上面的方法查询这个岗位的资料，整理出职责请用户确认，确认后用 UpdateProfile 只保存职责（description）。'].join('\n');
+}
+
 function stateFor(manager) {
   let state = managerStates.get(manager);
   if (!state) {
@@ -142,7 +156,7 @@ export function withLocalOnboarding(api, hostOrManager, { library, prompt = LOCA
     return false;
   }
 
-  function scheduleOnboarding(agentId) {
+  function scheduleOnboarding(agentId, agent) {
     if (state.inFlight.has(agentId)) return true;
     const entry = { cancelled: false, promise: null };
     state.inFlight.set(agentId, entry);
@@ -160,7 +174,7 @@ export function withLocalOnboarding(api, hostOrManager, { library, prompt = LOCA
             const entryIdsBeforeRun = new Set(readSessionTranscriptEntries(manager, session).map((e) => e?.id));
             try {
               if (entry.cancelled || readSessionTranscriptEntries(manager, session).length > 0) return;
-              const result = await runner.run(prompt, {
+              const result = await runner.run(onboardingPrompt(prompt, agent), {
                 hidden: true,
                 isSilenceAllowed: false,
                 agentId,
@@ -232,7 +246,7 @@ export function withLocalOnboarding(api, hostOrManager, { library, prompt = LOCA
             const currentEntries = await readTranscriptEntriesForAgent(manager, agentId).catch(() => []);
             if (currentEntries.length === 0 && !state.inFlight.has(agentId) && !state.scheduledOnce.has(agentId)) {
               state.scheduledOnce.add(agentId);
-              scheduleOnboarding(agentId);
+              scheduleOnboarding(agentId, { title: args?.title, description: args?.description, ...result.agent });
             }
           }
         }
@@ -251,10 +265,11 @@ export function withLocalOnboarding(api, hostOrManager, { library, prompt = LOCA
     if (manager.sessions?.isServerHostedAgent?.(targetId)) {
       return baseKickstartAgent ? await baseKickstartAgent(args) : { isIntroductionInFlight: false };
     }
+    let agent;
     if (typeof manager.listAgents === 'function') {
       const agents = await manager.listAgents();
       if (Array.isArray(agents)) {
-        const agent = agents.find((item) => item?.id === targetId);
+        agent = agents.find((item) => item?.id === targetId);
         if (!agent || agent.isGroup === true) return { isIntroductionInFlight: false };
       }
     }
@@ -265,7 +280,7 @@ export function withLocalOnboarding(api, hostOrManager, { library, prompt = LOCA
       return { isIntroductionInFlight: false };
     }
     if (entries.length > 0) return { isIntroductionInFlight: false };
-    scheduleOnboarding(targetId);
+    scheduleOnboarding(targetId, agent);
     return { isIntroductionInFlight: true };
   };
   wrappedKickstartAgent[WRAPPED] = true;

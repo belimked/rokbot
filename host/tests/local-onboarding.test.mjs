@@ -10,6 +10,7 @@ import { join, resolve } from 'node:path';
 import {
   installLocalOnboarding,
   LOCAL_ONBOARDING_KICKSTART_PROMPT,
+  onboardingPrompt,
   withLocalOnboarding,
 } from '../runtime/local-onboarding.mjs';
 import { createExtensionStarter } from '../runtime/host-extensions.mjs';
@@ -230,6 +231,20 @@ function createHarnessMock({ runImpl } = {}) {
     lifecycleEvents,
   };
 }
+
+test('a position chosen in the dialog is named in the first turn and not asked for again', async () => {
+  const ctx = createHarnessMock({ runImpl: async ({ pushSendMessage }) => { pushSendMessage('你好'); return { sentMessageCount: 1, text: '' }; } });
+  await ctx.api.createAgent({ name: '小林', title: '外贸\n跟单', description: '' });
+  await waitFor(() => ctx.runnerRuns.length === 1, { label: 'onboarding run started' });
+  const { prompt } = ctx.runnerRuns[0];
+  assert.ok(prompt.startsWith(LOCAL_ONBOARDING_KICKSTART_PROMPT));
+  assert.match(prompt, /岗位：「外贸 跟单」/);
+  assert.match(prompt, /不要再问称呼和岗位/);
+  const withDuties = onboardingPrompt(LOCAL_ONBOARDING_KICKSTART_PROMPT, { title: '财务', description: '每月核对账单' });
+  assert.match(withDuties, /长期职责/);
+  assert.doesNotMatch(withDuties, /不要再问称呼和岗位/);
+  assert.equal(onboardingPrompt('p', { title: ' ', description: 'x' }), 'p');
+});
 
 test('unit 1: createAgent schedules onboarding asynchronously, persists SendToUser welcome, and settles isRunning to false', async () => {
   const gate = deferred();

@@ -7,6 +7,8 @@
 // The Host serves the same file to clients that load the scene from it (host/server/client-features
 // /office/scene.js, kept identical by host/tests/client-features.test.mjs).
 // Original isometric pixel office. Everything is drawn in code on a low-resolution canvas and scaled up.
+// What floats around a Bot (officePlaces sets it, PixelOffice draws it): 'sweat' | 'alert' | 'sleep' | 'done'.
+const OFFICE_MOODS = new Map();
 export const PixelOffice = (function () {
   const WW = 640, WH = 470, OY = 118, WALL = 66;
   let OX = 296, W = 20, D = 17;
@@ -373,14 +375,28 @@ export const PixelOffice = (function () {
     }
     const world = mk(WW, WH), wc = world.getContext('2d'), lit = mk(WW, WH), lc = lit.getContext('2d'), out = mk(WW, WH), oc = out.getContext('2d'), big = mk(1, 1);
     const cam = { x: WW / 2, y: WH / 2, z: 2, init: false };
-    let live = {}, shown = null;
+    let live = {}, shown = null; const walks = {}; // walks: who came in through the lift
     function actor(b, t) {
+      if (b.once && b.path && !walks[b.id]) walks[b.id] = { path: b.path, x: b.path[0][0], y: b.path[0][1], i: 1, wait: 8 + 16 * Object.values(walks).filter(w => !w.done).length, hello: 30, dir: -1 };
+      const walk = walks[b.id];
+      if (walk && !walk.done) {
+        // A change of status on the way does not interrupt the entrance.
+        if (st.still || st.focus === b.id) walk.done = true;
+        else if (walk.wait > 0) { walk.wait -= 1; return { x: walk.x, y: walk.y, z: 0, dir: -1, pose: 'idle' }; }
+        else if (walk.i < walk.path.length) {
+          const g = walk.path[walk.i], dx = g[0] - walk.x, dy = g[1] - walk.y, d = Math.hypot(dx, dy), v = 0.15;
+          if (d < v) { walk.x = g[0]; walk.y = g[1]; walk.i += 1; } else { walk.x += dx / d * v; walk.y += dy / d * v; walk.dir = dx + dy < -0.05 * d ? 0 : dx > dy ? 1 : -1; }
+          return { x: walk.x, y: walk.y, z: 0, dir: walk.dir, pose: 'walk' };
+        } else if (walk.hello > 0) { walk.hello -= 1; return { x: walk.x, y: walk.y, z: 0, dir: -1, pose: 'wave', mood: 'done' }; }
+        else walk.done = true;
+      }
+      if (b.once) return { x: b.x, y: b.y, z: b.z || 0, dir: b.dir ?? -1, pose: b.pose || 'idle' };
       const at = `${b.x},${b.y}`; if (live[b.id] && live[b.id].at !== at) delete live[b.id];
       const a = live[b.id] || (live[b.id] = { at, x: b.x, y: b.y, i: 0, wait: 8 + Math.random() * 12, dir: b.dir || -1 });
       if (!b.path || st.still || st.focus === b.id) { if (!b.path) { a.x = b.x; a.y = b.y; } return { x: a.x, y: a.y, z: b.z || 0, dir: b.path ? a.dir : (b.dir ?? -1), pose: b.path ? 'idle' : b.pose || 'idle' }; }
       if (a.wait > 0) { a.wait -= 1; return { x: a.x, y: a.y, z: 0, dir: a.dir, pose: 'idle' }; }
       const g = b.path[a.i], dx = g[0] - a.x, dy = g[1] - a.y, d = Math.hypot(dx, dy), v = 0.12;
-      if (d < v) { a.x = g[0]; a.y = g[1]; a.i = (a.i + 1) % b.path.length; if (b.once && a.i === 0) { a.i = b.path.length - 1; a.wait = 1e9; a.dir = -1; } else a.wait = b.once ? 0 : 18 + Math.random() * 36; }
+      if (d < v) { a.x = g[0]; a.y = g[1]; a.i = (a.i + 1) % b.path.length; a.wait = 18 + Math.random() * 36; }
       else { a.x += dx / d * v; a.y += dy / d * v; const sx = dx - dy, sy = dx + dy; a.dir = sy < -0.05 * d ? 0 : sx > 0 ? 1 : -1; }
       return { x: a.x, y: a.y, z: 0, dir: a.dir, pose: 'walk' };
     }
@@ -390,7 +406,7 @@ export const PixelOffice = (function () {
       const list = S.items.map(i => ({ k: i.k, i })), pos = {};
       st.bots.forEach((b, n) => { const a = actor(b, t); list.push({ k: a.x + a.y + (a.pose === 'type' ? -0.1 : 0.15), b, a, n }); });
       list.sort((p, q) => p.k - q.k);
-      if (st.door) { C = wc; wallR(9.5, 10.9, 0, 45, '#3a3550'); wallR(9.6, 10.8, 2, 43, '#f7d9a0'); wallR(9.6, 10.8, 2, 12, '#d9a46c'); }
+      if (st.door && st.bots.some(b => walks[b.id] && !walks[b.id].done && walks[b.id].i < 3)) { C = wc; wallR(9.5, 10.9, 0, 45, '#3a3550'); wallR(9.6, 10.8, 2, 43, '#f7d9a0'); wallR(9.6, 10.8, 2, 12, '#d9a46c'); }
       for (const e of list) {
         if (e.i) { wc.drawImage(e.i.img, e.i.ox, e.i.oy); continue; }
         const { b, a, n } = e, [sx, sy] = P(a.x, a.y, a.z), f = a.pose === 'walk' ? tick % 4 : a.pose === 'type' ? (tick + n * 3) % 10 : a.pose === 'lift' ? tick % 10 % 8 : a.pose === 'wave' ? (Math.floor(tick / 2) + n) % 8 : (Math.floor(tick / 2) + n * 3) % 10;
@@ -399,6 +415,7 @@ export const PixelOffice = (function () {
         wc.drawImage(botSprite(b, a.pose, a.dir, f), Math.round(sx) - 22, Math.round(sy) - 47);
         pos[b.id] = [sx, sy - (a.pose === 'lift' ? 48 : a.pose === 'yoga' ? 46 : b.wear && b.wear.hat ? 38 : 33), sy, a.pose];
       }
+      C = wc; st.bots.forEach((b, n) => { const at = pos[b.id], a = list.find(e => e.b === b).a, kind = a.mood ?? (a.pose === 'walk' ? null : OFFICE_MOODS.get(b.id)); if (kind) mood(kind, Math.round(at[0]), Math.round(at[1]), tick, n); });
       C = wc; if (S.fx) S.fx(tick, st.night);
       let src = world;
       if (st.night) {
@@ -427,6 +444,13 @@ export const PixelOffice = (function () {
     let drawn = ''; // a still scene is drawn again only after a change
     const loop = t => { if (t - last > 60) { last = t; const size = st.still ? `${canvas.clientWidth},${canvas.clientHeight},${window.devicePixelRatio}` : ''; if (!st.still || size !== drawn) { render(t); drawn = size; } } raf = requestAnimationFrame(loop); }; render(0); raf = requestAnimationFrame(loop);
     return { set(o) { Object.assign(st, o); if (reduce) st.still = true; drawn = ''; }, reset(id) { delete live[id]; }, stop() { cancelAnimationFrame(raf); } };
+  }
+  /** Beside the head, so the name above it stays readable. */
+  function mood(kind, x, y, tick, n) {
+    if (kind === 'sweat' && ((tick >> 4) + n) % 3 === 0) [[-17, 12, 0], [15, 8, 3], [-15, 4, 5]].forEach(([dx, dy, o]) => { const u = (tick + o) % 7; px(x + dx, y + dy + u, 3, 4, '#2f7fd0'); px(x + dx, y + dy + u + 1, 2, 2, '#a8e2ff'); px(x + dx + 1, y + dy + u - 1, 1, 1, '#2f7fd0'); });
+    if (kind === 'alert') { const u = (tick >> 2) % 2; px(x - 26, y + 1 - u, 9, 13, '#7a1f1a'); px(x - 25, y + 2 - u, 7, 11, '#ff4f4f'); px(x - 23, y + 3 - u, 3, 6, '#fff'); px(x - 23, y + 10 - u, 3, 2, '#fff'); }
+    if (kind === 'sleep') [[14, 12, 4], [19, 5, 5], [25, -3, 6]].forEach(([dx, dy, size], i) => { if ((tick >> 2) % 4 < i) return; px(x + dx, y + dy, size, 1, '#5b7fd6'); px(x + dx, y + dy + size, size, 1, '#5b7fd6'); for (let q = 0; q < size; q++) px(x + dx + size - 1 - q, y + dy + q, 1, 1, '#5b7fd6'); });
+    if (kind === 'done') [['#ff5c6c', -27, 2, 10], ['#ffd25c', 27, -2, 11], ['#59d0ff', 31, 20, 8], ['#59d68c', -31, 20, 8], ['#c98aff', 0, -16, 9]].forEach(([c, dx, dy, r], i) => { const k = ((tick + i * 3) % 9) / 9, w = k > 0.75 ? 1 : 2; for (let q = 0; q < 10; q++) { const a = q / 10 * 6.283 + i; [1, 0.55].forEach(m => px(x + dx + Math.cos(a) * r * k * m, y + dy + Math.sin(a) * r * k * m, w, w, c)); } });
   }
   function portrait(canvas, b, scale) { const s = botSprite(b, 'idle', -1, 0), g = canvas.getContext('2d'); canvas.width = 44; canvas.height = 52; g.clearRect(0, 0, 44, 52); g.drawImage(s, 0, 0); }
   return { mount, portrait, SPOT };
@@ -462,20 +486,41 @@ const OFFICE_ROOMS = {
     { x: 5.4, y: 6.95, z: 7, pose: 'sit', dir: 0 }, { x: 7.6, y: 6.95, z: 7, pose: 'sit', dir: 0 }, { x: 2.7, y: 7.0, dir: -1 }, { x: 10.2, y: 5.4, dir: -1 },
   ],
 };
-const OFFICE_ENTRANCE = [[9.15, 1.5], [9.15, 11.6], [7.9, 11.7], [7.9, 14.2], [4.0, 14.3]];
+// Where a Bot that just came in and has nothing to do yet takes a look around.
+const OFFICE_NEWCOMERS = [[4.0, 14.3, 1], [9.1, 12.4, -1], [11.6, 12.2, -1], [11.4, 15.4, 1]].map(([x, y, dir]) => ({ x, y, dir }));
 export const OFFICE_SCENE = {
   rooms: [['roof', '屋顶花园', 'Roof garden'], ['library', '图书馆', 'Library'], ['gym', '健身房', 'Gym'], ['office', '办公室', 'Office']],
   styles: [['classic', '经典', 'Classic']],
 };
 export const OFFICE_LIFT = { x: 11.2, y: 1.05 };
 
+/** From the lift down the aisle to a seat: to the gangway behind a desk, or into the lounge. */
+function officeEntrance(spot) {
+  const path = [[OFFICE_LIFT.x, OFFICE_LIFT.y], [9.15, 1.5]];
+  if (spot.pose === 'type') path.push([9.15, spot.y - 1.1], [spot.x, spot.y - 1.1]);
+  else if (spot.x < 8) path.push([9.15, 11.6], [7.9, 11.7], [7.9, 14.2], [spot.x, spot.y]);
+  else path.push([9.15, 11.6], [spot.x, spot.y]);
+  const { path: _, ...seat } = spot;
+  return { ...seat, once: 1, path };
+}
+
+// A Bot without a message for this long dozes off.
+const OFFICE_DOZE_MS = 2 * 60 * 60 * 1000;
+
 /**
- * bots: [{ id, status: 'busy' | 'wait' | 'idle', home: 'library' | 'gym' | 'roof', arriving }] in a
- * stable order. Returns { places: Map(id -> { room, spot }), hidden: [id] }; `hidden` found no seat.
+ * bots: [{ id, status: 'busy' | 'wait' | 'idle', home: 'library' | 'gym' | 'roof', arriving, done,
+ * lastAt }] in a stable order; `done` is a Bot that finished its task a moment ago. Returns { places: Map(id -> { room, spot }), hidden: [id] }; `hidden` found no seat.
  */
 export function officePlaces(bots) {
+  OFFICE_MOODS.clear();
   const places = new Map(), hidden = [], rooms = Object.keys(OFFICE_ROOMS), taken = { library: 0, gym: 0, roof: 0 }, homes = new Map();
-  const put = (bot, room, spot) => { if (spot) places.set(bot.id, { room, spot }); else hidden.push(bot.id); };
+  const put = (bot, room, spot) => {
+    if (!spot) { hidden.push(bot.id); return; }
+    places.set(bot.id, { room, spot: bot.arriving && room === 'office' ? officeEntrance(spot) : spot });
+    const dozes = bot.status === 'idle' && ['read', 'sit'].includes(spot.pose) && bot.lastAt > 0 && Date.now() - bot.lastAt > OFFICE_DOZE_MS;
+    const mood = bot.status === 'busy' ? 'sweat' : bot.status === 'wait' ? 'alert' : bot.done ? 'done' : dozes ? 'sleep' : null;
+    if (mood) OFFICE_MOODS.set(bot.id, mood);
+  };
   let lounge = 0;
   for (const bot of bots) {
     const wish = rooms.includes(bot.home) ? bot.home : rooms[0];
@@ -485,21 +530,22 @@ export function officePlaces(bots) {
     else homes.set(bot.id, ['office', OFFICE_LOUNGE[lounge++]]);
   }
   const desks = OFFICE_DESKS.map(([row, column]) => PixelOffice.SPOT.desk(row, column)), used = new Set();
+  const atDesk = (bot, desk) => (bot.status === 'busy' ? desk : { ...desk, pose: 'sit' });
   // A Bot keeps the desk of its position in the list when nobody else works there.
-  const busy = bots.filter(bot => bot.status === 'busy'), later = [];
+  const busy = bots.filter(bot => bot.status === 'busy' || (bot.done && bot.status === 'idle')), later = [];
   for (const bot of busy) {
     const own = bots.indexOf(bot) % desks.length;
-    if (used.has(own)) later.push(bot); else { used.add(own); put(bot, 'office', desks[own]); }
+    if (used.has(own)) later.push(bot); else { used.add(own); put(bot, 'office', atDesk(bot, desks[own])); }
   }
   for (const bot of later) {
     const index = desks.findIndex((_, item) => !used.has(item));
-    if (index >= 0) { used.add(index); put(bot, 'office', desks[index]); } else put(bot, 'office', OFFICE_LOUNGE[lounge++]);
+    if (index >= 0) { used.add(index); put(bot, 'office', atDesk(bot, desks[index])); } else put(bot, 'office', OFFICE_LOUNGE[lounge++]);
   }
-  let waiting = 0;
+  let waiting = 0, newcomers = 0;
   for (const bot of bots) {
-    if (bot.status === 'busy') continue;
+    if (busy.includes(bot)) continue;
     if (bot.status === 'wait') put(bot, 'office', OFFICE_WAITING[waiting++] ?? OFFICE_LOUNGE[lounge++]);
-    else if (bot.arriving) put(bot, 'office', { ...OFFICE_LIFT, dir: -1, once: 1, path: OFFICE_ENTRANCE });
+    else if (bot.arriving && newcomers < OFFICE_NEWCOMERS.length) put(bot, 'office', OFFICE_NEWCOMERS[newcomers++]);
     else put(bot, ...homes.get(bot.id));
   }
   // In a crowd the seats kept for working Bots go to those without one.
