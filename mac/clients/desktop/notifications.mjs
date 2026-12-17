@@ -27,7 +27,9 @@ function summary(value) {
 export async function createNotifications({ config, profile, Notification, openAgent, onUnauthorized, subscribe = defaultSubscribe,
   sounds, command, getWindow, reportDecision = () => {}, now = Date.now, fetch = globalThis.fetch, protocolLaunch = false }) {
   const filename = path.join(profile, 'notifications.json');
-  let preferences = { sound: 'ping-1-open-blip', playSound: true };
+  // `desktop` is the person's own switch for system notifications on this computer (on unless
+  // turned off in Settings); the official preferences know only the sound.
+  let preferences = { sound: 'ping-1-open-blip', playSound: true, desktop: true };
   try { preferences = { ...preferences, ...JSON.parse(await readFile(filename, 'utf8')).preferences }; } catch {}
   let writes = Promise.resolve(), serial = Promise.resolve(), viewedAgentId = null, seeded = false, stopped = false;
   const pending = [], active = new Set(), timestamps = new Map(), snapshots = new Map();
@@ -54,12 +56,17 @@ export async function createNotifications({ config, profile, Notification, openA
     if (!before) { decider.seedBaseline([next]); return; }
     const transition = notificationTransition(before, next, frequency);
     if (!transition) return;
+    if (preferences.desktop === false) { reportDecision({ agentId: agent.id, kind: transition.kind, outcome: 'turned-off' }); return; }
+    // A reply while it is still at work is not "finished".
+    const finished = before.isRunning === true && next.isRunning !== true;
     for (const decision of decider.gateTransitions([transition], { focus: focus(), nowMs: now() })) {
       const { transition, verdict } = decision;
       if (verdict !== 'deliver') { reportDecision({ agentId: agent.id, kind: transition.kind, outcome: verdict }); continue; }
       if (!Notification.isSupported()) { reportDecision({ agentId: agent.id, kind: transition.kind, outcome: 'unsupported' }); continue; }
       const needsInput = transition.kind === 'agent-needs-input';
-      const title = needsInput ? rokText(`${transition.agentName} 需要你处理`, `${transition.agentName} needs your input`) : transition.agentName || 'RokBot';
+      const name = transition.agentName || 'RokBot';
+      const title = needsInput ? rokText(`${name} 需要你回答`, `${name} needs your answer`)
+        : finished ? rokText(`${name} 干完活了`, `${name} has finished`) : name;
       const body = summary(needsInput ? transition.reasonCopy ?? rokText('需要你的回复或授权。', 'Your reply or approval is needed.') : transition.lastMessagePreview ?? rokText('任务已完成。', 'Task completed.'));
       const useProtocol = typeof protocolLaunch === 'function' ? Boolean(protocolLaunch()) : protocolLaunch === true;
       const launchUrl = `rokbot-local://agent/${agent.id}`;
@@ -68,7 +75,8 @@ export async function createNotifications({ config, profile, Notification, openA
         body,
         silent: true,
         urgency: needsInput ? 'critical' : 'normal',
-        ...(useProtocol && agentFromLink(launchUrl) ? { toastXml: buildWindowsToastXml({ title, body, launchUrl }) } : {}),
+        ...(useProtocol && agentFromLink(launchUrl) ? { toastXml: buildWindowsToastXml({ title, body, launchUrl,
+          open: needsInput ? rokText('去回答', 'Answer') : rokText('去看看', 'Take a look'), later: rokText('稍后', 'Later') }) } : {}),
       });
       active.add(notice);
       notice.on('show', () => reportDecision({ agentId: agent.id, kind: transition.kind, outcome: 'shown' }));
@@ -127,8 +135,11 @@ export async function createNotifications({ config, profile, Notification, openA
     getPreferences: () => ({ ...preferences }),
     setPreferences: async value => {
       const choices = ['ping-1-open-blip','ping-2-tick','ping-3-double-tick','ping-4-chime-a','ping-5-chime-b'];
-      if (typeof value?.playSound !== 'boolean' || !choices.includes(value.sound)) throw new Error('Invalid notification preferences');
-      preferences = { sound: value.sound, playSound: value.playSound }; await persist(); return { ...preferences };
+      if (typeof value?.playSound !== 'boolean' || !choices.includes(value.sound)
+        || (value.desktop !== undefined && typeof value.desktop !== 'boolean')) throw new Error('Invalid notification preferences');
+      // The official settings page saves the sound only; the switch keeps its value then.
+      preferences = { sound: value.sound, playSound: value.playSound, desktop: value.desktop ?? preferences.desktop !== false };
+      await persist(); return { ...preferences };
     },
     noteViewingAgent: id => { viewedAgentId = typeof id === 'string' && id.length ? id : null; },
     stop: () => { stopped = true; clearTimeout(retry); controller.abort(); sounds?.stop(); for (const notice of active) notice.close(); },

@@ -100,9 +100,15 @@ const escapeXml = value => String(value ?? '')
   .replaceAll('"', '&quot;')
   .replaceAll("'", '&apos;');
 
-/** Windows toast XML with protocol activation so Action Center clicks launch or focus RokBot. */
-export function buildWindowsToastXml({ title, body, launchUrl }) {
-  return `<toast activationType="protocol" launch="${escapeXml(launchUrl)}"><visual><binding template="ToastGeneric"><text>${escapeXml(title)}</text><text>${escapeXml(body)}</text></binding></visual><audio silent="true"/></toast>`;
+/**
+ * Windows toast XML with protocol activation so Action Center clicks launch or focus RokBot.
+ * With `open` and `later` the toast gets two buttons: go to the conversation, or put it away.
+ */
+export function buildWindowsToastXml({ title, body, launchUrl, open, later }) {
+  const actions = open && later
+    ? `<actions><action content="${escapeXml(open)}" activationType="protocol" arguments="${escapeXml(launchUrl)}"/><action content="${escapeXml(later)}" activationType="system" arguments="dismiss"/></actions>`
+    : '';
+  return `<toast activationType="protocol" launch="${escapeXml(launchUrl)}"><visual><binding template="ToastGeneric"><text>${escapeXml(title)}</text><text>${escapeXml(body)}</text></binding></visual>${actions}<audio silent="true"/></toast>`;
 }
 
 /** Original window RPCs used by the Windows renderer's title bar. */

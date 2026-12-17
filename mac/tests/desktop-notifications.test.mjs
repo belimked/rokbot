@@ -82,6 +82,11 @@ async function harness(t, { protocolLaunch = false, agentId = 'bot-1' } = {}) {
       streams['/events'].send({ channel: 'agents', payload: { agents } });
       await settle();
     },
+    async update(overrides) {
+      agents = [bot({ id: agentId, ...overrides })];
+      streams['/events'].send({ channel: 'agents', payload: { agents } });
+      await settle();
+    },
   };
 }
 
@@ -112,9 +117,45 @@ test('turning the sound off keeps toasts and stops playback', async t => {
 test('the choice is stored in the profile and read back on the next launch', async t => {
   const { notices, profile } = await harness(t);
   await notices.setPreferences({ sound: 'ping-5-chime-b', playSound: false });
-  assert.deepEqual(await notices.getPreferences(), { sound: 'ping-5-chime-b', playSound: false });
+  assert.deepEqual(await notices.getPreferences(), { sound: 'ping-5-chime-b', playSound: false, desktop: true });
   const saved = JSON.parse(await readFile(path.join(profile, 'notifications.json'), 'utf8'));
-  assert.deepEqual(saved.preferences, { sound: 'ping-5-chime-b', playSound: false });
+  assert.deepEqual(saved.preferences, { sound: 'ping-5-chime-b', playSound: false, desktop: true });
+});
+
+test('the person can turn system notifications off on this computer; saving the sound keeps the choice', async t => {
+  const { notices, played, decisions, reply, profile } = await harness(t);
+  assert.equal(notices.getPreferences().desktop, true, 'on unless turned off');
+  await notices.setPreferences({ ...notices.getPreferences(), desktop: false });
+  // The official settings page saves the sound without the switch.
+  await notices.setPreferences({ sound: 'ping-2-tick', playSound: true });
+  assert.equal(notices.getPreferences().desktop, false);
+  assert.equal(JSON.parse(await readFile(path.join(profile, 'notifications.json'), 'utf8')).preferences.desktop, false);
+  await reply();
+  assert.equal(FakeNotification.created.length, 0);
+  assert.deepEqual(played, [], 'no sound either');
+  assert.ok(decisions.some(item => item.outcome === 'turned-off'));
+  await assert.rejects(notices.setPreferences({ sound: 'ping-2-tick', playSound: true, desktop: 'no' }), /Invalid notification preferences/);
+
+  await notices.setPreferences({ ...notices.getPreferences(), desktop: true });
+  await reply('third reply');
+  assert.equal(FakeNotification.created.length, 0, 'the same reply is not a new one');
+});
+
+test('a toast says whether the work is finished or an answer is needed, with two buttons on Windows', async t => {
+  const { reply } = await harness(t, { protocolLaunch: true });
+  await reply();
+  assert.equal(FakeNotification.created.at(-1).options.title, 'Builder', 'a reply while nothing was running: just the name');
+  const xml = FakeNotification.created.at(-1).options.toastXml;
+  assert.match(xml, /<actions><action content="(去看看|Take a look)" activationType="protocol" arguments="rokbot-local:\/\/agent\/bot-1"\/><action content="(稍后|Later)" activationType="system" arguments="dismiss"\/><\/actions>/);
+});
+
+test('a reply that ends a turn at work is announced as finished', async t => {
+  const { update } = await harness(t);
+  await update({ isRunning: true, snapshotSeq: 2 });
+  await update({ isRunning: false, lastMessageId: 'm-2', lastMessagePreview: 'poster done', snapshotSeq: 3 });
+  const shown = FakeNotification.created.at(-1)?.options;
+  assert.match(shown?.title ?? '', /^Builder (干完活了|has finished)$/);
+  assert.equal(shown.body, 'poster done');
 });
 
 test('unknown sounds or a non-boolean switch are rejected', async t => {
