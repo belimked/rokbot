@@ -151,3 +151,25 @@ test('entries switched off are hidden by attributes on <html>, decision buttons 
   assert.match(source, /\.sand-widget-wrap form\[data-rokbot-ux-options\] > div > button \{[^}]*height: 40px !important; margin: 2px 0 !important;/);
   assert.match(source, /\.rokbot-ux-menu__item \{[^}]*min-height: 56px;/);
 });
+
+test('the main button of a choice between two is on the right, as in the approval card', () => {
+  const source = fs.readFileSync(path.join(DESKTOP, 'apprentice-ux.cjs'), 'utf8');
+  // The first option is the main one (filled); it is shown last, so on the right.
+  assert.match(source, /form\[data-rokbot-ux-options="2"\] > div \{ flex-direction: row-reverse !important; justify-content: flex-start !important;/);
+  assert.match(source, /form\[data-rokbot-ux-options="2"\] > div > button:first-child:not\(\[disabled\]\) \{[^}]*background: var\(--sand-bg-primary/);
+});
+
+test('an approval card asks in plain words; questions that already name what is asked stay', () => {
+  for (const zh of [true, false]) {
+    const text = key => ux.textOf(null, zh, key);
+    const title = zh ? '自动审核' : 'Auto-review';
+    const ask = (question, heading = title) => ux.approvalWords(heading, question, text);
+    assert.deepEqual(ask(zh ? '允许 新学徒 执行此操作吗？' : 'Allow New apprentice to do this?'), { title: text('decide.title'), question: text('decide.ask') });
+    assert.deepEqual(ask(zh ? '允许 老张 在你的电脑上运行命令吗？' : 'Allow Zhang to run a command on your computer?'), { title: text('decide.titleComputer'), question: text('decide.ask') });
+    assert.deepEqual(ask(zh ? '允许 老张 保存文件吗？' : 'Allow Zhang to save a file?'), { title: text('decide.title'), question: null });
+    assert.deepEqual(ask(zh ? '允许 老张 执行此操作吗？' : 'Allow Zhang to do this?', '已允许'), { title: null, question: text('decide.ask') });
+    assert.deepEqual(ask(null, null), { title: null, question: null });
+  }
+  assert.equal(ux.textOf(null, true, 'decide.titleComputer'), '这件活要用你电脑上的软件');
+  assert.equal(ux.textOf(null, true, 'decide.ask'), '允许它这样做吗？');
+});

@@ -87,6 +87,9 @@
       'room.free': '还有空位',
       'room.queue': '要排队',
       'decide.deny': '先不要',
+      'decide.title': '这一步要你同意',
+      'decide.titleComputer': '这件活要用你电脑上的软件',
+      'decide.ask': '允许它这样做吗？',
       'notify.label': '干完活或需要你回答时，在屏幕角落弹出提醒',
     },
     en: {
@@ -124,6 +127,9 @@
       'room.free': 'Room available',
       'room.queue': 'There is a queue',
       'decide.deny': 'Not now',
+      'decide.title': 'This step needs your OK',
+      'decide.titleComputer': 'This work uses software on your computer',
+      'decide.ask': 'Allow it to do this?',
       'notify.label': 'Tell me at the corner of the screen when work is finished or an answer is needed',
     },
   };
@@ -175,6 +181,24 @@
   /** "+" opens the two-item menu only when there is a second item to offer. */
   function plusChoice(iface, experts) {
     return iface?.show?.experts === true && (experts === null || (Array.isArray(experts) && experts.length > 0)) ? 'menu' : 'hire';
+  }
+
+  // The official approval card: its heading, and the question of the two kinds that say nothing the
+  // person can follow ("do this") or that are about this computer. The other questions name what is
+  // asked (save a file, use a connected app, ...) and stay.
+  const OFFICIAL_APPROVAL_TITLES = new Set(['自动审核', 'Auto-review']);
+  const APPROVAL_QUESTIONS = [
+    [/^允许 .+ 在你的电脑上运行命令吗？$/, 'computer'], [/^Allow .+ to run a command on your computer\?$/, 'computer'],
+    [/^允许 .+ 执行此操作吗？$/, 'any'], [/^Allow .+ to do this\?$/, 'any'],
+  ];
+
+  /** What an approval card says instead of its heading and question; null keys stay official. */
+  function approvalWords(title, question, text) {
+    const kind = APPROVAL_QUESTIONS.find(([pattern]) => pattern.test(String(question ?? '').trim()))?.[1] ?? '';
+    return {
+      title: OFFICIAL_APPROVAL_TITLES.has(String(title ?? '').trim()) ? text(kind === 'computer' ? 'decide.titleComputer' : 'decide.title') : null,
+      question: kind ? text('decide.ask') : null,
+    };
   }
 
   function uuid(cryptoImpl = globalThis.crypto) {
@@ -363,9 +387,13 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
    .sand-kit-button[data-size="md"] ("deny" tertiary, "allow" primary). A choice between two is a
    decision: one filled button and one outlined, side by side. Three or more stay a list, each a
    full button. Suggested replies above the input (.rokbot-suggestions) keep their small capsules.
+   The filled (main) button is on the right of the outlined one everywhere, as in the approval card
+   and every dialog of the client (Cancel, then the action): the first option of a choice between
+   two, the main one, is shown last and the pair sits at the right edge like the approval buttons
+   (row-reverse; Tab still reaches the main one first).
    The official atomic classes carry ID-level specificity (:not(#\#)), hence !important here. */
 .sand-widget-wrap form[data-rokbot-ux-options] > div { gap: 8px !important; }
-.sand-widget-wrap form[data-rokbot-ux-options="2"] > div { flex-direction: row !important; flex-wrap: wrap !important; }
+.sand-widget-wrap form[data-rokbot-ux-options="2"] > div { flex-direction: row-reverse !important; justify-content: flex-start !important; flex-wrap: wrap !important; }
 .sand-widget-wrap form[data-rokbot-ux-options] > div > button {
   box-sizing: border-box !important; min-width: 88px !important; height: 40px !important; margin: 2px 0 !important; padding: 0 16px !important;
   border: 1px solid var(--sand-border-secondary-translucent, rgba(28, 28, 28, .2)) !important; border-radius: 10px !important;
@@ -381,7 +409,7 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
 .sand-auto-review-approval-wrap .sand-kit-button[data-size="md"] { box-sizing: border-box !important; min-width: 88px !important; height: 40px !important; margin: 2px 0 2px 8px !important; padding: 0 18px !important; border-radius: 10px !important; --rokbot-ux-label-size: 14px; }
 .sand-auto-review-approval-wrap .sand-kit-button[data-size="md"][data-variant="tertiary"] { border: 1px solid var(--sand-border-secondary-translucent, rgba(28, 28, 28, .2)) !important; color: var(--sand-text-primary, #1c1c1c) !important; }
 .sand-auto-review-approval-wrap .sand-kit-button[data-size="md"][data-variant="tertiary"] * { color: inherit !important; }
-.sand-auto-review-approval-wrap .sand-kit-button [data-rokbot-ux-label] { display: inline-flex; align-items: center; line-height: 1; }
+.sand-auto-review-approval-wrap [data-rokbot-ux-replaced] { display: none !important; }
 
 /* ---- what to type: dark enough to read (4.5:1 on the input) ---- */
 .sand-prompt-field p.is-editor-empty::before, .sand-prompt-field p.is-empty::before { color: var(--sand-text-secondary, rgba(28, 28, 28, .68)) !important; }
@@ -710,6 +738,23 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
       setAttr(node, 'data-rokbot-ux-label', label);
     }
 
+    // Words shown, and read out, instead of an official text node: a twin after it with the same look,
+    // the official one hidden (display: none takes it out of what screen readers read too).
+    function replaceText(node, words) {
+      if (!node) return;
+      let twin = node.nextElementSibling?.hasAttribute('data-rokbot-ux-twin') ? node.nextElementSibling : null;
+      if (!words) { twin?.remove(); setAttr(node, 'data-rokbot-ux-replaced', null); return; }
+      if (!twin) {
+        twin = doc.createElement(node.tagName === 'P' ? 'p' : 'span');
+        twin.setAttribute('data-rokbot-ux-twin', '');
+        node.after(twin);
+      }
+      if (twin.className !== node.className) twin.className = node.className;
+      for (const name of ['data-level', 'data-weight']) setAttr(twin, name, node.getAttribute(name));
+      setText(twin, words);
+      setAttr(node, 'data-rokbot-ux-replaced', '');
+    }
+
     function syncSwitches() {
       const rootEl = doc.documentElement;
       setAttr(rootEl, 'data-rokbot-ux-apps', iface.show.apps ? '1' : '0');
@@ -893,11 +938,31 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
         setAttr(form, 'data-rokbot-ux-options', count === 2 ? '2' : count > 0 ? 'many' : null);
       }
       for (const button of main?.querySelectorAll('.sand-auto-review-approval-wrap .sand-kit-button[data-size="md"][data-variant="tertiary"]') ?? []) {
-        const label = button.querySelector('span');
-        if (label && (OFFICIAL_DENY_LABELS.has(label.textContent.trim()) || label.hasAttribute('data-rokbot-ux-label'))) {
-          relabel(label, text('decide.deny'));
+        const label = button.querySelector('span:not([data-rokbot-ux-twin])');
+        if (label && OFFICIAL_DENY_LABELS.has(label.textContent.trim())) {
+          replaceText(label, text('decide.deny'));
           setAttr(button, 'aria-label', text('decide.deny'));
         }
+      }
+      for (const card of main?.querySelectorAll('.sand-auto-review-approval-wrap') ?? []) {
+        const heading = card.querySelector('section > div:first-child .sand-kit-text[data-level="sm"]:not([data-rokbot-ux-twin])');
+        const question = card.querySelector('section p[id]');
+        const words = approvalWords(heading?.textContent, question?.textContent, text);
+        replaceText(heading, words.title);
+        replaceText(question, words.question);
+        if (!question) continue;
+        if (!words.question) {
+          // The card moved on (answered, expired): its own question again.
+          if (card.hasAttribute('data-rokbot-ux-asked')) { card.removeAttribute('data-rokbot-ux-asked'); card.removeAttribute('aria-label'); card.setAttribute('aria-labelledby', question.id); }
+          continue;
+        }
+        // Read out the question it shows, not the official one hidden under it.
+        const official = question.textContent.trim(), section = card.querySelector('section[aria-label]');
+        setAttr(card, 'data-rokbot-ux-asked', '');
+        setAttr(card, 'aria-labelledby', null);
+        setAttr(card, 'aria-label', words.question);
+        const label = section?.getAttribute('aria-label') ?? '';
+        if (label.startsWith(official)) setAttr(section, 'aria-label', words.question + label.slice(official.length));
       }
     }
 
@@ -999,7 +1064,7 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
 
   return {
     INTERFACE_DEFAULTS, BANNED_WORDS, TEXT, CACHE_KEY, LEARNING_WAIT_MS, LEARNING_SHOWN_MS, PLUS_SELECTOR,
-    normalizeInterface, isZh, textOf, learningState, rowState, previewOf, plusChoice, uuid,
+    normalizeInterface, isZh, textOf, learningState, rowState, previewOf, plusChoice, approvalWords, uuid,
     installApprenticeUx,
   };
 });
