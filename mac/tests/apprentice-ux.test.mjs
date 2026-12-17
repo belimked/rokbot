@@ -173,3 +173,11 @@ test('an approval card asks in plain words; questions that already name what is 
   assert.equal(ux.textOf(null, true, 'decide.titleComputer'), '这件活要用你电脑上的软件');
   assert.equal(ux.textOf(null, true, 'decide.ask'), '允许它这样做吗？');
 });
+
+test('the office\'s own "add" is the one this module takes over', () => {
+  // office.js is a desktop recipe extension; this module finds its button by these classes.
+  const office = fs.readFileSync(path.resolve(DESKTOP, '../../../windows/tools/desktop-recipes/extensions/office.js'), 'utf8');
+  assert.equal(ux.OFFICE_ADD_SELECTOR, '.rok-of button.rok-of__add');
+  assert.match(office, /rokOfficeEl\('section', \{ ref: root, tabIndex: -1, className: `rok-of[ $]/);
+  assert.match(office, /rokOfficeEl\('button', \{ type: 'button', className: 'rok-of__add', onClick: \(\) => store\.create\(\)[^)]*\}, rokOfficeIcon\(ROK_OFFICE_ICONS\.plus\), rokOfficeEl\('span', null, addLabel\)\)/);
+});

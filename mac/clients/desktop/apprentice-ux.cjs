@@ -218,6 +218,8 @@
   const PLUS_SELECTOR = 'button[data-rokbot-ux-plus], button[aria-label="New Bot"], button[aria-label="新建 Bot"], button[aria-label="新建Bot"]';
   const OFFICIAL_PLUS_LABELS = new Set(['New Bot', '新建 Bot', '新建Bot']);
   const OFFICIAL_DENY_LABELS = new Set(['拒绝', 'Deny', 'Reject', 'Decline']);
+  // The office's own "add" (windows/tools/desktop-recipes/extensions/office.js): it takes one on too.
+  const OFFICE_ADD_SELECTOR = '.rok-of button.rok-of__add';
   const AVATAR_COLORS = { blue: '#2482ff', cyan: '#12b5cb', green: '#1fbf6b', lemon: '#c9a400', yellow: '#d98e00', orange: '#f0780f',
     red: '#f43b47', magenta: '#e6399b', violet: '#8b5cf6', purple: '#8b5cf6', brown: '#9a6b4f', gray: '#7a7a80', black: '#2b2b2e' };
 
@@ -410,6 +412,7 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
 .sand-auto-review-approval-wrap .sand-kit-button[data-size="md"][data-variant="tertiary"] { border: 1px solid var(--sand-border-secondary-translucent, rgba(28, 28, 28, .2)) !important; color: var(--sand-text-primary, #1c1c1c) !important; }
 .sand-auto-review-approval-wrap .sand-kit-button[data-size="md"][data-variant="tertiary"] * { color: inherit !important; }
 .sand-auto-review-approval-wrap [data-rokbot-ux-replaced] { display: none !important; }
+.rok-of .rok-of__add [data-rokbot-ux-label] { --rokbot-ux-label-size: 14px; }
 
 /* ---- what to type: dark enough to read (4.5:1 on the input) ---- */
 .sand-prompt-field p.is-editor-empty::before, .sand-prompt-field p.is-empty::before { color: var(--sand-text-secondary, rgba(28, 28, 28, .68)) !important; }
@@ -527,8 +530,9 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
     // ---- "+" ----
 
     function plusFrom(target) {
+      if (phone()) return null;
       const button = target?.closest?.(PLUS_SELECTOR);
-      return button && button.closest('.sand-agents-sidebar') && !phone() ? button : null;
+      return button && button.closest('.sand-agents-sidebar') ? button : target?.closest?.(OFFICE_ADD_SELECTOR) ?? null;
     }
 
     function closeMenu(focusPlus = false) {
@@ -593,7 +597,7 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
       if (menu && !menu.node.contains(event.target) && !plusFrom(event.target)) closeMenu();
       const plus = plusFrom(event.target);
       if (!plus) return;
-      // Before the official handler (and the office's own dialog): this "+" opens ours.
+      // Before the official handler (and the office's own dialog): this "+", and the office's "add", open ours.
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation?.();
@@ -771,6 +775,12 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
         if (!plus.hasAttribute('aria-expanded') || !menu) setAttr(plus, 'aria-expanded', plusChoice(iface, experts) === 'menu' ? 'false' : null);
       }
       for (const tip of doc.querySelectorAll('[data-component="tooltip-popup"]')) relabel(leafWith(tip, OFFICIAL_PLUS_LABELS), text('plus.label'));
+      for (const add of doc.querySelectorAll(OFFICE_ADD_SELECTOR)) {
+        setAttr(add, 'aria-label', text('hire.title'));
+        setAttr(add, 'title', text('hire.title'));
+        setAttr(add, 'aria-haspopup', plusChoice(iface, experts) === 'menu' ? 'menu' : null);
+        relabel(add.querySelector(':scope > span'), text('hire.title'));
+      }
       const sidebar = doc.querySelector('.sand-agents-sidebar');
       if (sidebar?.getAttribute('aria-label') === 'Bot') setAttr(sidebar, 'aria-label', text('list.label'));
       const list = sidebar?.querySelector('.sand-agents-list[aria-label]');
@@ -1063,7 +1073,7 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
   }
 
   return {
-    INTERFACE_DEFAULTS, BANNED_WORDS, TEXT, CACHE_KEY, LEARNING_WAIT_MS, LEARNING_SHOWN_MS, PLUS_SELECTOR,
+    INTERFACE_DEFAULTS, BANNED_WORDS, TEXT, CACHE_KEY, LEARNING_WAIT_MS, LEARNING_SHOWN_MS, PLUS_SELECTOR, OFFICE_ADD_SELECTOR,
     normalizeInterface, isZh, textOf, learningState, rowState, previewOf, plusChoice, approvalWords, uuid,
     installApprenticeUx,
   };
