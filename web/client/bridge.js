@@ -15,6 +15,7 @@ import { installWebviewFrames } from './webview.js';
 import { installLayoutFixes, computerStageOpen, phoneBack, showConversation } from './layout.js';
 import './desktop/composer-assist.js';
 import './desktop/group-create.js';
+import './desktop/apprentice-ux.js';
 import './desktop/settings-nav.js';
 import './desktop/about-settings.js';
 import './desktop/bot-profile.js';
@@ -27,6 +28,7 @@ import { installComposerSuggestions } from './suggestions.js';
 import { installAnchorFallback } from './anchor-fallback.js';
 import { rokText } from './desktop/i18n.mjs';
 import { createModelBridge } from './desktop/model-bridge.mjs';
+import { createUxBridge } from './desktop/ux-bridge.mjs';
 import {
   auth, themeState, languageState, createStaging, createAttachments, createProfile,
   createVoiceAvailability, mintVoiceCredential, createPersistence, createServices, localFailureFor,
@@ -556,6 +558,18 @@ globalThis.RokBotGroupCreate?.installGroupCreate?.({
   listAgents: () => gateway.command('listAgents', {}),
   createGroup: body => gateway.command('createGroup', body),
   openAgent,
+});
+// "Take on an apprentice", the state of each member and whether there is room
+// (mac/clients/desktop/apprentice-ux.cjs), through the same requests as the desktop main process.
+// System notifications are the browser's here, so there is no switch for them.
+const uxBridge = createUxBridge({ request: gateway.request, command: gateway.command, openAgent });
+globalThis.__rokbotApprenticeUx = globalThis.RokBotApprenticeUx?.installApprenticeUx?.({
+  document,
+  window,
+  locale,
+  call: (action, payload) => uxBridge.handle({ ...payload, action }),
+  getViewingAgentId: () => viewingAgentId,
+  onProgress: callback => window.localBot.onTaskProgress(() => callback()),
 });
 if (anchorFallback) log(`[webview] CSS anchor positioning fallback active (${navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0] ?? 'unknown'})`);
 

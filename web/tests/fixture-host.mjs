@@ -58,6 +58,13 @@ const json = (response, value, status = 200) => {
   response.end(JSON.stringify(value ?? null));
 };
 
+// A Bot added outside the interface (an expert copy, an apprentice): the list as a whole, which the
+// interface takes as it is (a lone "agent-upserted" needs the runtime's ordering it does not have here).
+function upserted() {
+  const frame = `data: ${JSON.stringify({ channel: 'agents', payload: { agents } })}\n\n`;
+  for (const stream of streams) stream.write(frame);
+}
+
 function api(method, input) {
   received.methods.push(method);
   if (method === 'uploadAttachmentChunk') {
@@ -76,7 +83,18 @@ function api(method, input) {
     received.created = [...(received.created ?? []), input];
     const agent = { ...AGENT, ...input, id: `new-${agents.length}`, harness: 'local', isGroup: false, memberIds: [], createdAt: Date.now(), updatedAt: Date.now() };
     agents = [agent, ...agents];
+    upserted();
     return { agent, transcript: [] };
+  }
+  // A copy of an expert (host/server/experts.mjs) becomes a Bot of its own.
+  if (method === 'importLocalSharedBot') {
+    received.imported = [...(received.imported ?? []), input];
+    const profile = input.recipe?.profile ?? {};
+    const agent = { ...AGENT, name: profile.name, title: profile.title ?? '', description: profile.description ?? '', id: input.agentId,
+      harness: 'local', isGroup: false, memberIds: [], createdAt: Date.now(), updatedAt: Date.now() };
+    agents = [agent, ...agents];
+    upserted();
+    return { agent };
   }
   // What the running Host answers by action, e.g. the task snapshots (scene `rpc`, keyed action or action:agentId).
   if (method === 'localApplicationRpc') return rpc[`${input.action}:${input.agentId}`] ?? rpc[input.action] ?? null;
