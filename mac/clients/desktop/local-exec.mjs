@@ -108,6 +108,16 @@ export function deferHelloUntilWelcome(provider, { fallbackDelayMs = 2000 } = {}
   return provider;
 }
 
+/**
+ * The stored choice of <profile>/local-exec/settings.json: 'ask' | 'never' | 'always'. A computer
+ * where nobody chose yet does not use the software installed on it ('never'): Settings > "Allow
+ * using the software installed on this computer" starts off (docs/client-ux-v2.md section 14.2).
+ */
+export function storedLocalPermission(text) {
+  try { const value = JSON.parse(text); if (['ask', 'never', 'always'].includes(value?.permission)) return value.permission; } catch {}
+  return 'never';
+}
+
 export async function createLocalExec({ payload, profile, config, command, request, window }) {
   const original = loadLocalExecDaemon(path.join(payload, 'local-exec-daemon/main.cjs'));
   const directory = path.join(profile, 'local-exec');
@@ -121,8 +131,7 @@ export async function createLocalExec({ payload, profile, config, command, reque
   let native, codex, closed = false;
   // The Host derives the platform from this prefix; macOS keeps its original form.
   const machineId = `${process.platform === 'win32' ? 'win' : process.platform === 'linux' ? 'linux' : 'mac'}-${config.deviceId}`;
-  let permission = 'ask', writes = Promise.resolve();
-  try { const value = JSON.parse(await readFile(settingsPath, 'utf8')); if (['ask', 'never', 'always'].includes(value.permission)) permission = value.permission; } catch {}
+  let permission = storedLocalPermission(await readFile(settingsPath, 'utf8').catch(() => '')), writes = Promise.resolve();
   const serialize = task => { writes = writes.catch(() => {}).then(task); return writes; };
   const save = async (filename, value) => { await writeFile(`${filename}.tmp`, JSON.stringify(value), { mode: 0o600 }); await rename(`${filename}.tmp`, filename); };
   const provider = new original.Provider({ root, computerId: machineId, computerLabel: os.hostname(),
