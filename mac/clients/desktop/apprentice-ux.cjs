@@ -457,7 +457,7 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
     let room = 'unknown';
     let notify = null;              // { supported, desktop } of this computer
     let destroyed = false, hiring = false, hireError = '';
-    let menu = null, dialog = null, toastEl = null;
+    let menu = null, dialog = null, toastEl = null, passOffice = null;
     const spoke = new Set();        // apprentices the person answered from here
     const timers = new Set();
 
@@ -562,7 +562,7 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
         return button;
       };
       node.append(
-        item(ICON_APPRENTICE, text('hire.title'), text('hire.subtitle'), () => void hire()),
+        item(ICON_APPRENTICE, text('hire.title'), text('hire.subtitle'), () => hireFrom(plus)),
         item(ICON_EXPERT, text('expert.title'), text('expert.subtitle'), () => openExperts(plus)),
       );
       node.addEventListener('keydown', event => {
@@ -586,17 +586,24 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
       void loadExperts();
     }
 
+    /** The office's "add": taking on an apprentice goes on in the office's own add dialog (office-create.js). */
+    function isOfficeAdd(plus) { return Boolean(plus?.matches?.(OFFICE_ADD_SELECTOR)); }
+    function hireFrom(plus) {
+      if (isOfficeAdd(plus) && plus.isConnected) { passOffice = plus; plus.click(); passOffice = null; return; }
+      void hire();
+    }
+
     function onPlus(plus) {
       if (menu) { closeMenu(true); return; }
       if (plusChoice(iface, experts) === 'menu') openMenu(plus);
-      else void hire();
+      else hireFrom(plus);
     }
 
     function onClickCapture(event) {
       if (destroyed) return;
       if (menu && !menu.node.contains(event.target) && !plusFrom(event.target)) closeMenu();
       const plus = plusFrom(event.target);
-      if (!plus) return;
+      if (!plus || plus === passOffice) return;
       // Before the official handler (and the office's own dialog): this "+", and the office's "add", open ours.
       event.preventDefault();
       event.stopPropagation();

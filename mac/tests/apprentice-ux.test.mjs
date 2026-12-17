@@ -181,3 +181,12 @@ test('the office\'s own "add" is the one this module takes over', () => {
   assert.match(office, /rokOfficeEl\('section', \{ ref: root, tabIndex: -1, className: `rok-of[ $]/);
   assert.match(office, /rokOfficeEl\('button', \{ type: 'button', className: 'rok-of__add', onClick: \(\) => store\.create\(\)[^)]*\}, rokOfficeIcon\(ROK_OFFICE_ICONS\.plus\), rokOfficeEl\('span', null, addLabel\)\)/);
 });
+
+test('from the office, "take on an apprentice" goes on in the office\'s own add dialog', () => {
+  const source = fs.readFileSync(path.resolve(DESKTOP, 'apprentice-ux.cjs'), 'utf8');
+  // The menu item and the direct case both go through hireFrom; for the office's button it lets one
+  // click through to office.js (store.create() opens its dialog) instead of creating a Bot here.
+  assert.match(source, /item\(ICON_APPRENTICE, text\('hire\.title'\), text\('hire\.subtitle'\), \(\) => hireFrom\(plus\)\)/);
+  assert.match(source, /if \(isOfficeAdd\(plus\) && plus\.isConnected\) \{ passOffice = plus; plus\.click\(\); passOffice = null; return; \}/);
+  assert.match(source, /if \(!plus \|\| plus === passOffice\) return;/);
+});
