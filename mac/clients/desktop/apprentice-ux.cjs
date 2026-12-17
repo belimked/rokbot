@@ -1,0 +1,1005 @@
+// The "apprentice" interface of the list and the chat, for the desktop apps (macOS, Windows, Linux)
+// and the Web client. People are not asked to configure anything: they take on an apprentice and
+// tell it the work (docs/client-ux-v2.md).
+//
+// One implementation, two loaders, as group-create.cjs:
+//   - desktop: required from preload (apprentice-ux-loader.cjs), asking the Host through the main
+//     process (rokbot-local:ux, ux-bridge.mjs);
+//   - Web: packaged as client/desktop/apprentice-ux.js, imported by bridge.js
+//     (globalThis.RokBotApprenticeUx), asking through the same ux-bridge.mjs over the gateway.
+//
+// It works on the official renderer from outside, by its class names. Whatever it does not find it
+// leaves as it is, so a renderer that changed shows the official interface, not a broken one.
+// The functions before "DOM" have no DOM dependency and are exported for unit tests.
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === 'object' && module && module.exports) module.exports = api;
+  if (root && typeof root === 'object') root.RokBotApprenticeUx = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  // ---- the interface switches the Host sends (host/server/client-features.mjs) ------------------
+
+  const INTERFACE_DEFAULTS = Object.freeze({
+    version: 1,
+    show: Object.freeze({ apps: false, manageApps: false, groups: false, experts: true }),
+    jobs: Object.freeze(['平面设计师', '文员', '跟单', '出图']),
+    contact: '',
+    text: Object.freeze({}),
+  });
+  const CACHE_KEY = 'rokbot.interface.v1';
+  const JOB_LIMIT = 6, JOB_LENGTH = 12, CONTACT_LENGTH = 60, TEXT_LIMIT = 60, TEXT_LENGTH = 120;
+  const TEXT_KEY = /^[a-z][A-Za-z0-9.]{0,40}$/;
+
+  const line = (value, limit) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, limit) : '';
+
+  /** Whatever arrives, a complete table comes out: a missing or broken part takes its built-in value. */
+  function normalizeInterface(raw) {
+    const value = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const show = {};
+    for (const [key, fallback] of Object.entries(INTERFACE_DEFAULTS.show)) show[key] = typeof value.show?.[key] === 'boolean' ? value.show[key] : fallback;
+    const jobs = [...new Set((Array.isArray(value.jobs) ? value.jobs : []).map(job => line(job, JOB_LENGTH)).filter(Boolean))].slice(0, JOB_LIMIT);
+    const text = {};
+    const entries = value.text && typeof value.text === 'object' && !Array.isArray(value.text) ? Object.entries(value.text) : [];
+    for (const [key, item] of entries.slice(0, TEXT_LIMIT)) if (TEXT_KEY.test(key) && line(item, TEXT_LENGTH)) text[key] = line(item, TEXT_LENGTH);
+    return { version: 1, show, jobs: jobs.length ? jobs : [...INTERFACE_DEFAULTS.jobs], contact: line(value.contact, CONTACT_LENGTH), text };
+  }
+
+  // ---- wording ----------------------------------------------------------------------------------
+
+  // Words people who only want work done should not have to learn. No text of this interface may
+  // contain them (unit-tested over the Chinese table).
+  const BANNED_WORDS = ['Bot', 'Agent', 'MCP', 'Skill', '技能', 'Token', '并发', '镜像', '画像', '连接器', '插件', 'Host', '模板', '试用期', '转正', '额度'];
+
+  const TEXT = {
+    zh: {
+      'plus.label': '添加',
+      'hire.title': '招一个学徒',
+      'hire.subtitle': '自己招一个，从头教它做你的活',
+      'hire.name': '新学徒',
+      'hire.busy': '正在招…',
+      'hire.failed': '没招成，请稍后再试；一直不行请联系管理员',
+      'expert.title': '请一个专家',
+      'expert.subtitle': '请一个已经会干活的来帮忙',
+      'experts.loading': '正在找…',
+      'experts.empty': '还没有可以请的专家，请联系管理员',
+      'experts.use': '用它',
+      'experts.using': '正在请…',
+      'experts.failed': '没请成，请稍后再试',
+      'experts.close': '关闭',
+      'empty.title': '先招一个学徒',
+      'empty.body': '它学会你交代的活，就能开始干。比如：做一张新品海报。',
+      'empty.action': '招一个学徒',
+      'empty.expert': '已经有会干活的？请一个专家',
+      'list.label': '名单',
+      'list.empty': '还没有学徒',
+      'learning.badge': '学习中',
+      'learning.ask': '先告诉它要做什么工作。点一个，或者自己写：',
+      'learning.card': '正在了解这份工作，学完会告诉你。你可以先把第一件活写下来。',
+      'learning.stalled': '还没定下来要做什么，直接告诉它就行。',
+      'status.working': '在干活',
+      'status.idle': '空闲',
+      'status.down': '暂时用不了',
+      'preview.working': '正在做：{task}',
+      'preview.down': '暂时用不了',
+      'down.card': '{name}暂时用不了，请联系管理员：{contact}',
+      'down.cardNoContact': '{name}暂时用不了，请联系管理员。',
+      'room.free': '还有空位',
+      'room.queue': '要排队',
+      'decide.deny': '先不要',
+      'notify.label': '干完活或需要你回答时，在屏幕角落弹出提醒',
+    },
+    en: {
+      'plus.label': 'Add',
+      'hire.title': 'Take on an apprentice',
+      'hire.subtitle': 'Start with a new one and teach it your work',
+      'hire.name': 'New apprentice',
+      'hire.busy': 'Taking one on…',
+      'hire.failed': 'That did not work. Try again later, or ask your administrator.',
+      'expert.title': 'Bring in an expert',
+      'expert.subtitle': 'Get one that already knows the work',
+      'experts.loading': 'Looking…',
+      'experts.empty': 'There are no experts to bring in yet. Ask your administrator.',
+      'experts.use': 'Use it',
+      'experts.using': 'Bringing it in…',
+      'experts.failed': 'That did not work. Try again later.',
+      'experts.close': 'Close',
+      'empty.title': 'Take on an apprentice first',
+      'empty.body': 'Once it has learned the work you give it, it can start. For example: make a poster for a new product.',
+      'empty.action': 'Take on an apprentice',
+      'empty.expert': 'Have one that already knows the work? Bring in an expert',
+      'list.label': 'List',
+      'list.empty': 'No apprentices yet',
+      'learning.badge': 'Learning',
+      'learning.ask': 'Tell it what work it is for. Pick one, or write your own:',
+      'learning.card': 'It is learning about this work and will tell you when it is done. You can write down the first job now.',
+      'learning.stalled': 'Its work is not settled yet. Just tell it what to do.',
+      'status.working': 'Working',
+      'status.idle': 'Free',
+      'status.down': 'Out of order',
+      'preview.working': 'Working on: {task}',
+      'preview.down': 'Out of order for now',
+      'down.card': '{name} is out of order for now. Ask your administrator: {contact}',
+      'down.cardNoContact': '{name} is out of order for now. Ask your administrator.',
+      'room.free': 'Room available',
+      'room.queue': 'There is a queue',
+      'decide.deny': 'Not now',
+      'notify.label': 'Tell me at the corner of the screen when work is finished or an answer is needed',
+    },
+  };
+
+  function isZh(lang) {
+    const value = String(lang ?? '').toLowerCase();
+    return value === '' || value.startsWith('zh');
+  }
+
+  /** The text of a key: what the Host sent for it, else the built-in one of the language. */
+  function textOf(iface, zh, key, vars) {
+    const template = iface?.text?.[key] ?? TEXT[zh ? 'zh' : 'en'][key] ?? TEXT.zh[key] ?? '';
+    return template.replace(/\{([a-z]+)\}/g, (_match, name) => String(vars?.[name] ?? ''));
+  }
+
+  // ---- what the list says about a member ----------------------------------------------------------
+
+  // After this long without its work settled, the wait is no longer shown as progress...
+  const LEARNING_WAIT_MS = 10 * 60_000;
+  // ...and after this long it is not called learning any more (somebody who never answered).
+  const LEARNING_SHOWN_MS = 24 * 60 * 60_000;
+
+  /**
+   * '' | 'learning' | 'stalled'. An apprentice is learning from the moment it is taken on until its
+   * work is written down (the Host saves the duties once the person confirms them), so the state
+   * needs no storage of its own and is the same on every computer.
+   */
+  function learningState(agent, now) {
+    // A position or duties written down (created with them, or confirmed since): not an apprentice.
+    if (!agent || agent.isGroup === true || agent.hasDuties === true || String(agent.title ?? '').trim() !== '') return '';
+    const age = Number(now) - (Number(agent.createdAt) || 0);
+    if (!(Number(agent.createdAt) > 0) || age >= LEARNING_SHOWN_MS) return '';
+    return age >= LEARNING_WAIT_MS ? 'stalled' : 'learning';
+  }
+
+  /** 'working' | 'down' | 'idle', from the task overview of the Host and the row of the official list. */
+  function rowState(agent, item, looksWorking = false) {
+    if (item?.isRunning === true || item?.activeProgress?.phase === 'working' || agent?.isRunning === true || looksWorking) return 'working';
+    return item?.failure ? 'down' : 'idle';
+  }
+
+  /** The one line under the name, or '' to leave what the official list shows. */
+  function previewOf(state, item, text) {
+    if (state === 'down') return text('preview.down');
+    const task = state === 'working' ? line(item?.activeProgress?.task, 40) : '';
+    return task ? text('preview.working', { task }) : '';
+  }
+
+  /** "+" opens the two-item menu only when there is a second item to offer. */
+  function plusChoice(iface, experts) {
+    return iface?.show?.experts === true && (experts === null || (Array.isArray(experts) && experts.length > 0)) ? 'menu' : 'hire';
+  }
+
+  function uuid(cryptoImpl = globalThis.crypto) {
+    if (typeof cryptoImpl?.randomUUID === 'function') return cryptoImpl.randomUUID();
+    const bytes = new Uint8Array(16);
+    if (typeof cryptoImpl?.getRandomValues === 'function') cryptoImpl.getRandomValues(bytes);
+    else for (let index = 0; index < 16; index++) bytes[index] = Math.floor(Math.random() * 256);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40; bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+
+  // ---- DOM ----------------------------------------------------------------------------------------
+
+  const STYLE_ATTR = 'data-rokbot-ux-style';
+  // The official "+" of the list: by its label until this module has marked it, by the mark after.
+  const PLUS_SELECTOR = 'button[data-rokbot-ux-plus], button[aria-label="New Bot"], button[aria-label="新建 Bot"], button[aria-label="新建Bot"]';
+  const OFFICIAL_PLUS_LABELS = new Set(['New Bot', '新建 Bot', '新建Bot']);
+  const OFFICIAL_DENY_LABELS = new Set(['拒绝', 'Deny', 'Reject', 'Decline']);
+  const AVATAR_COLORS = { blue: '#2482ff', cyan: '#12b5cb', green: '#1fbf6b', lemon: '#c9a400', yellow: '#d98e00', orange: '#f0780f',
+    red: '#f43b47', magenta: '#e6399b', violet: '#8b5cf6', purple: '#8b5cf6', brown: '#9a6b4f', gray: '#7a7a80', black: '#2b2b2e' };
+
+  const svg = (body, size = 18) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  const ICON_APPRENTICE = svg('<circle cx="10" cy="8" r="3.6"/><path d="M3.5 20a6.5 6.5 0 0 1 13 0"/><path d="M19 8v6M16 11h6"/>');
+  const ICON_EXPERT = svg('<circle cx="12" cy="8" r="3.6"/><path d="M5.5 20a6.5 6.5 0 0 1 13 0"/><path d="M17.5 3.2l.7 1.5 1.6.2-1.2 1.1.3 1.6-1.4-.8-1.4.8.3-1.6-1.2-1.1 1.6-.2z" fill="currentColor" stroke="none"/>');
+  const ICON_CLOSE = svg('<path d="M6 6l12 12M18 6L6 18"/>', 16);
+  // The three states differ in shape, not only in colour.
+  const DOT = {
+    working: '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.6 3.4v5.2L8.8 6z" fill="#fff"/></svg>',
+    down: '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2.6v4.2" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/><circle cx="6" cy="9.1" r="1" fill="#fff"/></svg>',
+    idle: '',
+  };
+
+  const CSS = `
+/* ---- entries the Host switched off (only not shown; this is no permission check) ---- */
+html[data-rokbot-ux-apps="0"] .sand-agents-sidebar [data-sidebar-marketplace] { display: none !important; }
+html[data-rokbot-ux-manage-apps="0"] .sand-plugins__installed-preview { display: none !important; }
+html[data-rokbot-ux-groups="0"] .sand-agents-sidebar button[data-rokbot-group-create] { display: none !important; }
+
+/* ---- a text of the official interface shown with other words (the node itself is React's) ---- */
+[data-rokbot-ux-label] { font-size: 0 !important; }
+[data-rokbot-ux-label]::after { content: attr(data-rokbot-ux-label); font-size: var(--rokbot-ux-label-size, 13px); }
+.sand-agents-empty[data-rokbot-ux-label]::after { --rokbot-ux-label-size: 12px; }
+[data-component="tooltip-popup"] [data-rokbot-ux-label]::after, [data-component="tooltip-popup"][data-rokbot-ux-label]::after { --rokbot-ux-label-size: 12px; }
+
+/* ---- "+" menu ---- */
+/* Shown as a popover where there is one, above notices of the official interface in the top layer. */
+.rokbot-ux-menu[popover], .rokbot-ux-veil[popover], .rokbot-ux-toast[popover] { inset: auto; margin: 0; overflow: visible; }
+.rokbot-ux-veil[popover] { inset: 0; width: auto; height: auto; border: 0; }
+.rokbot-ux-toast[popover] { left: 50%; bottom: 96px; border: 0; }
+.rokbot-ux-menu {
+  position: fixed; z-index: 2147483040; box-sizing: border-box; width: 296px; padding: 6px;
+  border: 1px solid var(--sand-border-secondary-translucent, rgba(28, 28, 28, .12)); border-radius: 14px;
+  background: var(--sand-bg-elevated, #fff); color: var(--sand-text-primary, #1c1c1c);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .14), 0 2px 6px rgba(0, 0, 0, .06);
+  font-family: inherit; -webkit-app-region: no-drag;
+}
+.rokbot-ux-menu__item {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; box-sizing: border-box; padding: 8px 10px;
+  border: 0; border-radius: 10px; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer;
+}
+.rokbot-ux-menu__item:hover, .rokbot-ux-menu__item:focus-visible { background: var(--sand-bg-hover, rgba(28, 28, 28, .06)); }
+.rokbot-ux-menu__item:focus-visible, .rokbot-ux-button:focus-visible, .rokbot-ux-chip:focus-visible, .rokbot-ux-link:focus-visible, .rokbot-ux-icon-button:focus-visible {
+  outline: 2px solid var(--sand-border-focus-primary, #1e86fc); outline-offset: 2px;
+}
+.rokbot-ux-menu__item:focus-visible { outline-offset: -2px; }
+.rokbot-ux-menu__item[disabled] { opacity: .55; cursor: default; }
+.rokbot-ux-menu__icon {
+  flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px;
+  background: var(--sand-bg-secondary, rgba(28, 28, 28, .06)); color: var(--sand-text-primary, #1c1c1c);
+}
+.rokbot-ux-menu__text { display: flex; flex-direction: column; min-width: 0; }
+.rokbot-ux-menu__title { font-size: 14px; line-height: 20px; font-weight: 600; }
+.rokbot-ux-menu__subtitle { font-size: 12px; line-height: 17px; color: var(--sand-text-secondary, rgba(28, 28, 28, .68)); }
+
+/* ---- buttons of this interface: one filled, the others outlined; 40px high in a 44px target ---- */
+.rokbot-ux-button {
+  display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 88px; height: 40px; margin: 2px 0; padding: 0 18px;
+  border: 1px solid var(--sand-border-secondary-translucent, rgba(28, 28, 28, .2)); border-radius: 10px; background: transparent;
+  color: var(--sand-text-primary, #1c1c1c); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; white-space: nowrap;
+}
+.rokbot-ux-button:hover { background: var(--sand-bg-hover, rgba(28, 28, 28, .06)); }
+.rokbot-ux-button[data-kind="primary"] { border-color: transparent; background: var(--sand-bg-primary, #1c1c1c); color: var(--sand-text-inverted, #fcfcfc); }
+.rokbot-ux-button[data-kind="primary"]:hover { opacity: .88; }
+.rokbot-ux-button[disabled] { opacity: .55; cursor: default; }
+.rokbot-ux-link { border: 0; padding: 6px 4px; background: none; color: var(--sand-text-secondary, rgba(28, 28, 28, .68)); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.rokbot-ux-link:hover { color: var(--sand-text-primary, #1c1c1c); }
+.rokbot-ux-icon-button { display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 8px; background: none; color: var(--sand-text-secondary, rgba(28, 28, 28, .68)); cursor: pointer; }
+.rokbot-ux-icon-button:hover { background: var(--sand-bg-hover, rgba(28, 28, 28, .06)); }
+
+/* ---- nobody in the list yet: one card instead of the input ---- */
+html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-input-dock,
+html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: hidden; }
+.rokbot-ux-empty { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; padding: 24px; box-sizing: border-box; -webkit-app-region: no-drag; }
+.rokbot-ux-empty__card {
+  display: flex; flex-direction: column; align-items: center; gap: 10px; width: min(440px, 100%); box-sizing: border-box; padding: 36px 32px 28px;
+  border: 1px solid var(--sand-border-secondary-translucent, rgba(28, 28, 28, .12)); border-radius: 20px;
+  background: var(--sand-bg-elevated, #fff); color: var(--sand-text-primary, #1c1c1c); text-align: center;
+}
+.rokbot-ux-empty__mark { display: grid; place-items: center; width: 52px; height: 52px; margin-bottom: 4px; border-radius: 16px; background: var(--sand-bg-secondary, rgba(28, 28, 28, .06)); }
+.rokbot-ux-empty__title { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; }
+.rokbot-ux-empty__body { margin: 0 0 10px; font-size: 14px; line-height: 22px; color: var(--sand-text-secondary, rgba(28, 28, 28, .68)); }
+.rokbot-ux-empty .rokbot-ux-button { height: 44px; min-width: 200px; margin: 0; font-size: 15px; }
+.rokbot-ux-empty__error { margin: 0; font-size: 13px; color: var(--sand-text-danger-primary, #cd2834); }
+
+/* ---- the list: state at the lower right of the avatar, "learning" after the name, one line under it ---- */
+.rokbot-ux-dot {
+  position: absolute; right: -3px; bottom: -3px; z-index: 1; box-sizing: border-box; width: 16px; height: 16px; border-radius: 50%;
+  border: 2px solid var(--rokbot-chrome, var(--sand-bg-sidebar, #f4f4f4)); pointer-events: auto;
+}
+.rokbot-ux-dot svg { display: block; width: 100%; height: 100%; }
+.rokbot-ux-dot[data-state="working"] { background: var(--sand-bg-success-primary, #10ab61); }
+.rokbot-ux-dot[data-state="down"] { background: var(--sand-bg-danger-primary, #e72e3b); }
+.rokbot-ux-dot[data-state="idle"] { background: var(--rokbot-chrome, var(--sand-bg-sidebar, #f4f4f4)); box-shadow: inset 0 0 0 2px var(--sand-text-tertiary, rgba(28, 28, 28, .56)); }
+.sand-agent-item[aria-current="page"] .rokbot-ux-dot, .sand-agent-item:hover .rokbot-ux-dot { border-color: var(--sand-bg-elevated, #fff); }
+.rokbot-ux-badge {
+  flex: none; align-self: center; padding: 0 6px; border-radius: 6px; background: var(--sand-bg-secondary, rgba(28, 28, 28, .06));
+  color: var(--sand-text-secondary, rgba(28, 28, 28, .68)); font-size: 11px; line-height: 18px; font-weight: 500; white-space: nowrap;
+}
+.rokbot-ux-preview {
+  display: block; overflow: hidden; color: var(--sand-text-secondary, rgba(28, 28, 28, .68)); font-size: 12px; line-height: 17px;
+  text-overflow: ellipsis; white-space: nowrap; text-align: start;
+}
+.rokbot-ux-preview[data-state="down"] { color: var(--sand-text-danger-primary, #cd2834); }
+.sand-agent-item[data-rokbot-ux-preview] .sand-agent-item__preview-row { display: none !important; }
+
+/* ---- top of the chat: whether there is room, plain text at the right (not a control) ---- */
+.rokbot-ux-room { margin-inline-end: 10px; color: var(--sand-text-secondary, rgba(28, 28, 28, .68)); font-size: 13px; line-height: 28px; white-space: nowrap; user-select: none; }
+.sand-chat-header__controls:has(> .rokbot-ux-room) { display: flex; align-items: center; }
+
+/* ---- out of order: pinned under the top of the chat ---- */
+.rokbot-ux-down {
+  position: absolute; top: 64px; left: 50%; z-index: 3; transform: translateX(-50%); display: flex; align-items: center; gap: 8px;
+  box-sizing: border-box; max-width: min(640px, calc(100% - 48px)); padding: 9px 14px; border-radius: 12px;
+  border: 1px solid var(--sand-border-danger-translucent, rgba(231, 46, 59, .3)); background: var(--sand-bg-elevated, #fff);
+  color: var(--sand-text-primary, #1c1c1c); font-size: 13px; line-height: 19px; box-shadow: 0 4px 14px rgba(0, 0, 0, .06); -webkit-app-region: no-drag;
+}
+.rokbot-ux-down .rokbot-ux-dot { position: static; flex: none; border: 0; }
+
+/* ---- learning: above the input, which stays usable ---- */
+.rokbot-ux-learning {
+  position: relative; overflow: hidden; display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; margin: 0 0 8px; padding: 12px 14px;
+  border: 1px solid var(--sand-border-secondary-translucent, rgba(28, 28, 28, .12)); border-radius: 14px;
+  background: var(--sand-bg-elevated, #fff); color: var(--sand-text-primary, #1c1c1c); font-size: 13px; line-height: 19px;
+}
+.rokbot-ux-learning__text { margin: 0; }
+.rokbot-ux-learning__bar { position: absolute; left: 0; right: 0; top: 0; height: 3px; background: var(--sand-bg-secondary, rgba(28, 28, 28, .06)); }
+.rokbot-ux-learning__bar::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 32%; border-radius: 3px; background: var(--sand-bg-accent-primary, #1680f3); animation: rokbot-ux-slide 1.6s ease-in-out infinite; }
+@keyframes rokbot-ux-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(315%); } }
+@media (prefers-reduced-motion: reduce) { .rokbot-ux-learning__bar::after { animation: none; width: 100%; opacity: .45; } }
+.rokbot-ux-learning__jobs { display: flex; flex-wrap: wrap; gap: 6px; }
+/* Example answers are suggestions, not decisions: small capsules. */
+.rokbot-ux-chip {
+  height: 28px; padding: 0 12px; border: 1px solid var(--sand-border-secondary-translucent, rgba(28, 28, 28, .16)); border-radius: 999px;
+  background: var(--sand-bg-secondary, rgba(28, 28, 28, .04)); color: var(--sand-text-primary, #1c1c1c); font: inherit; font-size: 13px; cursor: pointer;
+}
+.rokbot-ux-chip:hover { background: var(--sand-bg-hover, rgba(28, 28, 28, .08)); }
+
+/* ---- experts ---- */
+.rokbot-ux-veil { position: fixed; inset: 0; z-index: 2147483045; display: grid; place-items: center; padding: 16px; box-sizing: border-box; background: rgba(0, 0, 0, .42); -webkit-app-region: no-drag; }
+.rokbot-ux-dialog {
+  display: flex; flex-direction: column; width: min(520px, 100%); max-height: min(640px, 100%); box-sizing: border-box; border-radius: 18px;
+  background: var(--sand-bg-elevated, #fff); color: var(--sand-text-primary, #1c1c1c); box-shadow: 0 20px 48px rgba(0, 0, 0, .18); font-size: 14px;
+}
+.rokbot-ux-dialog__head { display: flex; align-items: center; justify-content: space-between; padding: 16px 14px 8px 22px; }
+.rokbot-ux-dialog__title { margin: 0; font-size: 17px; line-height: 24px; font-weight: 600; }
+.rokbot-ux-dialog__body { overflow: auto; padding: 4px 14px 16px; }
+.rokbot-ux-dialog__note { margin: 20px 8px 24px; color: var(--sand-text-secondary, rgba(28, 28, 28, .68)); text-align: center; }
+.rokbot-ux-expert { display: flex; align-items: center; gap: 12px; padding: 10px 8px; border-radius: 12px; }
+.rokbot-ux-expert + .rokbot-ux-expert { border-top: 1px solid var(--sand-border-tertiary-translucent, rgba(28, 28, 28, .08)); border-radius: 0; }
+.rokbot-ux-expert__avatar { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; color: #fff; font-size: 16px; font-weight: 600; }
+.rokbot-ux-expert__text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.rokbot-ux-expert__name { font-size: 14px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
+.rokbot-ux-expert__summary { font-size: 13px; line-height: 19px; color: var(--sand-text-secondary, rgba(28, 28, 28, .68)); overflow-wrap: anywhere; }
+.rokbot-ux-expert__error { font-size: 12px; line-height: 18px; color: var(--sand-text-danger-primary, #cd2834); }
+
+/* ---- a short notice, e.g. taking one on did not work ---- */
+.rokbot-ux-toast {
+  position: fixed; left: 50%; bottom: 96px; z-index: 2147483046; transform: translateX(-50%); max-width: min(480px, calc(100% - 32px)); padding: 10px 16px;
+  border-radius: 12px; background: var(--sand-bg-primary, #1c1c1c); color: var(--sand-text-inverted, #fcfcfc); font-size: 13px; line-height: 19px;
+}
+
+/* ---- decisions in the chat ----
+   1.7.0: a question with options is .sand-widget-wrap > section > … > form > div > button (one per
+   option, a key cap and the label); an approval is .sand-auto-review-approval-wrap with
+   .sand-kit-button[data-size="md"] ("deny" tertiary, "allow" primary). A choice between two is a
+   decision: one filled button and one outlined, side by side. Three or more stay a list, each a
+   full button. Suggested replies above the input (.rokbot-suggestions) keep their small capsules.
+   The official atomic classes carry ID-level specificity (:not(#\#)), hence !important here. */
+.sand-widget-wrap form[data-rokbot-ux-options] > div { gap: 8px !important; }
+.sand-widget-wrap form[data-rokbot-ux-options="2"] > div { flex-direction: row !important; flex-wrap: wrap !important; }
+.sand-widget-wrap form[data-rokbot-ux-options] > div > button {
+  box-sizing: border-box !important; min-width: 88px !important; height: 40px !important; margin: 2px 0 !important; padding: 0 16px !important;
+  border: 1px solid var(--sand-border-secondary-translucent, rgba(28, 28, 28, .2)) !important; border-radius: 10px !important;
+  align-items: center !important;
+}
+.sand-widget-wrap form[data-rokbot-ux-options="2"] > div > button { width: auto !important; justify-content: center !important; }
+.sand-widget-wrap form[data-rokbot-ux-options="2"] > div > button .sand-kit-key-cap { display: none !important; }
+.sand-widget-wrap form[data-rokbot-ux-options="2"] > div > button:first-child:not([disabled]) { border-color: transparent !important; background: var(--sand-bg-primary, #1c1c1c) !important; color: var(--sand-text-inverted, #fcfcfc) !important; }
+.sand-widget-wrap form[data-rokbot-ux-options="2"] > div > button:first-child:not([disabled]) * { color: inherit !important; font-weight: 500; }
+.sand-widget-wrap form[data-rokbot-ux-options="2"] > div > button:first-child:not([disabled]):hover { opacity: .88; }
+.sand-widget-wrap form[data-rokbot-ux-options] > div > button:focus-visible,
+.sand-auto-review-approval-wrap .sand-kit-button[data-size="md"]:focus-visible { outline: 2px solid var(--sand-border-focus-primary, #1e86fc) !important; outline-offset: 2px !important; }
+.sand-auto-review-approval-wrap .sand-kit-button[data-size="md"] { box-sizing: border-box !important; min-width: 88px !important; height: 40px !important; margin: 2px 0 2px 8px !important; padding: 0 18px !important; border-radius: 10px !important; --rokbot-ux-label-size: 14px; }
+.sand-auto-review-approval-wrap .sand-kit-button[data-size="md"][data-variant="tertiary"] { border: 1px solid var(--sand-border-secondary-translucent, rgba(28, 28, 28, .2)) !important; color: var(--sand-text-primary, #1c1c1c) !important; }
+.sand-auto-review-approval-wrap .sand-kit-button[data-size="md"][data-variant="tertiary"] * { color: inherit !important; }
+.sand-auto-review-approval-wrap .sand-kit-button [data-rokbot-ux-label] { display: inline-flex; align-items: center; line-height: 1; }
+
+/* ---- what to type: dark enough to read (4.5:1 on the input) ---- */
+.sand-prompt-field p.is-editor-empty::before, .sand-prompt-field p.is-empty::before { color: var(--sand-text-secondary, rgba(28, 28, 28, .68)) !important; }
+
+/* ---- the switch in Settings ---- */
+.rokbot-ux-switch { position: relative; flex: none; width: 32px; height: 20px; padding: 0; border: 0; border-radius: 999px; background: var(--sand-text-tertiary, rgba(28, 28, 28, .4)); cursor: pointer; }
+.rokbot-ux-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s ease; }
+.rokbot-ux-switch[aria-checked="true"] { background: var(--sand-bg-accent-primary, #1680f3); }
+.rokbot-ux-switch[aria-checked="true"]::after { transform: translateX(12px); }
+.rokbot-ux-switch:focus-visible { outline: 2px solid var(--sand-border-focus-primary, #1e86fc); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .rokbot-ux-switch::after { transition: none; } }
+`;
+
+  function ensureStyle(doc) {
+    if (doc.querySelector?.(`style[${STYLE_ATTR}]`)) return;
+    const style = doc.createElement('style');
+    style.setAttribute(STYLE_ATTR, '1');
+    style.textContent = CSS;
+    (doc.head || doc.documentElement)?.appendChild?.(style);
+  }
+
+  function installApprenticeUx({
+    document: doc = globalThis.document,
+    window: win = globalThis.window,
+    locale = '',
+    call,
+    getViewingAgentId = () => '',
+    onProgress = null,
+    composer = null,
+    storage = null,
+    now = () => Date.now(),
+  } = {}) {
+    if (!doc || typeof doc.querySelector !== 'function' || typeof call !== 'function') return { destroy() {}, refresh() {} };
+    ensureStyle(doc);
+
+    const store = storage ?? (() => { try { return win?.localStorage ?? null; } catch { return null; } })();
+    const cached = (() => { try { return JSON.parse(store?.getItem?.(CACHE_KEY) ?? 'null'); } catch { return null; } })();
+    let iface = normalizeInterface(cached);
+    let agents = null;              // null until the Host has answered once
+    let items = new Map();          // agentId -> its entry of the task overview
+    let experts = null;             // null until asked once
+    let room = 'unknown';
+    let notify = null;              // { supported, desktop } of this computer
+    let destroyed = false, hiring = false, hireError = '';
+    let menu = null, dialog = null, toastEl = null;
+    const spoke = new Set();        // apprentices the person answered from here
+    const timers = new Set();
+
+    const zh = () => isZh(doc.documentElement?.lang || locale);
+    const text = (key, vars) => textOf(iface, zh(), key, vars);
+    const phone = () => doc.documentElement?.classList?.contains('rokbot-phone') === true;
+    // Inside the element that carries the theme, so the official colours apply to what is added.
+    const themed = () => doc.querySelector('#root [data-theme]') ?? doc.body ?? doc.documentElement;
+    // In the top layer where the browser has popovers, so the official notices do not cover it.
+    const layer = node => {
+      themed().appendChild(node);
+      if (typeof node.showPopover !== 'function') return node;
+      node.setAttribute('popover', 'manual');
+      try { node.showPopover(); } catch { node.removeAttribute('popover'); }
+      return node;
+    };
+    const later = (fn, ms) => { const id = setTimeout(() => { timers.delete(id); if (!destroyed) fn(); }, ms); timers.add(id); return id; };
+
+    const el = (tag, className, content) => {
+      const node = doc.createElement(tag);
+      if (className) node.className = className;
+      if (content !== undefined) node.textContent = content;
+      return node;
+    };
+    const setAttr = (node, name, value) => {
+      if (!node) return;
+      if (value === null || value === undefined) { if (node.hasAttribute(name)) node.removeAttribute(name); }
+      else if (node.getAttribute(name) !== String(value)) node.setAttribute(name, String(value));
+    };
+    const setText = (node, value) => { if (node && node.textContent !== value) node.textContent = value; };
+    const ownText = node => [...node.childNodes].filter(child => child.nodeType === 3).map(child => child.nodeValue).join('').trim();
+    /** The element inside `rootEl` whose own text is one of `labels`. */
+    const leafWith = (rootEl, labels) => {
+      if (!rootEl) return null;
+      for (const node of [rootEl, ...rootEl.querySelectorAll('*')]) if (labels.has(ownText(node))) return node;
+      return null;
+    };
+
+    // ---- asking the Host ----
+
+    function applyInterface(next) {
+      iface = normalizeInterface(next);
+      try { store?.setItem?.(CACHE_KEY, JSON.stringify(iface)); } catch {}
+      scheduleSync();
+    }
+    const loading = new Map();
+    /** One request of a kind at a time; a failure leaves what is known. */
+    function load(kind, work) {
+      if (destroyed || loading.has(kind)) return loading.get(kind) ?? Promise.resolve();
+      const run = Promise.resolve().then(work).catch(() => {}).finally(() => { loading.delete(kind); scheduleSync(); });
+      loading.set(kind, run);
+      return run;
+    }
+    const loadInterface = () => load('interface', async () => { const reply = await call('interface'); if (reply) applyInterface(reply); });
+    const loadState = () => load('state', async () => {
+      const reply = await call('state');
+      agents = Array.isArray(reply?.agents) ? reply.agents : [];
+      items = new Map((Array.isArray(reply?.items) ? reply.items : []).map(item => [item.agentId, item]));
+    });
+    const loadRoom = () => load('room', async () => { room = (await call('room'))?.room ?? 'unknown'; });
+    const loadExperts = () => load('experts', async () => {
+      try { experts = (await call('experts'))?.items ?? []; } catch (error) { experts = experts ?? []; throw error; }
+    });
+    const loadNotify = () => load('notify', async () => { notify = await call('notify-get'); });
+
+    let stateTimer = null, roomAt = 0;
+    function stateSoon() { if (stateTimer === null) stateTimer = later(() => { stateTimer = null; void loadState(); }, 350); }
+    function roomSoon() { if (now() - roomAt >= 5000) { roomAt = now(); void loadRoom(); } }
+
+    // ---- "+" ----
+
+    function plusFrom(target) {
+      const button = target?.closest?.(PLUS_SELECTOR);
+      return button && button.closest('.sand-agents-sidebar') && !phone() ? button : null;
+    }
+
+    function closeMenu(focusPlus = false) {
+      if (!menu) return;
+      const { node, plus } = menu;
+      menu = null;
+      node.remove();
+      setAttr(plus, 'aria-expanded', 'false');
+      if (focusPlus && plus.isConnected) plus.focus?.();
+    }
+
+    function openMenu(plus) {
+      closeMenu();
+      const node = el('div', 'rokbot-ux-menu');
+      node.setAttribute('role', 'menu');
+      node.setAttribute('aria-label', text('plus.label'));
+      const item = (icon, title, subtitle, run) => {
+        const button = el('button', 'rokbot-ux-menu__item');
+        button.type = 'button';
+        button.setAttribute('role', 'menuitem');
+        const mark = el('span', 'rokbot-ux-menu__icon');
+        mark.innerHTML = icon;
+        const words = el('span', 'rokbot-ux-menu__text');
+        words.append(el('span', 'rokbot-ux-menu__title', title), el('span', 'rokbot-ux-menu__subtitle', subtitle));
+        button.append(mark, words);
+        button.addEventListener('click', () => { closeMenu(); run(); });
+        return button;
+      };
+      node.append(
+        item(ICON_APPRENTICE, text('hire.title'), text('hire.subtitle'), () => void hire()),
+        item(ICON_EXPERT, text('expert.title'), text('expert.subtitle'), () => openExperts(plus)),
+      );
+      node.addEventListener('keydown', event => {
+        const all = [...node.querySelectorAll('[role="menuitem"]')], at = all.indexOf(doc.activeElement);
+        const move = to => { event.preventDefault(); all[(to + all.length) % all.length]?.focus(); };
+        if (event.key === 'ArrowDown') move(at + 1);
+        else if (event.key === 'ArrowUp') move(at - 1);
+        else if (event.key === 'Home') move(0);
+        else if (event.key === 'End') move(all.length - 1);
+        else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeMenu(true); }
+        else if (event.key === 'Tab') closeMenu();
+      });
+      layer(node);
+      const rect = plus.getBoundingClientRect(), width = node.offsetWidth || 296, height = node.offsetHeight || 124;
+      const viewWidth = win?.innerWidth ?? 1280, viewHeight = win?.innerHeight ?? 800;
+      node.style.left = `${Math.max(8, Math.min(rect.left, viewWidth - width - 8))}px`;
+      node.style.top = `${rect.bottom + 6 + height > viewHeight ? Math.max(8, rect.top - height - 6) : rect.bottom + 6}px`;
+      menu = { node, plus };
+      setAttr(plus, 'aria-expanded', 'true');
+      node.querySelector('[role="menuitem"]')?.focus();
+      void loadExperts();
+    }
+
+    function onPlus(plus) {
+      if (menu) { closeMenu(true); return; }
+      if (plusChoice(iface, experts) === 'menu') openMenu(plus);
+      else void hire();
+    }
+
+    function onClickCapture(event) {
+      if (destroyed) return;
+      if (menu && !menu.node.contains(event.target) && !plusFrom(event.target)) closeMenu();
+      const plus = plusFrom(event.target);
+      if (!plus) return;
+      // Before the official handler (and the office's own dialog): this "+" opens ours.
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      onPlus(plus);
+    }
+
+    // ---- taking on an apprentice ----
+
+    function toast(message) {
+      toastEl?.remove();
+      toastEl = el('div', 'rokbot-ux-toast', message);
+      toastEl.setAttribute('role', 'alert');
+      layer(toastEl);
+      const mine = toastEl;
+      later(() => { mine.remove(); if (toastEl === mine) toastEl = null; }, 6000);
+    }
+
+    async function hire() {
+      if (hiring || destroyed) return;
+      hiring = true; hireError = '';
+      scheduleSync();
+      try {
+        // The Host knows these two names as placeholders (local-onboarding.mjs); wording sent by the
+        // Host does not change them.
+        await call('hire', { requestId: uuid(win?.crypto), name: TEXT[zh() ? 'zh' : 'en']['hire.name'] });
+        void loadState();
+      } catch {
+        hireError = text('hire.failed');
+        if (!doc.querySelector('.rokbot-ux-empty')) toast(hireError);
+      } finally {
+        hiring = false;
+        scheduleSync();
+      }
+    }
+
+    // ---- experts ----
+
+    function closeExperts() {
+      if (!dialog) return;
+      const { veil, back } = dialog;
+      dialog = null;
+      veil.remove();
+      if (back?.isConnected) back.focus?.();
+    }
+
+    function renderExperts() {
+      if (!dialog) return;
+      const { body } = dialog;
+      const signature = experts === null ? 'loading' : JSON.stringify([experts.map(item => [item.id, item.name, item.summary]), [...dialog.using], [...dialog.failed]]);
+      if (body.dataset.signature === signature) return;
+      const focused = doc.activeElement?.getAttribute?.('data-expert-id');
+      body.dataset.signature = signature;
+      body.replaceChildren();
+      if (experts === null || experts.length === 0) {
+        const note = el('p', 'rokbot-ux-dialog__note', text(experts === null ? 'experts.loading' : 'experts.empty'));
+        note.setAttribute('role', 'status');
+        body.append(note);
+        return;
+      }
+      for (const expert of experts) {
+        const row = el('div', 'rokbot-ux-expert');
+        const avatar = el('span', 'rokbot-ux-expert__avatar', [...String(expert.name ?? '')][0] ?? '');
+        avatar.style.background = AVATAR_COLORS[expert.avatarColor] ?? AVATAR_COLORS.blue;
+        avatar.setAttribute('aria-hidden', 'true');
+        const words = el('span', 'rokbot-ux-expert__text');
+        words.append(el('span', 'rokbot-ux-expert__name', String(expert.name ?? '')), el('span', 'rokbot-ux-expert__summary', String(expert.summary ?? '')));
+        if (dialog.failed.has(expert.id)) {
+          const error = el('span', 'rokbot-ux-expert__error', text('experts.failed'));
+          error.setAttribute('role', 'alert');
+          words.append(error);
+        }
+        const using = dialog.using.has(expert.id);
+        const use = el('button', 'rokbot-ux-button', text(using ? 'experts.using' : 'experts.use'));
+        use.type = 'button';
+        use.dataset.kind = 'primary';
+        use.setAttribute('data-expert-id', expert.id);
+        use.setAttribute('aria-label', `${text(using ? 'experts.using' : 'experts.use')} ${expert.name ?? ''}`.trim());
+        use.disabled = dialog.using.size > 0;
+        use.addEventListener('click', () => void useExpert(expert.id));
+        row.append(avatar, words, use);
+        body.append(row);
+      }
+      if (focused) body.querySelector(`[data-expert-id="${focused}"]`)?.focus?.();
+    }
+
+    async function useExpert(id) {
+      const open = dialog;
+      if (!open || open.using.size > 0) return;
+      // The same request id on another try: the Host continues that one and does not add a second.
+      if (!open.requests.has(id)) open.requests.set(id, uuid(win?.crypto));
+      open.using.add(id); open.failed.delete(id);
+      renderExperts();
+      try {
+        await call('use-expert', { id, requestId: open.requests.get(id) });
+        if (dialog === open) closeExperts();
+        void loadState();
+      } catch {
+        open.using.delete(id); open.failed.add(id);
+        renderExperts();
+      }
+    }
+
+    function openExperts(back) {
+      closeExperts();
+      const veil = el('div', 'rokbot-ux-veil');
+      const box = el('div', 'rokbot-ux-dialog');
+      box.setAttribute('role', 'dialog');
+      box.setAttribute('aria-modal', 'true');
+      box.setAttribute('aria-labelledby', 'rokbot-ux-experts-title');
+      const head = el('div', 'rokbot-ux-dialog__head');
+      const title = el('h2', 'rokbot-ux-dialog__title', text('expert.title'));
+      title.id = 'rokbot-ux-experts-title';
+      const close = el('button', 'rokbot-ux-icon-button');
+      close.type = 'button';
+      close.setAttribute('aria-label', text('experts.close'));
+      close.innerHTML = ICON_CLOSE;
+      close.addEventListener('click', closeExperts);
+      head.append(title, close);
+      const body = el('div', 'rokbot-ux-dialog__body');
+      box.append(head, body);
+      veil.append(box);
+      veil.addEventListener('mousedown', event => { if (event.target === veil) closeExperts(); });
+      veil.addEventListener('keydown', event => {
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeExperts(); return; }
+        if (event.key !== 'Tab') return;
+        // Keyboard focus stays inside the dialog.
+        const stops = [...box.querySelectorAll('button:not([disabled])')], first = stops[0], last = stops.at(-1);
+        if (event.shiftKey && doc.activeElement === first) { event.preventDefault(); last?.focus(); }
+        else if (!event.shiftKey && doc.activeElement === last) { event.preventDefault(); first?.focus(); }
+      });
+      layer(veil);
+      dialog = { veil, body, back, using: new Set(), failed: new Set(), requests: new Map() };
+      renderExperts();
+      close.focus();
+      void loadExperts().then(renderExperts);
+    }
+
+    // ---- what is drawn on the official interface ----
+
+    function relabel(node, label) {
+      if (!node) return;
+      setAttr(node, 'data-rokbot-ux-label', label);
+    }
+
+    function syncSwitches() {
+      const rootEl = doc.documentElement;
+      setAttr(rootEl, 'data-rokbot-ux-apps', iface.show.apps ? '1' : '0');
+      setAttr(rootEl, 'data-rokbot-ux-manage-apps', iface.show.manageApps ? '1' : '0');
+      setAttr(rootEl, 'data-rokbot-ux-groups', iface.show.groups ? '1' : '0');
+    }
+
+    function syncPlus() {
+      if (phone()) return;
+      for (const plus of doc.querySelectorAll(`.sand-agents-sidebar :is(${PLUS_SELECTOR})`)) {
+        setAttr(plus, 'data-rokbot-ux-plus', '');
+        setAttr(plus, 'aria-label', text('plus.label'));
+        setAttr(plus, 'aria-haspopup', plusChoice(iface, experts) === 'menu' ? 'menu' : null);
+        if (!plus.hasAttribute('aria-expanded') || !menu) setAttr(plus, 'aria-expanded', plusChoice(iface, experts) === 'menu' ? 'false' : null);
+      }
+      for (const tip of doc.querySelectorAll('[data-component="tooltip-popup"]')) relabel(leafWith(tip, OFFICIAL_PLUS_LABELS), text('plus.label'));
+      const sidebar = doc.querySelector('.sand-agents-sidebar');
+      if (sidebar?.getAttribute('aria-label') === 'Bot') setAttr(sidebar, 'aria-label', text('list.label'));
+      const list = sidebar?.querySelector('.sand-agents-list[aria-label]');
+      if (list && /Bot/.test(list.getAttribute('aria-label'))) setAttr(list, 'aria-label', text('list.label'));
+      relabel(sidebar?.querySelector('.sand-agents-empty'), text('list.empty'));
+    }
+
+    function syncRows() {
+      const byId = new Map((agents ?? []).map(agent => [agent.id, agent]));
+      for (const row of doc.querySelectorAll('.sand-agents-sidebar .sand-agent-item[data-agent-id]')) {
+        const agent = byId.get(row.getAttribute('data-agent-id'));
+        const avatar = row.querySelector('.sand-agent-item__avatar'), title = row.querySelector('.sand-agent-item__title'), body = row.querySelector('.sand-agent-item__body');
+        let dot = avatar?.querySelector(':scope > .rokbot-ux-dot'), badge = title?.querySelector(':scope > .rokbot-ux-badge'), preview = body?.querySelector(':scope > .rokbot-ux-preview');
+        if (!agent || agent.isGroup || phone()) {
+          dot?.remove(); badge?.remove(); preview?.remove();
+          setAttr(row, 'data-rokbot-ux-preview', null); setAttr(row, 'aria-description', null);
+          continue;
+        }
+        const item = items.get(agent.id);
+        const state = rowState(agent, item, Boolean(row.querySelector('[data-grok-state="working"], .sand-agent-item__activity')));
+        const learning = learningState(agent, now()) !== '';
+        if (avatar) {
+          if (!dot) { dot = el('span', 'rokbot-ux-dot'); dot.setAttribute('role', 'img'); avatar.appendChild(dot); }
+          if (dot.dataset.state !== state) { dot.dataset.state = state; dot.innerHTML = DOT[state]; }
+          setAttr(dot, 'aria-label', text(`status.${state}`));
+          setAttr(dot, 'title', text(`status.${state}`));
+        }
+        if (title) {
+          if (learning && !badge) { badge = el('span', 'rokbot-ux-badge'); title.appendChild(badge); }
+          if (!learning) badge?.remove(); else setText(badge, text('learning.badge'));
+        }
+        const words = previewOf(state, item, text);
+        if (body) {
+          if (words && !preview) { preview = el('span', 'rokbot-ux-preview'); body.appendChild(preview); }
+          if (!words) preview?.remove(); else { setText(preview, words); setAttr(preview, 'data-state', state); }
+        }
+        setAttr(row, 'data-rokbot-ux-preview', words && body ? '1' : null);
+        // The row is one button with its own label; this is what a screen reader adds to it.
+        setAttr(row, 'aria-description', [learning ? text('learning.badge') : '', words || text(`status.${state}`)].filter(Boolean).join('，'));
+      }
+    }
+
+    function currentAgent() {
+      const id = doc.querySelector('.sand-agents-sidebar .sand-agent-item[aria-current="page"]')?.getAttribute('data-agent-id') || getViewingAgentId() || '';
+      return (agents ?? []).find(agent => agent.id === id) ?? null;
+    }
+
+    function syncEmpty(main) {
+      const empty = Array.isArray(agents) && agents.length === 0 && !phone()
+        && !doc.querySelector('.sand-agents-sidebar .sand-agent-item[data-agent-id]');
+      setAttr(doc.documentElement, 'data-rokbot-ux-empty', empty && main ? '1' : null);
+      let card = doc.querySelector('.rokbot-ux-empty');
+      if (!empty || !main) { card?.remove(); return; }
+      if (card && card.parentElement !== main) { card.remove(); card = null; }
+      if (!card) {
+        card = el('div', 'rokbot-ux-empty');
+        const box = el('div', 'rokbot-ux-empty__card');
+        const mark = el('span', 'rokbot-ux-empty__mark');
+        mark.innerHTML = ICON_APPRENTICE.replace('width="18" height="18"', 'width="26" height="26"');
+        const action = el('button', 'rokbot-ux-button');
+        action.type = 'button'; action.dataset.kind = 'primary'; action.dataset.part = 'action';
+        action.addEventListener('click', () => void hire());
+        const expert = el('button', 'rokbot-ux-link');
+        expert.type = 'button'; expert.dataset.part = 'expert';
+        expert.addEventListener('click', () => openExperts(expert));
+        const error = el('p', 'rokbot-ux-empty__error');
+        error.setAttribute('role', 'alert'); error.dataset.part = 'error';
+        box.append(mark, el('h2', 'rokbot-ux-empty__title'), el('p', 'rokbot-ux-empty__body'), action, expert, error);
+        card.append(box);
+        main.appendChild(card);
+        void loadExperts();
+      }
+      setText(card.querySelector('.rokbot-ux-empty__title'), text('empty.title'));
+      setText(card.querySelector('.rokbot-ux-empty__body'), text('empty.body'));
+      const action = card.querySelector('[data-part="action"]'), expert = card.querySelector('[data-part="expert"]'), error = card.querySelector('[data-part="error"]');
+      setText(action, text(hiring ? 'hire.busy' : 'empty.action'));
+      if (action.disabled !== hiring) action.disabled = hiring;
+      setText(expert, text('empty.expert'));
+      const offerExpert = iface.show.experts && Array.isArray(experts) && experts.length > 0;
+      if (expert.hidden !== !offerExpert) expert.hidden = !offerExpert;
+      setText(error, hireError);
+      if (error.hidden !== !hireError) error.hidden = !hireError;
+    }
+
+    function syncHeader(main) {
+      const controls = main?.querySelector('.sand-chat-header__controls');
+      let words = main?.querySelector('.rokbot-ux-room');
+      const label = room === 'free' ? text('room.free') : room === 'queue' ? text('room.queue') : '';
+      if (!controls || !label || phone()) { words?.remove(); return; }
+      if (!words || words.parentElement !== controls) {
+        words?.remove();
+        words = el('span', 'rokbot-ux-room');
+        words.setAttribute('aria-live', 'polite');
+        controls.insertBefore(words, controls.firstChild);
+      }
+      setText(words, label);
+    }
+
+    function syncDown(main, agent) {
+      let card = main?.querySelector(':scope > .rokbot-ux-down');
+      const down = agent && !agent.isGroup && !phone() && rowState(agent, items.get(agent.id)) === 'down';
+      if (!main || !down) { card?.remove(); return; }
+      if (!card) {
+        card = el('div', 'rokbot-ux-down');
+        card.setAttribute('role', 'alert');
+        const dot = el('span', 'rokbot-ux-dot');
+        dot.dataset.state = 'down'; dot.innerHTML = DOT.down; dot.setAttribute('aria-hidden', 'true');
+        card.append(dot, el('span', 'rokbot-ux-down__text'));
+        main.appendChild(card);
+      }
+      setText(card.querySelector('.rokbot-ux-down__text'), iface.contact
+        ? text('down.card', { name: agent.name, contact: iface.contact }) : text('down.cardNoContact', { name: agent.name }));
+    }
+
+    function sendText(form, value) {
+      const input = form?.querySelector('[contenteditable="true"], textarea');
+      const assist = composer ?? globalThis.RokBotComposerAssist;
+      if (!input || typeof assist?.sendSuggestionText !== 'function') return false;
+      return assist.sendSuggestionText(form, input, value, doc);
+    }
+
+    function syncLearning(main, agent) {
+      const form = main?.querySelector('.sand-prompt-form');
+      let card = main?.querySelector('.rokbot-ux-learning');
+      const state = agent && !phone() ? learningState(agent, now()) : '';
+      if (!form?.parentElement || !state) { card?.remove(); return; }
+      const answered = spoke.has(agent.id) || Boolean(main.querySelector('.sand-virtual-transcript [data-role="user"]'));
+      const phase = state === 'stalled' ? 'stalled' : answered ? 'learning' : 'ask';
+      if (!card || card.parentElement !== form.parentElement) {
+        card?.remove();
+        card = el('div', 'rokbot-ux-learning');
+        card.setAttribute('role', 'status');
+        const bar = el('div', 'rokbot-ux-learning__bar');
+        bar.setAttribute('aria-hidden', 'true');
+        card.append(bar, el('p', 'rokbot-ux-learning__text'), el('div', 'rokbot-ux-learning__jobs'));
+        form.parentElement.insertBefore(card, form.parentElement.querySelector(':scope > .rokbot-suggestions') ?? form);
+        // The reserved space under the conversation follows the input area: stay at the last message.
+        const scroller = main.querySelector('.sand-virtual-transcript');
+        if (scroller && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 160) later(() => { scroller.scrollTop = scroller.scrollHeight; }, 60);
+      }
+      setAttr(card, 'data-phase', phase);
+      setAttr(card, 'data-agent', agent.id);
+      const bar = card.querySelector('.rokbot-ux-learning__bar'), jobs = card.querySelector('.rokbot-ux-learning__jobs');
+      if (bar.hidden !== (phase !== 'learning')) bar.hidden = phase !== 'learning';
+      setText(card.querySelector('.rokbot-ux-learning__text'), text(phase === 'ask' ? 'learning.ask' : phase === 'learning' ? 'learning.card' : 'learning.stalled'));
+      const wanted = phase === 'ask' ? iface.jobs : [];
+      if (jobs.dataset.signature !== wanted.join('\n')) {
+        jobs.dataset.signature = wanted.join('\n');
+        jobs.replaceChildren(...wanted.map(job => {
+          const chip = el('button', 'rokbot-ux-chip', job);
+          chip.type = 'button';
+          chip.addEventListener('click', () => {
+            const id = card.getAttribute('data-agent');
+            if (sendText(main.querySelector('.sand-prompt-form'), job)) { spoke.add(id); scheduleSync(); }
+          });
+          return chip;
+        }));
+      }
+      if (jobs.hidden !== (wanted.length === 0)) jobs.hidden = wanted.length === 0;
+    }
+
+    function syncDecisions(main) {
+      for (const form of main?.querySelectorAll('.sand-widget-wrap form') ?? []) {
+        const count = form.querySelectorAll(':scope > div > button').length;
+        setAttr(form, 'data-rokbot-ux-options', count === 2 ? '2' : count > 0 ? 'many' : null);
+      }
+      for (const button of main?.querySelectorAll('.sand-auto-review-approval-wrap .sand-kit-button[data-size="md"][data-variant="tertiary"]') ?? []) {
+        const label = button.querySelector('span');
+        if (label && (OFFICIAL_DENY_LABELS.has(label.textContent.trim()) || label.hasAttribute('data-rokbot-ux-label'))) {
+          relabel(label, text('decide.deny'));
+          setAttr(button, 'aria-label', text('decide.deny'));
+        }
+      }
+    }
+
+    function syncSettings() {
+      const sound = doc.querySelector('.sand-settings-layout #sand-setting-notification-sound-enabled');
+      let row = doc.querySelector('.rokbot-ux-notify');
+      if (!sound?.parentElement) { row?.remove(); return; }
+      if (notify === null) { void loadNotify(); return; }
+      if (!notify?.supported) { row?.remove(); return; }
+      if (!row || row.nextElementSibling !== sound) {
+        row?.remove();
+        row = el('div', `${sound.className} rokbot-ux-notify`);
+        const copy = el('div', sound.querySelector('.sand-settings-copy')?.className ?? 'sand-settings-copy');
+        const label = el('span', 'sand-kit-text');
+        label.id = 'rokbot-ux-notify-label';
+        for (const [name, value] of [['data-color', 'primary'], ['data-level', 'sm'], ['data-weight', 'regular']]) label.setAttribute(name, value);
+        const wrap = el('div');
+        wrap.append(label);
+        copy.append(wrap);
+        const control = el('div', sound.querySelector('.sand-settings-control')?.className ?? 'sand-settings-control');
+        const toggle = el('button', 'rokbot-ux-switch');
+        toggle.type = 'button';
+        toggle.setAttribute('role', 'switch');
+        toggle.setAttribute('aria-labelledby', 'rokbot-ux-notify-label');
+        toggle.addEventListener('click', async () => {
+          const want = !(notify?.desktop !== false);
+          toggle.disabled = true;
+          try { notify = await call('notify-set', { desktop: want }); } catch {}
+          toggle.disabled = false;
+          scheduleSync();
+        });
+        control.append(toggle);
+        row.append(copy, control);
+        sound.parentElement.insertBefore(row, sound);
+      }
+      setText(row.querySelector('#rokbot-ux-notify-label'), text('notify.label'));
+      setAttr(row.querySelector('[role="switch"]'), 'aria-checked', notify.desktop !== false ? 'true' : 'false');
+    }
+
+    let rowsSignature = '';
+    function sync() {
+      if (destroyed) return;
+      syncSwitches();
+      syncPlus();
+      // A member came, went or was renamed (its work was settled): ask the Host what it is now.
+      const signature = [...doc.querySelectorAll('.sand-agents-sidebar .sand-agent-item[data-agent-id]')]
+        .map(row => `${row.getAttribute('data-agent-id')}:${row.querySelector('.sand-agent-item__name')?.textContent ?? ''}`).join('|');
+      if (signature !== rowsSignature) { rowsSignature = signature; stateSoon(); }
+      syncRows();
+      const main = doc.querySelector('main.sand-chat');
+      const agent = currentAgent();
+      syncEmpty(main);
+      syncHeader(main);
+      syncDown(main, agent);
+      syncLearning(main, agent);
+      syncDecisions(main);
+      syncSettings();
+      if (dialog) renderExperts();
+    }
+
+    let syncTimer = null;
+    function scheduleSync() {
+      if (destroyed || syncTimer !== null) return;
+      syncTimer = later(() => { syncTimer = null; try { sync(); } catch {} }, 40);
+    }
+
+    // ---- wiring ----
+
+    const MO = win?.MutationObserver ?? globalThis.MutationObserver;
+    const observer = typeof MO === 'function' ? new MO(scheduleSync) : null;
+    observer?.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-current', 'data-grok-state', 'class', 'lang'] });
+    doc.addEventListener('click', onClickCapture, true);
+    const onVisible = () => { if (doc.visibilityState !== 'hidden') { void loadInterface(); void loadState(); void loadRoom(); void loadExperts(); } };
+    doc.addEventListener('visibilitychange', onVisible);
+    const stopProgress = typeof onProgress === 'function' ? onProgress(() => { stateSoon(); roomSoon(); }) : null;
+    const every = (fn, ms) => { const id = setInterval(() => { if (!destroyed && doc.visibilityState !== 'hidden') fn(); }, ms); id.unref?.(); return id; };
+    const intervals = [every(() => { void loadState(); void loadRoom(); }, 30_000), every(() => { void loadInterface(); void loadExperts(); }, 5 * 60_000)];
+
+    void loadInterface(); void loadState(); void loadRoom(); void loadExperts();
+    try { sync(); } catch {}
+
+    return {
+      refresh: () => Promise.all([loadInterface(), loadState(), loadRoom(), loadExperts()]).then(() => { try { sync(); } catch {} }),
+      hire,
+      openExperts: () => openExperts(null),
+      destroy() {
+        destroyed = true;
+        observer?.disconnect();
+        doc.removeEventListener('click', onClickCapture, true);
+        doc.removeEventListener('visibilitychange', onVisible);
+        try { stopProgress?.(); } catch {}
+        for (const id of intervals) clearInterval(id);
+        for (const id of timers) clearTimeout(id);
+        closeMenu(); closeExperts(); toastEl?.remove();
+        for (const node of doc.querySelectorAll('.rokbot-ux-dot, .rokbot-ux-badge, .rokbot-ux-preview, .rokbot-ux-room, .rokbot-ux-down, .rokbot-ux-learning, .rokbot-ux-empty, .rokbot-ux-notify')) node.remove();
+      },
+    };
+  }
+
+  return {
+    INTERFACE_DEFAULTS, BANNED_WORDS, TEXT, CACHE_KEY, LEARNING_WAIT_MS, LEARNING_SHOWN_MS, PLUS_SELECTOR,
+    normalizeInterface, isZh, textOf, learningState, rowState, previewOf, plusChoice, uuid,
+    installApprenticeUx,
+  };
+});

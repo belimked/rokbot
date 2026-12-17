@@ -1,0 +1,153 @@
+// The "apprentice" interface (mac/clients/desktop/apprentice-ux.cjs): reading the switches the Host
+// sends, telling apart learning / working / out of order, and the words people see.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+
+const require = createRequire(import.meta.url);
+const DESKTOP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../clients/desktop');
+const ux = require(path.join(DESKTOP, 'apprentice-ux.cjs'));
+const { INTERFACE_DEFAULTS, interfaceSettings } = await import('../../host/server/client-features.mjs');
+
+test('the built-in switches are the ones the Host sends when nothing is set', () => {
+  assert.deepEqual(ux.normalizeInterface(null), interfaceSettings(null));
+  assert.deepEqual(ux.INTERFACE_DEFAULTS, INTERFACE_DEFAULTS);
+  assert.deepEqual(ux.normalizeInterface(undefined).show, { apps: false, manageApps: false, groups: false, experts: true });
+});
+
+test('a broken interface table falls back part by part, never as a whole', () => {
+  for (const raw of [null, undefined, 'x', 7, [], [1, 2], { show: 'all' }]) {
+    const value = ux.normalizeInterface(raw);
+    assert.deepEqual(value.show, INTERFACE_DEFAULTS.show);
+    assert.deepEqual(value.jobs, [...INTERFACE_DEFAULTS.jobs]);
+    assert.equal(value.contact, '');
+    assert.deepEqual(value.text, {});
+  }
+  const value = ux.normalizeInterface({
+    show: { apps: true, groups: 'yes', experts: false, unknown: true },
+    jobs: ['  设计 ', '设计', '', 3, '一二三四五六七八九十一二三四', 'a', 'b', 'c', 'd', 'e'],
+    contact: ' 王经理  分机 8001 ',
+    text: { 'room.free': ' 有空 ', 'Bad Key': 'x', 'empty.title': '', 'room.queue': 5, ['x'.repeat(50)]: 'long key' },
+  });
+  assert.deepEqual(value.show, { apps: true, manageApps: false, groups: false, experts: false });
+  assert.deepEqual(value.jobs, ['设计', '一二三四五六七八九十一二', 'a', 'b', 'c', 'd']);
+  assert.equal(value.contact, '王经理 分机 8001');
+  assert.deepEqual(value.text, { 'room.free': '有空' });
+  assert.deepEqual(ux.normalizeInterface({ jobs: ['', '  '] }).jobs, [...INTERFACE_DEFAULTS.jobs], 'no job left: the defaults');
+  assert.equal(ux.normalizeInterface({ text: { 'room.free': 'x'.repeat(500) } }).text['room.free'].length, 120);
+});
+
+test('the client and the Host read the same table the same way', () => {
+  const samples = [{ show: { apps: true } }, { jobs: ['文员', 7, '文员'] }, { contact: 5 }, { text: { 'hire.title': '招人' } }];
+  for (const raw of samples) assert.deepEqual(ux.normalizeInterface(raw), interfaceSettings(raw));
+});
+
+test('no word of this interface is one people should not have to learn', () => {
+  for (const [language, table] of Object.entries(ux.TEXT)) {
+    for (const [key, value] of Object.entries(table)) {
+      for (const word of ux.BANNED_WORDS) {
+        assert.ok(!value.toLowerCase().includes(word.toLowerCase()), `${language} ${key}: "${value}" contains "${word}"`);
+      }
+    }
+  }
+  for (const word of ['插件', '连接器', 'MCP', 'Token', '技能', 'Host', 'Bot']) assert.ok(ux.BANNED_WORDS.includes(word));
+  assert.deepEqual(Object.keys(ux.TEXT.en).sort(), Object.keys(ux.TEXT.zh).sort(), 'both languages have every text');
+});
+
+test('text: the Host wording first, then the language, with values filled in', () => {
+  assert.equal(ux.textOf(null, true, 'room.free'), '还有空位');
+  assert.equal(ux.textOf(null, false, 'room.queue'), 'There is a queue');
+  assert.equal(ux.textOf({ text: { 'room.free': '可以直接交代' } }, true, 'room.free'), '可以直接交代');
+  assert.equal(ux.textOf(null, true, 'preview.working', { task: '新品海报' }), '正在做：新品海报');
+  assert.equal(ux.textOf(null, true, 'down.card', { name: '老张', contact: '王经理' }), '老张暂时用不了，请联系管理员：王经理');
+  assert.equal(ux.textOf(null, true, 'no.such.key'), '');
+  assert.equal(ux.isZh(''), true);
+  assert.equal(ux.isZh('zh-CN'), true);
+  assert.equal(ux.isZh('en-US'), false);
+});
+
+test('an apprentice is learning until its work is written down, and not for ever', () => {
+  const now = Date.parse('2026-12-17T10:00:00Z');
+  const fresh = { id: 'a', name: '新学徒', title: '', hasDuties: false, isGroup: false, createdAt: now - 60_000 };
+  assert.equal(ux.learningState(fresh, now), 'learning');
+  assert.equal(ux.learningState({ ...fresh, createdAt: now - ux.LEARNING_WAIT_MS }, now), 'stalled', 'after ten minutes the wait is no progress');
+  assert.equal(ux.learningState({ ...fresh, createdAt: now - ux.LEARNING_SHOWN_MS }, now), '', 'a day later it is not called learning');
+  assert.equal(ux.learningState({ ...fresh, hasDuties: true }, now), '', 'duties confirmed');
+  assert.equal(ux.learningState({ ...fresh, title: '平面设计师' }, now), '', 'created with a position');
+  assert.equal(ux.learningState({ ...fresh, isGroup: true }, now), '');
+  assert.equal(ux.learningState({ ...fresh, createdAt: 0 }, now), '', 'no creation time: not guessed');
+  assert.equal(ux.learningState(null, now), '');
+});
+
+test('the state of a member: working, out of order or free, and the line under its name', () => {
+  const text = (key, vars) => ux.textOf(null, true, key, vars);
+  assert.equal(ux.rowState({ isRunning: true }, null), 'working');
+  assert.equal(ux.rowState({}, { isRunning: true }), 'working');
+  assert.equal(ux.rowState({}, { activeProgress: { phase: 'working' } }), 'working');
+  assert.equal(ux.rowState({}, null, true), 'working', 'the official row shows it at work');
+  assert.equal(ux.rowState({}, { failure: { reason: 'auth' } }), 'down');
+  assert.equal(ux.rowState({ isRunning: true }, { failure: { reason: 'auth' } }), 'working', 'a turn going through is not out of order');
+  assert.equal(ux.rowState({}, { activeProgress: { phase: 'queued' } }), 'idle');
+  assert.equal(ux.rowState(null, null), 'idle');
+
+  assert.equal(ux.previewOf('working', { activeProgress: { task: '新品海报' } }, text), '正在做：新品海报');
+  assert.equal(ux.previewOf('working', { activeProgress: { task: '' } }, text), '', 'no name of the work: the official line stays');
+  assert.equal(ux.previewOf('working', { activeProgress: { task: '很'.repeat(80) } }, text).length, '正在做：'.length + 40);
+  assert.equal(ux.previewOf('down', null, text), '暂时用不了');
+  assert.equal(ux.previewOf('idle', { activeProgress: { task: 'x' } }, text), '');
+});
+
+test('"+" opens a menu only when there is a second thing to offer', () => {
+  const on = ux.normalizeInterface(null), off = ux.normalizeInterface({ show: { experts: false } });
+  assert.equal(ux.plusChoice(on, null), 'menu', 'not asked yet: offered, the dialog says if there is none');
+  assert.equal(ux.plusChoice(on, [{ id: 'x' }]), 'menu');
+  assert.equal(ux.plusChoice(on, []), 'hire');
+  assert.equal(ux.plusChoice(off, [{ id: 'x' }]), 'hire');
+});
+
+test('request ids are UUIDs, with or without crypto.randomUUID', () => {
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  assert.match(ux.uuid(), UUID);
+  assert.match(ux.uuid({ getRandomValues: bytes => bytes.fill(255) }), UUID);
+  assert.match(ux.uuid({}), UUID);
+});
+
+test('without a document or a way to ask, nothing is installed and nothing throws', () => {
+  for (const options of [{}, { document: {} }, { document: { querySelector: () => null } }]) {
+    const installed = ux.installApprenticeUx(options);
+    assert.equal(typeof installed.destroy, 'function');
+    installed.destroy();
+  }
+});
+
+test('the module also works as a plain browser script (the Web client)', () => {
+  const sandbox = {};
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(DESKTOP, 'apprentice-ux.cjs'), 'utf8'), sandbox);
+  assert.equal(typeof sandbox.RokBotApprenticeUx.installApprenticeUx, 'function');
+  assert.equal(sandbox.RokBotApprenticeUx.normalizeInterface(null).show.experts, true);
+});
+
+test('the desktop preload loads it, and the loader asks the main process on one channel', () => {
+  const preload = fs.readFileSync(path.join(DESKTOP, 'preload.cjs'), 'utf8');
+  assert.match(preload, /require\('\.\/apprentice-ux-loader\.cjs'\);/);
+  const loader = fs.readFileSync(path.join(DESKTOP, 'apprentice-ux-loader.cjs'), 'utf8');
+  assert.match(loader, /ipcRenderer\.invoke\('rokbot-local:ux'/);
+  const main = fs.readFileSync(path.join(DESKTOP, 'main.mjs'), 'utf8');
+  assert.match(main, /ipcMain\.handle\('rokbot-local:ux', \(event, payload\) => \{\s*if \(!trusted\(event, mainWindow\)\)/);
+});
+
+test('entries switched off are hidden by attributes on <html>, decision buttons keep a 44px target', () => {
+  // The CSS is in the module; these are the rules the switches and the design rely on.
+  const source = fs.readFileSync(path.join(DESKTOP, 'apprentice-ux.cjs'), 'utf8');
+  assert.match(source, /html\[data-rokbot-ux-apps="0"\] \.sand-agents-sidebar \[data-sidebar-marketplace\] \{ display: none !important; \}/);
+  assert.match(source, /html\[data-rokbot-ux-manage-apps="0"\] \.sand-plugins__installed-preview \{ display: none !important; \}/);
+  assert.match(source, /html\[data-rokbot-ux-groups="0"\] \.sand-agents-sidebar button\[data-rokbot-group-create\] \{ display: none !important; \}/);
+  assert.match(source, /\.rokbot-ux-button \{[^}]*height: 40px; margin: 2px 0;/);
+  assert.match(source, /\.sand-widget-wrap form\[data-rokbot-ux-options\] > div > button \{[^}]*height: 40px !important; margin: 2px 0 !important;/);
+  assert.match(source, /\.rokbot-ux-menu__item \{[^}]*min-height: 56px;/);
+});

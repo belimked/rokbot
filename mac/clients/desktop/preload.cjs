@@ -1,6 +1,7 @@
 require('./workspace-keys.cjs');
 require('./suggestions-composer.cjs');
 require('./group-create-loader.cjs');
+require('./apprentice-ux-loader.cjs');
 require('./settings-nav-loader.cjs');
 require('./bot-profile-loader.cjs');
 require('./tasks-proactive-loader.cjs');

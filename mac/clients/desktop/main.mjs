@@ -24,6 +24,7 @@ import { externalHttpUrl } from './external-url.mjs';
 import { installExternalLinks } from './external-links.mjs';
 import { CANVAS_SCHEME, canvasAppId, createCanvasBridge } from './canvas-bridge.mjs';
 import { createFeatureBridge, parseFeatureFrameUrl } from './feature-bridge.mjs';
+import { createUxBridge } from './ux-bridge.mjs';
 import { HTML_PREVIEW_SCHEME, createHtmlPreview } from './html-preview.mjs';
 import { auth, boot, theme, language, experiments, createLocalServices, desktopEdges, localFailureFor, probeLocalMethod } from './local-services.mjs';
 import { createModelBridge } from './model-bridge.mjs';
@@ -175,6 +176,13 @@ const canvasBridge = createCanvasBridge({ getConfig: () => config, openExternal:
 // sandboxed frames over the same scheme.
 const featureBridge = createFeatureBridge({ getConfig: () => config,
   request: (...args) => { if (!gateway) throw new Error(localText('未连接 Host。', 'Not connected to a Host.')); return gateway.request(...args); } });
+// The "apprentice" interface of the list and chat (apprentice-ux.cjs) asks the Host through here.
+const uxBridge = createUxBridge({
+  request: (...args) => { if (!gateway) throw new Error(localText('还没有连上。', 'Not connected.')); return gateway.request(...args); },
+  command: (...args) => { if (!gateway) throw new Error(localText('还没有连上。', 'Not connected.')); return gateway.command(...args); },
+  openAgent: id => openAgent(id),
+  notifications: () => notifications,
+});
 // HTML attachment previews read through the current gateway (draft attachments from the staging folder).
 let stagedAttachments = null;
 const htmlPreview = createHtmlPreview({ getCommand: () => gateway?.command, getWithStaged: () => stagedAttachments, text: localText });
@@ -737,6 +745,10 @@ ipcMain.on('rokbot-local:suggestions-cancel', (event, requestId) => {
   if (!trusted(event, mainWindow) || typeof requestId !== 'string') return;
   suggestionCalls.get(requestId)?.abort();
   suggestionCalls.delete(requestId);
+});
+ipcMain.handle('rokbot-local:ux', (event, payload) => {
+  if (!trusted(event, mainWindow)) throw new Error('Unexpected renderer');
+  return uxBridge.handle(payload ?? {});
 });
 ipcMain.handle('rokbot-local:group-list-agents', async event => {
   if (!trusted(event, mainWindow) || !gateway) throw new Error('Unexpected renderer');
