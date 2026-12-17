@@ -101,11 +101,11 @@ test('the state of a member: working, out of order or free, and the line under i
   assert.equal(ux.previewOf('idle', { activeProgress: { task: 'x' } }, text), '');
 });
 
-test('"+" opens a menu only when there is a second thing to offer', () => {
+test('"+" opens the menu whenever "Ask an expert" is on', () => {
   const on = ux.normalizeInterface(null), off = ux.normalizeInterface({ show: { experts: false } });
   assert.equal(ux.plusChoice(on, null), 'menu', 'not asked yet: offered, the dialog says if there is none');
   assert.equal(ux.plusChoice(on, [{ id: 'x' }]), 'menu');
-  assert.equal(ux.plusChoice(on, []), 'hire');
+  assert.equal(ux.plusChoice(on, []), 'menu', 'no expert set up: the menu stays, the dialog says there is none');
   assert.equal(ux.plusChoice(off, [{ id: 'x' }]), 'hire');
 });
 

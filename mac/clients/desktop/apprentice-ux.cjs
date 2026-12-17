@@ -178,9 +178,9 @@
     return task ? text('preview.working', { task }) : '';
   }
 
-  /** "+" opens the two-item menu only when there is a second item to offer. */
+  /** "+" always opens the two-item menu while "Ask an expert" is switched on; with no expert set up, its dialog says so. */
   function plusChoice(iface, experts) {
-    return iface?.show?.experts === true && (experts === null || (Array.isArray(experts) && experts.length > 0)) ? 'menu' : 'hire';
+    return iface?.show?.experts === true ? 'menu' : 'hire';
   }
 
   // The official approval card: its heading, and the question of the two kinds that say nothing the
