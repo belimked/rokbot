@@ -11,6 +11,8 @@ const ENTRIES = [
   ['apps', '连接应用', '左下角的入口和它打开的面板'],
   ['manageApps', '管理已安装的应用', '用户可以查看、增删自己用的应用和技能'],
   ['groups', '群组', '名单上方的建群按钮'],
+  ['cost', '本月已花', '左下角头像上方一行「本月已花 ¥…」，点开是费用明细；Host 数据目录里有 usage-prices.json 才显示'],
+  ['fullSettings', '完整设置页', '所有用户都看到完整的设置页；关着时只有管理员看到，其他人只看到几项常用设置'],
 ];
 const words = value => value?.[String(locale).startsWith('zh') ? 'zh' : 'en'] ?? '';
 

@@ -544,3 +544,52 @@ export async function usageExport(directory, options = {}) {
       csv: usageCsv(items, zone, { priced: Boolean(priced) }) };
   });
 }
+
+// ---------------------------------------------------------------------------------- cost only
+
+const COST_MEMBERS = 20;
+const money = value => Math.round(value * 1e6) / 1e6;
+const firstOfMonth = date => `${date.slice(0, 8)}01`;
+
+/**
+ * What was spent, in money only (GET /local/usage/cost): today, the last 7 and 30 days, this
+ * month and the month before, and this month per member, priced like the report (rowCost(),
+ * the same `prices`). No tokens, models or request counts. Without prices every cost is null;
+ * `partial` says a row of the time read had a model without a price, so the amounts are short.
+ * `rowFilter` keeps the rows a member may see; `names.agents` names the members.
+ */
+export async function usageCost(directory, { timeZone = 'UTC', now = new Date(), prices, names, rowFilter = null } = {}) {
+  const zone = new Intl.DateTimeFormat('en-CA', { timeZone }).resolvedOptions().timeZone;
+  const today = localDate(now, zone), month = firstOfMonth(today);
+  const lastMonth = { from: firstOfMonth(shiftDate(month, -1)), to: shiftDate(month, -1) };
+  const last7 = shiftDate(today, -6), last30 = shiftDate(today, -29);
+  const priced = prices && Object.keys(prices).length ? prices : null;
+  const currency = priced && typeof priced.currency === 'string' && /^[A-Z]{3}$/.test(priced.currency) ? priced.currency : null;
+  const sums = { today: 0, last7: 0, last30: 0, month: 0, lastMonth: 0 }, members = new Map();
+  let partial = false;
+  if (priced) {
+    const from = lastMonth.from < last30 ? lastMonth.from : last30;
+    for (const { row, date } of await rangeRows(directory, zone, from, today)) {
+      if (rowFilter && !rowFilter(row)) continue;
+      const cost = rowCost(row, priced);
+      if (cost === null) { if (counted(row.total) > 0 || counted(row.input) > 0 || counted(row.output) > 0) partial = true; continue; }
+      if (date === today) sums.today += cost;
+      if (date >= last7) sums.last7 += cost;
+      if (date >= last30) sums.last30 += cost;
+      if (date >= month) {
+        sums.month += cost;
+        if (row.agentId) members.set(row.agentId, (members.get(row.agentId) ?? 0) + cost);
+      }
+      if (date >= lastMonth.from && date <= lastMonth.to) sums.lastMonth += cost;
+    }
+  }
+  const label = labelsFrom(names).agent;
+  const amount = key => priced ? money(sums[key]) : null;
+  return {
+    version: 1, timeZone: zone, date: today, priced: Boolean(priced), currency, partial,
+    today: { cost: amount('today') }, last7: { cost: amount('last7') }, last30: { cost: amount('last30') },
+    month: { from: month, to: today, cost: amount('month') }, lastMonth: { ...lastMonth, cost: amount('lastMonth') },
+    members: [...members].filter(([, cost]) => cost > 0).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, COST_MEMBERS)
+      .map(([id, cost]) => { const name = label(id); return { id, name: name === id ? null : String(name).slice(0, 120), cost: money(cost) }; }),
+  };
+}

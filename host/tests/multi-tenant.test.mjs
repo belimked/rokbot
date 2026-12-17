@@ -327,6 +327,8 @@ test("HTTP server enforces multi-tenant isolation, refuses members at the consol
       JSON.stringify({ id: "u2", at: new Date().toISOString(), model: "gpt-test", agentId: AGENT_B, input: 10, output: 5, total: 15, status: "ok" }),
     ].join("\n") + "\n",
   );
+  // A price of 1e6 per million tokens makes the cost of a row its token count.
+  await writeFile(join(dataDir, "usage-prices.json"), JSON.stringify({ currency: "CNY", "gpt-test": { input: 1e6, output: 1e6 } }));
 
   const server = await createSelfHostServer({
     dataDir,
@@ -588,6 +590,11 @@ test("HTTP server enforces multi-tenant isolation, refuses members at the consol
   const usageBob = await devCall("/local/usage", bobDev.token, { method: "GET" });
   assert.equal(usageBob.json.total, 15);
   assert.equal((await devCall(`/local/usage/report?agent=${AGENT_A}`, bobDev.token, { method: "GET" })).status, 404);
+  // The money-only view counts their own Bots too, and names no one else's.
+  const costBob = await devCall("/local/usage/cost?timeZone=UTC", bobDev.token, { method: "GET" });
+  assert.equal(costBob.status, 200);
+  assert.equal(costBob.json.today.cost, 15);
+  assert.deepEqual(costBob.json.members.map((m) => m.id), [AGENT_B]);
 
   // Canvas & App Intents & Devices isolation.
   assert.equal((await devCall(`/local/canvases?agentId=${AGENT_A}`, bobDev.token, { method: "GET" })).status, 404);

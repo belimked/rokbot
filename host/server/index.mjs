@@ -64,7 +64,7 @@ import { adminExtensions } from './admin-extensions.mjs';
 import { recentRouting, removeRoutingForAgents } from '../runtime/routing-log.mjs';
 import { removeUsageForAgents, usageSummary, USAGE_PERIODS } from "../runtime/usage-ledger.mjs";
 import { removeAgentsFromSearchIndex } from '../runtime/content-search.mjs';
-import { usageExport, usageReport, UsageReportError } from "../runtime/usage-report.mjs";
+import { usageCost, usageExport, usageReport, UsageReportError } from "../runtime/usage-report.mjs";
 import { Profile } from "./profile.mjs";
 import { Library, validateAgentId } from "./library.mjs";
 import { deleteAgentsWithLibrary } from "./host-api.mjs";
@@ -841,6 +841,15 @@ export async function createSelfHostServer(options = {}) {
       if (error instanceof UsageReportError) throw new HttpError(400, error.message);
       throw error;
     }
+  };
+  // Money only (GET /local/usage/cost, host/runtime/usage-report.mjs usageCost()): what the clients
+  // show to people who should not see tokens or models. Priced like the report.
+  const usageCostFor = async (url, { userId = null, isAdmin = true } = {}) => {
+    const timeZone = url.searchParams.get('timeZone') || process.env.TZ || 'UTC';
+    try { new Intl.DateTimeFormat('en', { timeZone }).format(); }
+    catch { throw new HttpError(400, 'Invalid time zone'); }
+    return usageCost(join(dataDir, 'usage'), { timeZone, names: await usageNames(userId, isAdmin), prices: await usagePrices(),
+      rowFilter: usageFilterFor(userId, isAdmin) });
   };
   const sockets = new Set();
   function device(request, web = false) {
@@ -2719,6 +2728,10 @@ export async function createSelfHostServer(options = {}) {
     if (request.method === "GET" && path === "/local/usage") {
       const found = device(request, web);
       return sendJson(response, 200, await usage(url, { userId: found.userId, isAdmin: found.role === "admin" }));
+    }
+    if (request.method === "GET" && path === "/local/usage/cost") {
+      const found = device(request, web);
+      return sendJson(response, 200, await usageCostFor(url, { userId: found.userId, isAdmin: found.role === "admin" }));
     }
     if (request.method === "GET" && path === "/local/usage/report") {
       const found = device(request, web);

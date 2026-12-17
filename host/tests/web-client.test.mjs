@@ -566,7 +566,7 @@ test('Host routes: sign-in, cookie API, sign-out, VNC bridge and admin upload', 
   assert.equal((await agents({ ...json, origin: webOrigin })).status, 200);
   assert.equal((await agents(json, call)).status, 401, 'the main listener ignores the web client cookie');
   // The apprentice interface of the web client: its switches, whether there is room, and the experts.
-  for (const path of ['/local/features', '/local/run-limit', '/local/experts']) {
+  for (const path of ['/local/features', '/local/run-limit', '/local/experts', '/local/usage/cost?timeZone=Asia/Shanghai']) {
     const reply = await web(path, { cookie: browser, headers: { 'x-rokbot-web': '1' } });
     assert.equal(reply.status, 200, path);
     await reply.arrayBuffer();

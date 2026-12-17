@@ -46,12 +46,16 @@ const USER_LIMIT = 500;
 export const INTERFACE_DEFAULTS = Object.freeze({
   version: 1,
   // apps: the "Connect apps" entry and its panel; manageApps: the page that lists what is installed;
-  // groups: the group button of the list; experts: "Ask an expert" in the "+" menu.
-  show: Object.freeze({ apps: false, manageApps: false, groups: false, experts: true }),
+  // groups: the group button of the list; experts: "Ask an expert" in the "+" menu; cost: the
+  // "spent this month" line above the account button; fullSettings: every user sees the whole
+  // settings page, not only administrators (docs/client-ux-v2.md section 14).
+  show: Object.freeze({ apps: false, manageApps: false, groups: false, experts: true, cost: true, fullSettings: false }),
   jobs: Object.freeze(['平面设计师', '文员', '跟单', '出图']),
   contact: '',
   text: Object.freeze({}),
 });
+// The switches a save must carry; the ones added later keep their stored value when left out.
+const REQUIRED_SHOW = ['apps', 'manageApps', 'groups', 'experts'];
 const JOB_LIMIT = 6, JOB_LENGTH = 12, CONTACT_LENGTH = 60, TEXT_LIMIT = 60, TEXT_LENGTH = 120;
 const TEXT_KEY = /^[a-z][A-Za-z0-9.]{0,40}$/;
 const line = (value, limit) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, limit) : '';
@@ -141,7 +145,8 @@ export class ClientFeatures {
   /** The administrator's form: every switch must be a yes or no, lists and texts within their limits. */
   async saveInterface(input) {
     check(input && typeof input === 'object' && !Array.isArray(input), 400, '设置无效');
-    check(input.show && typeof input.show === 'object' && Object.keys(INTERFACE_DEFAULTS.show).every(key => typeof input.show[key] === 'boolean'), 400, '请为每个入口选择显示或隐藏');
+    check(input.show && typeof input.show === 'object' && REQUIRED_SHOW.every(key => typeof input.show[key] === 'boolean')
+      && Object.keys(INTERFACE_DEFAULTS.show).every(key => input.show[key] === undefined || typeof input.show[key] === 'boolean'), 400, '请为每个入口选择显示或隐藏');
     check(input.jobs === undefined || Array.isArray(input.jobs) && input.jobs.length <= 50 && input.jobs.every(job => typeof job === 'string'), 400, '岗位示例无效');
     check(input.jobs === undefined || input.jobs.filter(job => job.trim()).length <= JOB_LIMIT, 400, `岗位示例最多 ${JOB_LIMIT} 个`);
     check(input.jobs === undefined || input.jobs.every(job => job.trim().length <= JOB_LENGTH), 400, `每个岗位示例最多 ${JOB_LENGTH} 个字`);
@@ -150,7 +155,7 @@ export class ClientFeatures {
       && Object.entries(input.text).every(([key, value]) => TEXT_KEY.test(key) && typeof value === 'string' && value.length <= TEXT_LENGTH)
       && Object.keys(input.text).length <= TEXT_LIMIT, 400, '界面文字无效');
     // The form does not send the wording; saving it keeps what the file has.
-    const settings = interfaceSettings({ ...input, text: input.text ?? this.store.value.interface?.text });
+    const settings = interfaceSettings({ ...input, show: { ...this.interface().show, ...input.show }, text: input.text ?? this.store.value.interface?.text });
     await this.store.mutate(state => { state.interface = settings; });
     return this.overview();
   }
