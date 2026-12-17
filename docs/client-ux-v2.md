@@ -10,9 +10,9 @@
 
 | 层 | 文件 | 做什么 |
 | --- | --- | --- |
-| Host | `host/server/client-features.mjs`（界面开关表）、`host/server/experts.mjs`（专家）、`host/runtime/expert-clone.mjs`（克隆）、`host/server/run-limit.mjs`（空位） | 下发开关与文案；管理页配置；从已有的克隆出新的；告诉客户端「有空位／要排队」 |
+| Host | `host/server/client-features.mjs`（界面开关表）、`host/server/experts.mjs`（专家）、`host/runtime/expert-recipe.mjs`（读出可克隆的部分）、`host/server/run-limit.mjs`（空位） | 下发开关与文案；管理页配置；从已有的克隆出新的；告诉客户端「有空位／要排队」 |
 | 客户端主进程 | `mac/clients/desktop/ux-bridge.mjs`、`main.mjs`、`preload.cjs`、`notifications.mjs` | 把上面几个接口转给界面；系统通知的开关 |
-| 客户端界面 | `mac/clients/desktop/apprentice-ux.cjs`（桌面由 `apprentice-ux-loader.cjs` 装入，Web 由 `web/client/bridge.js` 装入）、`workspace.css` | 「＋」菜单、名单状态、顶栏、空状态、等待卡、正式按钮、专家列表、入口显隐、换词 |
+| 客户端界面 | `mac/clients/desktop/apprentice-ux.cjs`（桌面由 `apprentice-ux-loader.cjs` 装入，Web 由 `web/client/bridge.js` 装入；样式也在这个模块里） | 「＋」菜单、名单状态、顶栏、空状态、等待卡、正式按钮、专家列表、入口显隐、换词 |
 
 **界面层不改 recipe。** 仓库里已有两种改界面的方式：recipe 锚点补丁（办公室、画布）和预加载层的界面模块（`group-create.cjs`、`tasks-proactive.cjs`、`composer-assist.cjs`、`bot-profile.cjs`）。首批全部用后一种，理由：
 
@@ -70,10 +70,10 @@
 
 ### 2.4 入口显隐怎么做
 
-`apprentice-ux.cjs` 把开关写成 `<html>` 上的属性（`data-rokbot-ux-apps="0"` 等），`workspace.css` 按属性隐藏：
+`apprentice-ux.cjs` 把开关写成 `<html>` 上的属性（`data-rokbot-ux-apps="0"` 等），模块自带的样式按属性隐藏：
 
-- `apps=0`：`[data-sidebar-footer]` 里的连接应用胶囊；
-- `manageApps=0`：打开「管理插件和技能」的菜单项与入口按钮；
+- `apps=0`：左栏的连接应用胶囊（`.sand-agents-sidebar [data-sidebar-marketplace]`）；
+- `manageApps=0`：市场页上通往「管理插件和技能」页的入口卡（`.sand-plugins__installed-preview`；1.7.0 里那一页只从这里进）；
 - `groups=0`：`[data-rokbot-group-create]`（我们自己加的双人按钮）。
 
 只是不显示，不是权限拦截（方案原话）。
@@ -109,7 +109,7 @@ Host 侧完全复用现有逻辑：没有岗位和职责的新成员，`local-on
 
 ### 4.2 「学习中」
 
-判定（纯函数 `isLearning(agent)`，有单测）：不是群、`description` 为空。用户确认职责、`UpdateProfile` 写入后自然结束，不需要另存状态，换电脑也一致。
+判定（纯函数 `learningState(agent, now)`，有单测）：不是群、岗位和职责都为空、创建不到 24 小时。用户确认职责、`UpdateProfile` 写入后自然结束，不需要另存状态，换电脑也一致。24 小时的上限是为了不把早就建好、只是没写岗位的老成员标成「学习中」；创建 10 分钟后还没定下来，等待卡改写（见第 12 节第 2 条）。
 
 - 名单行：名字后加「学习中」小标（主12、主13）。新建后名单由官方事件流立刻多出一行，名字是「新学徒」，所以左栏马上出现「新学徒 · 学习中」；
 - 对话里：输入框上方放等待卡，不定进度条 + 「正在了解这份工作，学完会告诉你。你可以先把第一件活写下来。」`role="status"`，`prefers-reduced-motion` 下进度条不动；
@@ -154,7 +154,7 @@ Host 侧完全复用现有逻辑：没有岗位和职责的新成员，`local-on
 
 ### 5.3 克隆带什么、不带什么
 
-运行时新增 `rokbot.experts.clone`（`host/runtime/expert-clone.mjs`），在 Host 进程里直接从源成员读出 recipe：
+运行时新增 `rokbot.experts.recipe`（`host/runtime/expert-recipe.mjs`），在 Host 进程里直接从源成员读出 recipe：
 
 | 带 | 来源 |
 | --- | --- |
@@ -209,9 +209,9 @@ Host 侧完全复用现有逻辑：没有岗位和职责的新成员，`local-on
 
 官方对话里需要用户拍板的卡（授权、选项确认）本来就有自己的按钮，只是做成了和建议回复一样的小胶囊。首批只改样式，不改行为：
 
-- 作用范围：对话里等待用户回答的卡内的按钮（`.sand-virtual-transcript` 里带 `awaiting`／widget 选项的那一组；具体选择器在实现时对着 1.7.0 界面核定，写进 `workspace.css` 的注释）；
+- 作用范围（1.7.0 核定，选择器写在 `apprentice-ux.cjs` 样式的注释里）：带选项的问题卡 `.sand-widget-wrap form > div > button`，授权卡 `.sand-auto-review-approval-wrap .sand-kit-button[data-size="md"]`。官方原子类带 ID 级优先级（`:not(#\#)`），这几条规则只能用 `!important`；授权卡的「拒绝」改叫「先不要」；
 - 规格：高 40px（视觉 ≥ 36px），上下各留 2px 外边距使点击区 ≥ 44px；最小宽 88px；圆角 10px；第一个是主按钮（实底，`--sand-bg-inverse` / `--sand-text-inverse`，对比度 ≥ 4.5:1），其余是次按钮（描边）；焦点圈 2px；
-- 一行最多一主一次：超过两个选项时全部用次按钮样式竖排（方案的「一主一次」只在两选一时成立，三个以上不硬凑主按钮）；
+- 一行最多一主一次：超过两个选项时全部用次按钮样式竖排（方案的「一主一次」只在两选一时成立，三个以上不硬凑主按钮）；两选一时隐藏 A/B 键帽，键盘快捷键仍由官方处理；
 - 没有关闭按钮；
 - 输入框上方的建议回复（`composer-assist.cjs` 的 `.rokbot-suggestions`）保持小胶囊不变；
 - 输入框占位字颜色加深到 `--sand-text-secondary`（≥ 4.5:1）。
@@ -225,7 +225,7 @@ Host 侧完全复用现有逻辑：没有岗位和职责的新成员，`local-on
 首批补的是用户自己的总开关：
 
 - `notifications.json` 的 `preferences` 加 `desktop`（默认 `true`）；关掉后不发系统通知，也不响提示音；
-- 位置：**设置 → 通用 → 通知**，和现有的提示音开关放在一起，文案「有结果或需要你回答时，在电脑右下角提醒」。理由：①它是「这台电脑要不要打扰我」，是设备上的偏好，不是某个学徒的属性，所以不放名片页（名片页的通知开关方案里本来就要删）；②通用页已经有提示音，用户找「提醒」会先来这里；③默认开，绝大多数人不需要找到它，所以不占主界面位置；
+- 位置：**设置 → 通用 → 通知**，和现有的提示音开关放在一起，文案「干完活或需要你回答时，在屏幕角落弹出提醒」（同一份代码也用在 macOS，不写「右下角」）。理由：①它是「这台电脑要不要打扰我」，是设备上的偏好，不是某个学徒的属性，所以不放名片页（名片页的通知开关方案里本来就要删）；②通用页已经有提示音，用户找「提醒」会先来这里；③默认开，绝大多数人不需要找到它，所以不占主界面位置；
 - 实现：界面模块在通用页的提示音那一节前面插一行开关（同 `tasks-proactive.cjs` 往设置页插行的做法），经 `rokbot-local:ux`（`action: 'notify-get' | 'notify-set'`）读写。
 
 ## 10. 客户端与主进程之间
@@ -241,7 +241,9 @@ Host 侧完全复用现有逻辑：没有岗位和职责的新成员，`local-on
 | `hire` | `createAgent`，成功后 `openAgent` |
 | `notify-get` / `notify-set` | `notifications.getPreferences` / `setPreferences` |
 
-`ux-bridge.mjs` 是纯逻辑（注入 `request`、`command`、`openAgent`），有单测。Web 端 `bridge.js` 用同样的函数名直接走 `gateway`。
+`ux-bridge.mjs` 是纯逻辑（注入 `request`、`command`、`openAgent`），有单测。Web 端 `bridge.js` 用同一个 `createUxBridge` 直接走 `gateway`（没有系统通知开关，`notify-get` 回 `supported: false`）；Web 自己的监听只放行白名单里的路径（`host/server/web-routes.mjs` 的 `WEB_DEVICE_PATHS`），`/local/features`、`/local/run-limit`、`/local/experts`、`/local/experts/<id>/use` 已加进去。
+
+菜单、专家对话框和提示条在浏览器支持时以 `popover="manual"` 放进顶层，否则官方自己的顶层提示（如「尚未配置对话模型」）会盖住它们。
 
 ## 11. 没做的和要定的
 
@@ -251,6 +253,7 @@ Host 侧完全复用现有逻辑：没有岗位和职责的新成员，`local-on
 | 交付物卡〔可以〕〔要改〕的卡本身 | 只备好按钮样式 | 运行时没有交付事件，不造假卡 |
 | 六种卡统一骨架 | 只做按钮分级 | 其余四种卡（我会做的事、守则、任务状态、交付物）运行时还不存在 |
 | 办公室里的「添加」弹窗 | 不动 | 办公室自己的功能；要不要也改成「招学徒」请定 |
+| 手机布局（Web 窄屏、`html.rokbot-phone`） | 不接管 | 手机的名单和「＋」是另一套布局，首批只做桌面宽屏；入口显隐仍生效 |
 | 名片页、设置页、账户菜单、市场卡片、群组弹窗改词 | 第二批 | 范围约定 |
 | 文案覆盖的管理表单 | 不做 | 方案原话：首版用服务端配置改 |
 
@@ -264,7 +267,8 @@ Host 侧完全复用现有逻辑：没有岗位和职责的新成员，`local-on
 
 ## 13. 测试
 
-- Host：`host/tests/client-interface.test.mjs`（开关表默认、保存、校验、回退）、`experts.test.mjs`（配置校验、列表不泄露源 id、克隆 recipe 不含对话和凭据、同一 requestId 不重复建）、`run-limit` 的 `room` 计算；
-- 客户端：`mac/tests/apprentice-ux.test.mjs`（`normalizeInterface` 各种坏输入、`isLearning`、状态判定、禁用词）、`desktop-ux-bridge.test.mjs`；
+- Host：`host/tests/client-features.test.mjs`（开关表默认、保存、校验、回退）、`experts.test.mjs`（配置校验、列表不泄露源 id、克隆 recipe 不含对话和凭据、同一 requestId 不重复建）、`run-limit` 的 `room` 计算、`web-client.test.mjs`（Web 监听放行这三个接口）；
+- 客户端：`mac/tests/apprentice-ux.test.mjs`（`normalizeInterface` 各种坏输入且与 Host 的读法一致、`learningState`、状态判定、禁用词）、`desktop-ux-bridge.test.mjs`、`desktop-notifications.test.mjs`（开关与通知标题）；
+- 界面：`web/tests/fixture-host.mjs` + Playwright 走一遍名单状态、「＋」菜单（含键盘）、请专家、招学徒、空状态和决定按钮的尺寸，截图不入库；
 - Web：`web/tests/web-apprentice-ux.test.mjs`（模块随包发布并被装入）；
 - 回归：`ci/check-inputs.mjs`、`ci/*.test.mjs`、`host/tests`、windows／mac／web 现有测试，与 b9862ef 对比只看新增失败；`build.mjs --check` 确认 recipe 未变。
