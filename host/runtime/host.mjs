@@ -25,6 +25,7 @@ import { createListArrangement, withListArrangement, subscribeWithListArrangemen
 import { subscribeVoiceCallStream, withLocalVoiceCall } from './local-voice-call.mjs';
 import { askForDuties, installLocalOnboarding, withLocalOnboarding } from './local-onboarding.mjs';
 import { rememberLearned } from './learning-memory.mjs';
+import { expertRecipe } from './expert-recipe.mjs';
 import { withSearchAnswer } from './search-answer.mjs';
 import { installVaultHostBoundaries, legacyVaultBoxPolicy, protectHostLog, vaultCardClient } from './vault-host.mjs';
 
@@ -269,6 +270,7 @@ try {
     }
     if (args?.action === 'rokbot.learning.remember') return rememberLearned(host, args);
     if (args?.action === 'rokbot.learning.ask-duties') return askForDuties(host, args);
+    if (args?.action === 'rokbot.experts.recipe') return expertRecipe(host, args);
     if (args?.action === 'rokbot.run-limit.status') return host.transcript?.rokbotRunLimit?.status?.() ?? null;
     if (args?.action === 'rokbot.run-limit.reload') {
       host.transcript?.rokbotRunLimit?.reload?.();

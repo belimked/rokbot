@@ -6,7 +6,7 @@ import { Readable } from 'node:stream';
 import test from 'node:test';
 import { createRunLimiter, installRunLimit, normalizeRunLimit, DEFAULT_RUN_LIMIT } from '../runtime/run-limit.mjs';
 import { computeActiveProgress } from '../runtime/task-progress.mjs';
-import { createRunLimitApi } from '../server/run-limit.mjs';
+import { createRunLimitApi, roomOf } from '../server/run-limit.mjs';
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 5));
 /** A task that ends when told to, and notes when it began. */
@@ -123,5 +123,22 @@ test('administrators read and change the limit; the running Host is told', async
     assert.ok(calls.includes('rokbot.run-limit.reload'));
     assert.equal(JSON.parse(await readFile(join(dataDir, 'run-limit.json'), 'utf8')).limit, 3);
     for (const limit of [0, 101, 1.5, 'x']) await assert.rejects(request('PUT', { limit }), /1–100/);
+  } finally { await rm(dataDir, { recursive: true, force: true }); }
+});
+
+test('users are told whether there is room, never how many', async () => {
+  assert.equal(roomOf({ enabled: false, limit: 1 }, { running: 9, queue: [{}] }), 'free');
+  assert.equal(roomOf({ enabled: true, limit: 4 }, { running: 3, queue: [] }), 'free');
+  assert.equal(roomOf({ enabled: true, limit: 4 }, { running: 4, queue: [] }), 'queue');
+  assert.equal(roomOf({ enabled: true, limit: 4 }, { running: 1, queue: [{ agentId: 'a' }] }), 'queue');
+  assert.equal(roomOf({ enabled: true, limit: 4 }, null), 'unknown');
+  assert.equal(roomOf({ enabled: true, limit: 4 }, { running: null }), 'unknown');
+  const dataDir = await mkdtemp(join(tmpdir(), 'run-limit-'));
+  try {
+    await writeFile(join(dataDir, 'run-limit.json'), '{"version":1,"enabled":true,"limit":2}');
+    const full = createRunLimitApi({ dataDir, hostCall: async () => ({ running: 2, queue: [] }) });
+    assert.deepEqual(await full.room(), { room: 'queue' });
+    const down = createRunLimitApi({ dataDir, hostCall: async () => { throw new Error('down'); } });
+    assert.deepEqual(await down.room(), { room: 'unknown' });
   } finally { await rm(dataDir, { recursive: true, force: true }); }
 });

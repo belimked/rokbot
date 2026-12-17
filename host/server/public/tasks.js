@@ -111,6 +111,10 @@ export function createTasksPage({ api, toast, act }) {
           <span class="row-control auto"><input id="run-limit-value" type="number" min="1" max="100" required /></span>
         </label>
         <div class="row">
+          <span class="row-copy"><span class="row-title">常用档位</span><span class="row-hint">点一下填入上面的数字，保存后生效；也可以直接填别的数</span></span>
+          <span class="row-control auto run-limit-presets" id="run-limit-presets" role="group" aria-label="常用档位"></span>
+        </div>
+        <div class="row">
           <span class="row-copy"><span id="run-limit-now" class="row-hint" role="status"></span></span>
           <span class="row-control auto"><button class="btn btn-primary" type="submit">保存</button></span>
         </div>
@@ -608,11 +612,26 @@ export function createTasksPage({ api, toast, act }) {
     runLimitInput.checked = data.enabled;
     $('#run-limit-value').value = String(data.limit);
     $('#run-limit-value').disabled = !data.enabled;
+    markRunLimitPreset();
     $('#run-limit-now').textContent = data.running === null ? t('暂时读不到执行情况')
       : data.queue.length ? t('正在执行 {0} 个，排队 {1} 个：{2}', data.running, data.queue.length, data.queue.map(item => item.name).join(', '))
         : t('正在执行 {0} 个，没有排队', data.running);
   }
-  runLimitInput.addEventListener('change', () => { $('#run-limit-value').disabled = !runLimitInput.checked; });
+  // Three usual sizes; the number field stays the truth, so any other value simply selects none.
+  const runLimitPresets = [4, 8, 12].map(value => {
+    const preset = button(String(value), { onClick: () => { $('#run-limit-value').value = String(value); markRunLimitPreset(); } });
+    preset.dataset.value = String(value);
+    return preset;
+  });
+  $('#run-limit-presets').append(...runLimitPresets);
+  function markRunLimitPreset() {
+    for (const preset of runLimitPresets) {
+      const on = preset.dataset.value === $('#run-limit-value').value;
+      preset.classList.toggle('btn-primary', on); preset.setAttribute('aria-pressed', String(on)); preset.disabled = !runLimitInput.checked;
+    }
+  }
+  $('#run-limit-value').addEventListener('input', markRunLimitPreset);
+  runLimitInput.addEventListener('change', () => { $('#run-limit-value').disabled = !runLimitInput.checked; markRunLimitPreset(); });
   $('#run-limit-form').addEventListener('submit', (event) => {
     event.preventDefault();
     act(event.submitter, async () => {

@@ -137,6 +137,12 @@
 .feature-users { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 4px 16px 12px; }
 .feature-users[hidden] { display: none; }
 .feature-user { display: flex; align-items: center; gap: 8px; }
+.expert-fields { display: grid; grid-template-columns: minmax(120px, 200px) 1fr; gap: 8px; padding: 0 16px 12px; }
+.expert-fields[hidden] { display: none; }
+#client-interface-form .row-control :is(input[type="text"], textarea) { width: min(360px, 100%); }
+#client-interface-form textarea { min-height: 0; }
+.run-limit-presets { display: flex; gap: var(--space-2); }
+@media (max-width: 720px) { .expert-fields { grid-template-columns: 1fr; } }
 #client-features-list .row-control :is(input[type="text"], textarea) { width: min(360px, 100%); }
 #learning-bots sand-select { width: 130px; flex: none; }
 #jobs-title { min-width: 0; flex: 1; }

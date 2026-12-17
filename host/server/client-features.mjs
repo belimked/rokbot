@@ -11,6 +11,12 @@
 //   PUT  /local/features/<id>        { enabled, consent }
 //   GET  /local/features/<id>/frame  the sandboxed page (only for an account that turned it on)
 //   GET  /admin/api/client-features  settings, accounts and answers; PUT saves the settings
+//
+// The same list carries the interface switches (`interface`): which entries the clients show, the
+// job examples a new apprentice offers, whom to ask when something is down, and wording. One set
+// for the whole Host. A client that cannot read it uses its packaged defaults, so nothing here is
+// needed for a client to start. It only hides entries; it is not an access rule.
+//   PUT  /admin/api/client-features/interface  saves the switches
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -35,6 +41,32 @@ export const CLIENT_FEATURES = [{
 
 const FILES = new URL('./client-features/', import.meta.url);
 const USER_LIMIT = 500;
+
+/** What a client shows when the Host says nothing; the clients package the same values. */
+export const INTERFACE_DEFAULTS = Object.freeze({
+  version: 1,
+  // apps: the "Connect apps" entry and its panel; manageApps: the page that lists what is installed;
+  // groups: the group button of the list; experts: "Ask an expert" in the "+" menu.
+  show: Object.freeze({ apps: false, manageApps: false, groups: false, experts: true }),
+  jobs: Object.freeze(['平面设计师', '文员', '跟单', '出图']),
+  contact: '',
+  text: Object.freeze({}),
+});
+const JOB_LIMIT = 6, JOB_LENGTH = 12, CONTACT_LENGTH = 60, TEXT_LIMIT = 60, TEXT_LENGTH = 120;
+const TEXT_KEY = /^[a-z][A-Za-z0-9.]{0,40}$/;
+const line = (value, limit) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, limit) : '';
+
+/** The stored switches; anything missing or of the wrong type falls back to the default. */
+export function interfaceSettings(raw) {
+  const show = {};
+  for (const [key, fallback] of Object.entries(INTERFACE_DEFAULTS.show)) show[key] = typeof raw?.show?.[key] === 'boolean' ? raw.show[key] : fallback;
+  const jobs = [...new Set((Array.isArray(raw?.jobs) ? raw.jobs : []).map(job => line(job, JOB_LENGTH)).filter(Boolean))].slice(0, JOB_LIMIT);
+  const text = {};
+  for (const [key, value] of Object.entries(raw?.text && typeof raw.text === 'object' && !Array.isArray(raw.text) ? raw.text : {}).slice(0, TEXT_LIMIT)) {
+    if (TEXT_KEY.test(key) && line(value, TEXT_LENGTH)) text[key] = line(value, TEXT_LENGTH);
+  }
+  return { version: INTERFACE_DEFAULTS.version, show, jobs: jobs.length ? jobs : [...INTERFACE_DEFAULTS.jobs], contact: line(raw?.contact, CONTACT_LENGTH), text };
+}
 
 export function featureFrameCsp(nonce) {
   return ['sandbox allow-scripts', "default-src 'none'", `script-src 'nonce-${nonce}'`, "style-src 'unsafe-inline'", 'img-src data: blob:',
@@ -101,7 +133,26 @@ export class ClientFeatures {
         enabled: answer === null || (answer.enabled && answer.consent < feature.consent) ? null : answer.enabled,
         renew: Boolean(answer?.enabled && answer.consent < feature.consent) });
     }
-    return { features: list };
+    return { features: list, interface: this.interface() };
+  }
+
+  interface() { return interfaceSettings(this.store.value.interface); }
+
+  /** The administrator's form: every switch must be a yes or no, lists and texts within their limits. */
+  async saveInterface(input) {
+    check(input && typeof input === 'object' && !Array.isArray(input), 400, '设置无效');
+    check(input.show && typeof input.show === 'object' && Object.keys(INTERFACE_DEFAULTS.show).every(key => typeof input.show[key] === 'boolean'), 400, '请为每个入口选择显示或隐藏');
+    check(input.jobs === undefined || Array.isArray(input.jobs) && input.jobs.length <= 50 && input.jobs.every(job => typeof job === 'string'), 400, '岗位示例无效');
+    check(input.jobs === undefined || input.jobs.filter(job => job.trim()).length <= JOB_LIMIT, 400, `岗位示例最多 ${JOB_LIMIT} 个`);
+    check(input.jobs === undefined || input.jobs.every(job => job.trim().length <= JOB_LENGTH), 400, `每个岗位示例最多 ${JOB_LENGTH} 个字`);
+    check(input.contact === undefined || typeof input.contact === 'string' && input.contact.trim().length <= CONTACT_LENGTH, 400, `联系方式最多 ${CONTACT_LENGTH} 个字`);
+    check(input.text === undefined || input.text && typeof input.text === 'object' && !Array.isArray(input.text)
+      && Object.entries(input.text).every(([key, value]) => TEXT_KEY.test(key) && typeof value === 'string' && value.length <= TEXT_LENGTH)
+      && Object.keys(input.text).length <= TEXT_LIMIT, 400, '界面文字无效');
+    // The form does not send the wording; saving it keeps what the file has.
+    const settings = interfaceSettings({ ...input, text: input.text ?? this.store.value.interface?.text });
+    await this.store.mutate(state => { state.interface = settings; });
+    return this.overview();
   }
 
   async choose(userId, id, input) {
@@ -130,7 +181,7 @@ export class ClientFeatures {
 
   overview() {
     const accounts = this.users();
-    return { users: accounts, features: this.features.map(feature => {
+    return { users: accounts, interface: this.interface(), interfaceDefaults: interfaceSettings(null), features: this.features.map(feature => {
       const answers = accounts.map(user => this.#answer(feature, user.id)).filter(Boolean);
       return { id: feature.id, title: feature.title, description: feature.description, uses: feature.uses, settings: this.#settings(feature.id),
         on: answers.filter(item => item.enabled).length, off: answers.filter(item => !item.enabled).length };
@@ -167,6 +218,7 @@ export class ClientFeatures {
     const match = /^\/admin\/api\/client-features(?:\/([a-z][a-z0-9-]{0,40}))?$/.exec(path);
     if (!match) return false;
     if (!match[1] && request.method === 'GET') return sendJson(response, 200, this.overview());
+    if (match[1] === 'interface' && request.method === 'PUT') return sendJson(response, 200, await this.saveInterface(await jsonBody(request, 64 * 1024)));
     if (match[1] && request.method === 'PUT') return sendJson(response, 200, await this.save(match[1], await jsonBody(request, 64 * 1024)));
     throw new HttpError(405, 'Method not allowed');
   }

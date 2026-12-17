@@ -132,6 +132,7 @@ import { createTasksProactiveApi } from "./tasks-proactive-api.mjs";
 import { createRunLimitApi } from "./run-limit.mjs";
 import { LearningService } from "./learning.mjs";
 import { ClientFeatures } from "./client-features.mjs";
+import { Experts } from "./experts.mjs";
 import { JobDescriptions } from "./job-descriptions.mjs";
 
 const publicDir = fileURLToPath(new URL("./public/", import.meta.url));
@@ -763,6 +764,17 @@ export async function createSelfHostServer(options = {}) {
   const clientFeatures = await new ClientFeatures({ dataDir,
     users: () => auth.users().map((user) => ({ id: user.id, name: user.displayName || user.username || user.id })) }).load();
   const jobDescriptions = await new JobDescriptions({ dataDir, connectors, applications, ...options.jobDescriptionOptions }).load();
+  // A copy of an expert is a new Bot of the account that asked: the same permission and the same
+  // limit as "New Bot", and the owner is on record before the Bot exists.
+  const experts = await new Experts({ dataDir, hostCall: internalHostClient(hostUrl, internalToken),
+    allow: (found) => {
+      const perms = userPermissionsFor(found);
+      check(perms.createBots !== false, 403, "管理员已关闭该账号添加成员的权限");
+      if (typeof perms.maxBots === "number" && found.role !== "admin")
+        check(tenants.agentIdsForUser(found.userId ?? PRIMARY_USER_ID).size < perms.maxBots, 403, `已达到管理员设置的数量上限（${perms.maxBots} 个）`);
+    },
+    assign: (agentId, found) => tenants.assignAgentOwner(agentId, found.userId ?? PRIMARY_USER_ID, found.tenantId),
+    release: (agentId) => tenants.removeAgents([agentId]) }).load();
   const usageFilterFor = (userId, isAdmin) =>
     isAdmin || !userId ? null : (row) => Boolean(row?.agentId && canAccessAgent(userId, row.agentId));
   // ?timeZone= (default: the Host's) and an optional ?period=today|7d|30d to return one period.
@@ -1776,6 +1788,11 @@ export async function createSelfHostServer(options = {}) {
       const handled = await clientFeatures.handleAdmin({ request, response, path });
       if (handled !== false) return handled;
     }
+    if (path === '/admin/api/experts') {
+      requireAdmin(actor);
+      const handled = await experts.handleAdmin({ request, response, path });
+      if (handled !== false) return handled;
+    }
     if (path === '/admin/api/job-descriptions' || path.startsWith('/admin/api/job-descriptions/')) {
       requireAdmin(actor);
       const handled = await jobDescriptions.handle({ request, response, path, prefix: '/admin/api' });
@@ -2682,10 +2699,22 @@ export async function createSelfHostServer(options = {}) {
       if (await speedTest.handle(request, response, path, url, found.id)) return;
     }
     if (path === "/local/features" || path.startsWith("/local/features/")) {
-      const found = device(request);
+      // The Web client reads the interface switches from the same list.
+      const found = device(request, web);
       limiter.check(`features:${found.id}`, 120);
       const handled = await clientFeatures.handleDevice({ request, response, path, userId: found.userId });
       if (handled !== false) return handled;
+    }
+    if (path === "/local/experts" || path.startsWith("/local/experts/")) {
+      const found = device(request, web);
+      limiter.check(`experts:${found.id}`, 60);
+      const handled = await experts.handleDevice({ request, response, path, user: found });
+      if (handled !== false) return handled;
+    }
+    if (request.method === "GET" && path === "/local/run-limit") {
+      const found = device(request, web);
+      limiter.check(`run-limit:${found.id}`, 120);
+      return sendJson(response, 200, await runLimitApi.room());
     }
     if (request.method === "GET" && path === "/local/usage") {
       const found = device(request, web);
