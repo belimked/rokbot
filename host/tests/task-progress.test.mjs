@@ -260,3 +260,36 @@ test('isStopTaskPrompt, clear_open, and reconcileStoppedTurn clear abandoned tas
   assert.equal(cleared.changed, true);
   assert.equal(cleared.snapshot.tasks.length, 0);
 });
+
+test('a failed turn shows the Bot as out of order until a turn succeeds, and names the current task', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'rokbot-task-progress-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let tick = 1_000;
+  const hub = createTaskProgressHub({
+    tm: { roster: { listAgentsSync: () => [{ id: 'b1', name: '老张' }, { id: 'b2', name: '小李' }] } },
+    resolveAgentDir: () => dir,
+    now: () => tick,
+  });
+  t.after(() => hub.dispose());
+  const failureOf = id => hub.getOverview().find(item => item.agentId === id).failure;
+
+  assert.equal(failureOf('b1'), null);
+  hub.noteFailure('b1', { reason: 'quota' });
+  assert.deepEqual(failureOf('b1'), { reason: 'quota', atMs: 1_000 });
+  assert.equal(failureOf('b2'), null);
+  assert.deepEqual(hub.getSnapshot('b1').failure, { reason: 'quota', atMs: 1_000 });
+
+  // Rewording or splitting the work is for the person to do; the Bot is not out of order.
+  for (const reason of ['context', 'length', 'filtered']) hub.noteFailure('b2', { reason });
+  assert.equal(failureOf('b2'), null);
+
+  hub.clearFailure('b1');
+  assert.equal(failureOf('b1'), null);
+
+  hub.noteFailure('b1', { reason: 'auth' });
+  tick += 24 * 60 * 60_000;
+  assert.equal(failureOf('b1'), null, 'not for ever when nobody tries again');
+
+  assert.equal(computeActiveProgress({ tasks: [{ key: 'T-1', title: '做一张新品海报', status: 'in_progress' }], isRunning: true }).task, '做一张新品海报');
+  assert.equal(computeActiveProgress({ isRunning: true }).task, '');
+});

@@ -683,6 +683,7 @@ function postTurnFailure(tm, session, error, entryIdsBeforeRun, { errorCode, use
   } catch (writeError) {
     tm.hostLog?.(`turn failure message was not saved: ${writeError?.message ?? writeError}`, 'error');
   }
+  tm.rokbotTaskProgress?.noteFailure?.(agentId, { reason: failure.reason });
   return { detail: failure.detail, rawDetail: failure.copy };
 }
 
@@ -1482,6 +1483,8 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
           if (!result?.pausedForUpgrade && (aborted || isStopTaskPrompt(userText))) {
             tm.rokbotTaskProgress?.reconcileStoppedTurn?.(agentId, { turnStartMs, aborted });
           }
+          // A turn that came through: the Bot is in order again (task-progress.mjs noteFailure).
+          if (!aborted && !result?.pausedForUpgrade) tm.rokbotTaskProgress?.clearFailure?.(agentId);
           tm.rokbotTaskProgress?.invalidateAndEmit?.(agentId);
         }
       });

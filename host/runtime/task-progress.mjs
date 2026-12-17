@@ -44,6 +44,11 @@ export function selectCurrentTasks(tasks = [], {
   return current.map((entry) => entry.t);
 }
 
+// Too long, cut off or declined: the person rewords or splits the work, the Bot is not out of order.
+const USER_FIXABLE_FAILURES = new Set(['context', 'length', 'filtered']);
+// A Bot nobody has tried again is not shown as out of order for ever.
+const FAILURE_SHOWN_MS = 24 * 60 * 60_000;
+
 function clip(text, max = 140) {
   const value = String(text ?? '').replace(/\s+/g, ' ').trim();
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
@@ -130,6 +135,8 @@ export function computeActiveProgress({
 
   return {
     summary,
+    // The name of the piece of work alone, for "working on: …" in the clients' list.
+    task: currentTask ? clip(currentTask.title, 40) : '',
     phase,
     done,
     total,
@@ -158,6 +165,8 @@ export function createTaskProgressHub({
   const summaryCache = new Map();
   const sseListeners = new Set();
   const pendingEmitTimers = new Map();
+  // Bots whose last turn failed for a reason the person cannot fix (see noteFailure).
+  const failures = new Map();
   let disposed = false;
 
   const unsubscribeRecovery = tm?.rokbotBackgroundRecovery?.subscribe?.((agentId) => {
@@ -193,6 +202,28 @@ export function createTaskProgressHub({
     activityByAgent.set(agentId, next);
     summaryCache.delete(agentId);
     scheduleEmit(agentId);
+  }
+
+  /**
+   * The Bot could not answer and it is not something the person can put right by rewording
+   * (turn-failure-notice.mjs reasons). The clients show it as out of order until a turn succeeds.
+   */
+  function noteFailure(agentId, { reason = 'unknown' } = {}) {
+    if (disposed || !agentId || typeof agentId !== 'string' || USER_FIXABLE_FAILURES.has(reason)) return;
+    failures.set(agentId, { reason: String(reason).slice(0, 40), atMs: now() });
+    scheduleEmit(agentId);
+  }
+
+  function clearFailure(agentId) {
+    if (failures.delete(agentId)) scheduleEmit(agentId);
+  }
+
+  function failureOf(agentId) {
+    const failure = failures.get(agentId);
+    if (!failure) return null;
+    if (now() - failure.atMs < FAILURE_SHOWN_MS) return { ...failure };
+    failures.delete(agentId);
+    return null;
   }
 
   function readAgentSummaryRecord(agentId) {
@@ -258,6 +289,7 @@ export function createTaskProgressHub({
       workers,
       activity: mergedActivity,
       activeProgress,
+      failure: failureOf(agentId),
       updatedAtMs,
     };
   }
@@ -292,6 +324,7 @@ export function createTaskProgressHub({
         isRunning: snap?.isRunning === true,
         isGroup: agent.isGroup === true,
         activeProgress: snap?.activeProgress ?? null,
+        failure: snap?.failure ?? null,
         openTaskCount: tasks.length,
         blockedTaskCount: blockedTasks.length,
         runningWorkerCount: workers.filter((w) => w.status === 'running' && w.kind !== 'turn').length,
@@ -315,6 +348,7 @@ export function createTaskProgressHub({
           isRunning: snap.isRunning,
           isGroup: false,
           activeProgress: snap.activeProgress,
+          failure: snap.failure ?? null,
           openTaskCount: tasks.length,
           blockedTaskCount: tasks.filter((t) => t.status === 'for_review').length,
           runningWorkerCount: snap.workers.filter((w) => w.status === 'running' && w.kind !== 'turn').length,
@@ -449,11 +483,14 @@ export function createTaskProgressHub({
     for (const timer of pendingEmitTimers.values()) clearTimeout(timer);
     pendingEmitTimers.clear();
     sseListeners.clear();
+    failures.clear();
   }
 
   return {
     subscribe,
     noteActivity,
+    noteFailure,
+    clearFailure,
     notifyTasksChanged,
     invalidateAndEmit,
     reconcileStoppedTurn,

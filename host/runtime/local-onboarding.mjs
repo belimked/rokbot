@@ -11,6 +11,9 @@ const INSTALLED = Symbol.for('rokbot.localOnboarding.installed');
 const WRAPPED = Symbol.for('rokbot.localOnboarding.wrapped');
 const managerStates = new WeakMap();
 
+/** The names "take on an apprentice" creates with (mac/clients/desktop/apprentice-ux.cjs). */
+export const APPRENTICE_PLACEHOLDER_NAMES = ['新学徒', 'New apprentice'];
+
 export const LOCAL_ONBOARDING_KICKSTART_PROMPT = [
   '[首次启动] 这是你的第一轮对话。用户刚刚创建了你，还没有发送消息；这条提示只是让你主动开场，不要在回复中提及或复述它。',
   '请主动向用户打招呼并开启对话：先用简短自然的中文问候（你的名称和简介已在上方 Agent profile 中，不要照本宣科地背诵），也不要为了确认配置去读取 profile 文件。',
@@ -30,6 +33,15 @@ export const LOCAL_ONBOARDING_KICKSTART_PROMPT = [
  */
 export function onboardingPrompt(prompt, agent) {
   const title = typeof agent?.title === 'string' ? agent.title.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+  const duties = typeof agent?.description === 'string' ? agent.description.trim() : '';
+  // "Take on an apprentice" in the clients creates it without asking anything; the name is a
+  // placeholder until the person has said what work it is for.
+  if (!title && !duties && APPRENTICE_PLACEHOLDER_NAMES.includes(String(agent?.name ?? '').trim())) {
+    return [prompt, '用户是直接「招一个学徒」招来的你，你现在的名称只是占位，还没有岗位。以下要求优先于上面关于称呼的说明：',
+      '- 不要问用户想怎么称呼你。问候之后只问一件事：想让你做什么工作（一句话，例如「平面设计师」「文员」）。',
+      '- 用户确认职责后，用 UpdateProfile 一次保存：名称（name）用岗位名，岗位（title）和职责（description）照确认的内容。用户主动给你起了名字就用用户起的。',
+      '- 你在了解岗位期间，用户可能先写下第一件要做的事：先把岗位和职责确认完，再去做那件事，不要丢掉它。'].join('\n');
+  }
   if (!title) return prompt;
   const hasDuties = typeof agent.description === 'string' && agent.description.trim() !== '';
   return [prompt, `用户创建你时已经选定了名称和岗位（title）。岗位：「${title}」。以下要求优先于上面关于身份和任务的说明：`,

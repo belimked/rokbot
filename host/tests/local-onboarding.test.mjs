@@ -13,6 +13,7 @@ import {
   installLocalOnboarding,
   LOCAL_ONBOARDING_KICKSTART_PROMPT,
   onboardingPrompt,
+  APPRENTICE_PLACEHOLDER_NAMES,
   withLocalOnboarding,
 } from '../runtime/local-onboarding.mjs';
 import { createExtensionStarter } from '../runtime/host-extensions.mjs';
@@ -246,6 +247,19 @@ test('a position chosen in the dialog is named in the first turn and not asked f
   assert.match(withDuties, /长期职责/);
   assert.doesNotMatch(withDuties, /不要再问称呼和岗位/);
   assert.equal(onboardingPrompt('p', { title: ' ', description: 'x' }), 'p');
+});
+
+test('an apprentice taken on without a form is asked for its work only, and takes the name of the position', () => {
+  for (const name of APPRENTICE_PLACEHOLDER_NAMES) {
+    const prompt = onboardingPrompt(LOCAL_ONBOARDING_KICKSTART_PROMPT, { name, title: '', description: '' });
+    assert.ok(prompt.startsWith(LOCAL_ONBOARDING_KICKSTART_PROMPT));
+    assert.match(prompt, /不要问用户想怎么称呼你/);
+    assert.match(prompt, /名称（name）用岗位名/);
+  }
+  // A name the person chose, or a Bot that already has its work, is not an apprentice without a name.
+  assert.equal(onboardingPrompt('p', { name: '老张' }), 'p');
+  assert.equal(onboardingPrompt('p', { name: '新学徒', description: '做海报' }), 'p');
+  assert.doesNotMatch(onboardingPrompt('p', { name: '新学徒', title: '文员' }), /不要问用户想怎么称呼你/);
 });
 
 test('a Bot without duties asks in a chat that already has messages, at a fitting moment', async () => {
