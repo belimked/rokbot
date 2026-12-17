@@ -14,6 +14,30 @@ const EXPERT_ID = /^[0-9a-f]{16}$/;
 const SHAPES = ['blob', 'squircle', 'hex', 'star', 'cloud', 'teardrop'];
 const COLORS = ['blue', 'cyan', 'green', 'lemon', 'yellow', 'orange', 'red', 'magenta', 'violet'];
 
+const ZONE = /^[A-Za-z][A-Za-z0-9_+\-]*(\/[A-Za-z0-9_+\-]+){0,2}$/;
+const amount = value => Number.isFinite(value) && value >= 0 ? Math.round(value * 1e6) / 1e6 : null;
+const firstOfMonth = date => `${date.slice(0, 8)}01`;
+const dayBefore = date => new Date(Date.parse(`${date}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+
+/**
+ * The money-only answer the interface shows (GET /local/usage/cost of the Host), with nothing else
+ * passed on: amounts, the currency, whether there are prices, and member names with their amount.
+ */
+export function costView(reply) {
+  const priced = reply?.priced === true;
+  const period = value => ({ cost: priced ? amount(value?.cost) : null });
+  return {
+    priced,
+    currency: typeof reply?.currency === 'string' && /^[A-Z]{3}$/.test(reply.currency) ? reply.currency : null,
+    partial: reply?.partial === true,
+    today: period(reply?.today), last7: period(reply?.last7), last30: period(reply?.last30),
+    month: period(reply?.month), lastMonth: period(reply?.lastMonth),
+    members: priced && Array.isArray(reply?.members) ? reply.members.slice(0, 20)
+      .filter(item => typeof item?.id === 'string' && amount(item?.cost) !== null)
+      .map(item => ({ id: item.id, name: typeof item.name === 'string' ? item.name.slice(0, 120) : '', cost: amount(item.cost) })) : [],
+  };
+}
+
 const listOf = reply => Array.isArray(reply) ? reply : (Array.isArray(reply?.agents) ? reply.agents : []);
 const createdAt = agent => Number(agent?.createdAt) || Date.parse(agent?.createdAt) || 0;
 
@@ -47,7 +71,11 @@ export function listedAgent(agent) {
   };
 }
 
-export function createUxBridge({ request, command, openAgent = () => {}, notifications = () => null, timeout = ms => AbortSignal.timeout(ms) }) {
+/**
+ * `version`: the version of this app, shown next to "Sign out". `localExec`: the handlers of
+ * local-exec.mjs on the desktop (null on the Web, which has no software of this computer to use).
+ */
+export function createUxBridge({ request, command, openAgent = () => {}, version = () => '', localExec = () => null, timeout = ms => AbortSignal.timeout(ms) }) {
   const hiring = new Map();
   const absent = async (work, fallback) => {
     try { return await work(); } catch (error) { if (error?.httpStatus === 404) return fallback; throw error; }
@@ -73,6 +101,29 @@ export function createUxBridge({ request, command, openAgent = () => {}, notific
     const result = await hiring.get(requestId);
     openAgent(result.agentId);
     return result;
+  }
+
+  // A Host before GET /local/usage/cost: the same amounts from the usage report it has had longer.
+  async function costFromReport(zone) {
+    const report = query => request(`/local/usage/report?timeZone=${encodeURIComponent(zone)}&limit=1&${query}`, null, timeout(20000), 'GET');
+    const today = await report('range=today');
+    const date = typeof today?.today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(today.today) ? today.today : null;
+    if (!date) throw new Error('No usage');
+    const month = firstOfMonth(date), lastEnd = dayBefore(month);
+    const [last7, last30, thisMonth, lastMonth] = await Promise.all([report('range=7d'), report('range=30d'),
+      report(`range=custom&from=${month}&to=${date}`), report(`range=custom&from=${firstOfMonth(lastEnd)}&to=${lastEnd}`)]);
+    const partial = [today, last7, last30, thisMonth, lastMonth].some(item => Number(item?.totals?.costRecorded) < Number(item?.totals?.requests));
+    return { priced: today?.priced === true, currency: today?.currency ?? null, partial,
+      today: today?.totals, last7: last7?.totals, last30: last30?.totals, month: thisMonth?.totals, lastMonth: lastMonth?.totals,
+      members: (Array.isArray(thisMonth?.dimensions?.agent) ? thisMonth.dimensions.agent : [])
+        .filter(row => row?.key && row.key !== '(none)' && row.cost > 0).sort((a, b) => b.cost - a.cost)
+        .map(row => ({ id: row.key, name: row.label && row.label !== row.key ? row.label : '', cost: row.cost })) };
+  }
+
+  async function cost(payload) {
+    const zone = typeof payload?.timeZone === 'string' && ZONE.test(payload.timeZone) ? payload.timeZone : 'UTC';
+    const reply = await absent(() => request(`/local/usage/cost?timeZone=${encodeURIComponent(zone)}`, null, timeout(20000), 'GET'), undefined);
+    return costView(reply === undefined ? await costFromReport(zone) : reply);
   }
 
   async function useExpert(payload) {
@@ -107,15 +158,27 @@ export function createUxBridge({ request, command, openAgent = () => {}, notific
         }
         case 'use-expert': return useExpert(payload);
         case 'hire': return hire(payload);
-        case 'notify-get': {
-          const current = notifications()?.getPreferences?.();
-          return current ? { supported: true, desktop: current.desktop !== false } : { supported: false };
+        // Who is signed in, for which settings page to show; display only, the Host checks every request.
+        case 'account': {
+          const status = await request('/local/status', null, timeout(15000), 'GET');
+          return { admin: status?.role === 'admin' || status?.isAdmin === true };
         }
-        case 'notify-set': {
-          const target = notifications();
-          if (!target?.setPreferences || typeof payload?.desktop !== 'boolean') throw new Error('Invalid notification choice');
-          const saved = await target.setPreferences({ ...target.getPreferences(), desktop: payload.desktop });
-          return { supported: true, desktop: saved.desktop !== false };
+        case 'about': return { version: String(version() ?? '').slice(0, 40) };
+        case 'cost': return cost(payload);
+        // "Allow using the software installed on this computer": the local-exec permission, on unless 'never'.
+        case 'local-get': {
+          const handlers = localExec();
+          if (typeof handlers?.getLocalToolPermission !== 'function') return { supported: false };
+          return { supported: true, allowed: (await handlers.getLocalToolPermission()) !== 'never' };
+        }
+        case 'local-set': {
+          const handlers = localExec();
+          if (typeof handlers?.setLocalToolPermission !== 'function' || typeof payload?.allowed !== 'boolean') throw new Error('Invalid choice');
+          const current = await handlers.getLocalToolPermission();
+          // On: ask each time unless it was already "always"; off: never.
+          const next = !payload.allowed ? 'never' : current === 'always' ? 'always' : 'ask';
+          const saved = next === current ? current : await handlers.setLocalToolPermission({ permission: next });
+          return { supported: true, allowed: saved !== 'never' };
         }
         default: throw new Error('Unsupported request');
       }

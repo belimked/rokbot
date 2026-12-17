@@ -561,8 +561,8 @@ globalThis.RokBotGroupCreate?.installGroupCreate?.({
 });
 // "Take on an apprentice", the state of each member and whether there is room
 // (mac/clients/desktop/apprentice-ux.cjs), through the same requests as the desktop main process.
-// System notifications are the browser's here, so there is no switch for them.
-const uxBridge = createUxBridge({ request: gateway.request, command: gateway.command, openAgent });
+// No software of this computer is used here, so Settings has no switch for it.
+const uxBridge = createUxBridge({ request: gateway.request, command: gateway.command, openAgent, version: () => androidBoot.appVersion || '' });
 globalThis.__rokbotApprenticeUx = globalThis.RokBotApprenticeUx?.installApprenticeUx?.({
   document,
   window,
@@ -570,6 +570,7 @@ globalThis.__rokbotApprenticeUx = globalThis.RokBotApprenticeUx?.installApprenti
   call: (action, payload) => uxBridge.handle({ ...payload, action }),
   getViewingAgentId: () => viewingAgentId,
   onProgress: callback => window.localBot.onTaskProgress(() => callback()),
+  openSettings: () => emit('open-settings', {}),
 });
 if (anchorFallback) log(`[webview] CSS anchor positioning fallback active (${navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0] ?? 'unknown'})`);
 

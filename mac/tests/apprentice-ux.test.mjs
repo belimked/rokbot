@@ -16,7 +16,7 @@ const { INTERFACE_DEFAULTS, interfaceSettings } = await import('../../host/serve
 test('the built-in switches are the ones the Host sends when nothing is set', () => {
   assert.deepEqual(ux.normalizeInterface(null), interfaceSettings(null));
   assert.deepEqual(ux.INTERFACE_DEFAULTS, INTERFACE_DEFAULTS);
-  assert.deepEqual(ux.normalizeInterface(undefined).show, { apps: false, manageApps: false, groups: false, experts: true });
+  assert.deepEqual(ux.normalizeInterface(undefined).show, { apps: false, manageApps: false, groups: false, experts: true, cost: true, fullSettings: false });
 });
 
 test('a broken interface table falls back part by part, never as a whole', () => {
@@ -33,7 +33,7 @@ test('a broken interface table falls back part by part, never as a whole', () =>
     contact: ' 王经理  分机 8001 ',
     text: { 'room.free': ' 有空 ', 'Bad Key': 'x', 'empty.title': '', 'room.queue': 5, ['x'.repeat(50)]: 'long key' },
   });
-  assert.deepEqual(value.show, { apps: true, manageApps: false, groups: false, experts: false });
+  assert.deepEqual(value.show, { apps: true, manageApps: false, groups: false, experts: false, cost: true, fullSettings: false });
   assert.deepEqual(value.jobs, ['设计', '一二三四五六七八九十一二', 'a', 'b', 'c', 'd']);
   assert.equal(value.contact, '王经理 分机 8001');
   assert.deepEqual(value.text, { 'room.free': '有空' });
@@ -42,7 +42,7 @@ test('a broken interface table falls back part by part, never as a whole', () =>
 });
 
 test('the client and the Host read the same table the same way', () => {
-  const samples = [{ show: { apps: true } }, { jobs: ['文员', 7, '文员'] }, { contact: 5 }, { text: { 'hire.title': '招人' } }];
+  const samples = [{ show: { apps: true } }, { show: { cost: false, fullSettings: true } }, { show: { cost: 'no' } }, { jobs: ['文员', 7, '文员'] }, { contact: 5 }, { text: { 'hire.title': '招人' } }];
   for (const raw of samples) assert.deepEqual(ux.normalizeInterface(raw), interfaceSettings(raw));
 });
 
@@ -56,6 +56,55 @@ test('no word of this interface is one people should not have to learn', () => {
   }
   for (const word of ['插件', '连接器', 'MCP', 'Token', '技能', 'Host', 'Bot']) assert.ok(ux.BANNED_WORDS.includes(word));
   assert.deepEqual(Object.keys(ux.TEXT.en).sort(), Object.keys(ux.TEXT.zh).sort(), 'both languages have every text');
+});
+
+test('the full settings page is for administrators, or for everyone when the Host says so', () => {
+  const iface = ux.normalizeInterface(null);
+  assert.equal(ux.simpleSettings(iface, null), true, 'not known who this is: the few rows');
+  assert.equal(ux.simpleSettings(iface, { admin: false }), true);
+  assert.equal(ux.simpleSettings(iface, { admin: true }), false);
+  assert.equal(ux.simpleSettings(ux.normalizeInterface({ show: { fullSettings: true } }), { admin: false }), false);
+  assert.equal(ux.simpleSettings(null, undefined), true);
+});
+
+test('amounts and the version are shown in plain form, or not at all', () => {
+  assert.equal(ux.formatMoney(1234.5, 'CNY'), '¥1,234.50');
+  assert.equal(ux.formatMoney(0.004, null), '¥0.00');
+  assert.equal(ux.formatMoney(3, 'USD', 'en-US'), '$3.00');
+  assert.equal(ux.formatMoney(null, 'CNY'), '');
+  assert.equal(ux.formatMoney(Number.NaN, 'CNY'), '');
+  assert.equal(ux.displayVersion('1.7.0'), '1.7.0');
+  assert.equal(ux.displayVersion(' 1.8.0-beta.1 '), '1.8.0-beta.1');
+  for (const value of ['web', '', null, undefined, '1', 'v1.7.0', '<b>1.7</b>']) assert.equal(ux.displayVersion(value), '', String(value));
+});
+
+test('"spent this month" shows an amount the Host priced, only while the switch is on', () => {
+  const text = (key, vars) => ux.textOf(null, true, key, vars);
+  const on = ux.normalizeInterface(null), off = ux.normalizeInterface({ show: { cost: false } });
+  const cost = { priced: true, currency: 'CNY', month: { cost: 273.333 } };
+  assert.equal(ux.costLine(on, cost, text), '本月已花 ¥273.33');
+  assert.equal(ux.costLine(off, cost, text), '');
+  assert.equal(ux.costLine(on, { ...cost, priced: false, month: { cost: null } }, text), '', 'no prices: nothing, not ¥0');
+  assert.equal(ux.costLine(on, 'failed', text), '');
+  assert.equal(ux.costLine(on, null, text), '');
+  assert.equal(ux.costLine(on, { priced: true }, text), '', 'an older or odd answer: nothing');
+});
+
+test('spending by member: named ones first, the rest together as one row', () => {
+  assert.deepEqual(ux.memberRows([{ id: 'a', name: '老张', cost: 5 }, { id: 'x', name: '', cost: 2 }, { id: 'b', name: '小李', cost: 1 }, { id: 'y', name: '', cost: 0.5 }]),
+    [{ name: '老张', cost: 5 }, { name: '小李', cost: 1 }, { name: '', cost: 2.5 }]);
+  assert.deepEqual(ux.memberRows([{ id: 'a', name: '老张', cost: null }]), []);
+  assert.deepEqual(ux.memberRows(undefined), []);
+});
+
+test('the account menu keeps Settings and Sign out, told by icons', () => {
+  assert.equal(ux.MENU_ICONS.settings, 'gear');
+  assert.equal(ux.MENU_ICONS.signOut, 'arrow-bracket-from-left');
+  assert.deepEqual([...ux.MENU_ICONS.hidden], ['book', 'person-add']);
+  const source = fs.readFileSync(path.join(DESKTOP, 'apprentice-ux.cjs'), 'utf8');
+  assert.match(source, /\[data-rokbot-ux-account-menu\] \[data-rokbot-ux-hidden\] \{ display: none !important; \}/);
+  assert.match(source, /html\[data-rokbot-ux-settings="simple"\] \.sand-settings-general > :not\(\.rokbot-ux-settings-card\):not\(\[data-rokbot-ux-keep\]\) \{ display: none !important; \}/);
+  assert.doesNotMatch(source, /notify-get|notify-set|rokbot-ux-notify/, 'the notification switch is gone');
 });
 
 test('text: the Host wording first, then the language, with values filled in', () => {

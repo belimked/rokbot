@@ -25,6 +25,7 @@
       ipcRenderer.on('rokbot-local:task-progress', listener);
       return () => ipcRenderer.removeListener('rokbot-local:task-progress', listener);
     },
+    openSettings: () => ipcRenderer.send?.('rokbot-local:open-settings'),
   });
 
   if (document.readyState === 'loading') window.addEventListener('DOMContentLoaded', start, { once: true });

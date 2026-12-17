@@ -22,7 +22,7 @@
 
   const INTERFACE_DEFAULTS = Object.freeze({
     version: 1,
-    show: Object.freeze({ apps: false, manageApps: false, groups: false, experts: true }),
+    show: Object.freeze({ apps: false, manageApps: false, groups: false, experts: true, cost: true, fullSettings: false }),
     jobs: Object.freeze(['平面设计师', '文员', '跟单', '出图']),
     contact: '',
     text: Object.freeze({}),
@@ -90,7 +90,33 @@
       'decide.title': '这一步要你同意',
       'decide.titleComputer': '这件活要用你电脑上的软件',
       'decide.ask': '允许它这样做吗？',
-      'notify.label': '干完活或需要你回答时，在屏幕角落弹出提醒',
+      'about.version': '版本 {version}',
+      'settings.title': '设置',
+      'local.title': '允许操作本机已安装的软件',
+      'local.hint': '关着的时候学徒不会打开你电脑上的任何软件',
+      'local.failed': '没有保存上，请稍后再试',
+      'cost.title': '费用明细',
+      'cost.month': '本月',
+      'cost.today': '今天',
+      'cost.last7': '近 7 天',
+      'cost.last30': '近 30 天',
+      'cost.lastMonth': '上个月',
+      'cost.byMember': '本月按学徒',
+      'cost.other': '其他',
+      'cost.note': '按管理员定的价格算，仅供参考。',
+      'cost.unpriced': '管理员还没有定价格，暂时算不出花了多少。',
+      'cost.failed': '暂时看不到费用，请稍后再试。',
+      'cost.partial': '有一部分没有定价，没算在里面。',
+      'cost.loading': '正在算…',
+      'cost.back': '设置',
+      'cost.line': '本月已花 {amount}',
+      'contact.title': '联系管理员',
+      'contact.body': '管理员：{contact}',
+      'contact.none': '管理员还没有留联系方式，请直接找你们的管理员。',
+      'contact.copy': '复制',
+      'contact.copied': '已复制',
+      'signout': '退出登录',
+      'close': '关闭',
     },
     en: {
       'plus.label': 'Add',
@@ -130,7 +156,33 @@
       'decide.title': 'This step needs your OK',
       'decide.titleComputer': 'This work uses software on your computer',
       'decide.ask': 'Allow it to do this?',
-      'notify.label': 'Tell me at the corner of the screen when work is finished or an answer is needed',
+      'about.version': 'Version {version}',
+      'settings.title': 'Settings',
+      'local.title': 'Allow using the software installed on this computer',
+      'local.hint': 'While it is off, apprentices open no software on your computer',
+      'local.failed': 'That was not saved. Try again later.',
+      'cost.title': 'Spending',
+      'cost.month': 'This month',
+      'cost.today': 'Today',
+      'cost.last7': 'Last 7 days',
+      'cost.last30': 'Last 30 days',
+      'cost.lastMonth': 'Last month',
+      'cost.byMember': 'This month by apprentice',
+      'cost.other': 'Others',
+      'cost.note': 'Worked out with the prices your administrator set; for reference only.',
+      'cost.unpriced': 'Your administrator has not set prices yet, so the spending cannot be worked out.',
+      'cost.failed': 'The spending cannot be shown right now. Try again later.',
+      'cost.partial': 'Part of it has no price and is not included.',
+      'cost.loading': 'Working it out…',
+      'cost.back': 'Settings',
+      'cost.line': 'Spent this month {amount}',
+      'contact.title': 'Contact your administrator',
+      'contact.body': 'Administrator: {contact}',
+      'contact.none': 'Your administrator has not left contact details. Please ask them directly.',
+      'contact.copy': 'Copy',
+      'contact.copied': 'Copied',
+      'signout': 'Sign out',
+      'close': 'Close',
     },
   };
 
@@ -199,6 +251,52 @@
       title: OFFICIAL_APPROVAL_TITLES.has(String(title ?? '').trim()) ? text(kind === 'computer' ? 'decide.titleComputer' : 'decide.title') : null,
       question: kind ? text('decide.ask') : null,
     };
+  }
+
+  // ---- account menu, settings and spending (docs/client-ux-v2.md section 14) -------------------
+
+  const ACCOUNT_CACHE_KEY = 'rokbot.account.v1';
+  // The official account menu, told by its icons (the same in every language): Settings and Sign
+  // out stay; Support and "Account & connection" (windows/tools/desktop-recipes/spec.mjs) go.
+  const MENU_ICONS = Object.freeze({ settings: 'gear', signOut: 'arrow-bracket-from-left', hidden: Object.freeze(['book', 'person-add']) });
+  const SIGN_OUT_LABELS = new Set(['退出登录', 'Sign out', 'Sign Out', 'Log out', 'Log Out']);
+
+  /** The few-rows settings page unless this account is an administrator or the Host opened the full one to all. */
+  function simpleSettings(iface, account) {
+    return !(account?.admin === true || iface?.show?.fullSettings === true);
+  }
+
+  /** A version worth showing ("1.7.0", "1.8.0-beta.1"); '' for anything else (the Web says "web"). */
+  function displayVersion(value) {
+    const text = String(value ?? '').trim();
+    return /^\d+(\.\d+){1,3}([-+][0-9A-Za-z.-]{1,20})?$/.test(text) ? text : '';
+  }
+
+  /** An amount: "¥1,234.50" without a currency or in CNY, else the currency's own form. */
+  function formatMoney(value, currency, lang) {
+    if (!Number.isFinite(value)) return '';
+    const digits = { minimumFractionDigits: 2, maximumFractionDigits: 2 };
+    if (!currency || currency === 'CNY') return `¥${new Intl.NumberFormat('en-US', digits).format(value)}`;
+    try { return new Intl.NumberFormat(lang || 'zh-CN', { style: 'currency', currency, ...digits }).format(value); }
+    catch { return new Intl.NumberFormat('en-US', digits).format(value); }
+  }
+
+  /** Members by amount; those without a name (removed since) together as one last row. */
+  function memberRows(members) {
+    const named = [], other = { name: '', cost: 0 };
+    let others = 0;
+    for (const member of Array.isArray(members) ? members : []) {
+      if (!Number.isFinite(member?.cost)) continue;
+      if (member.name) named.push({ name: String(member.name), cost: member.cost });
+      else { other.cost += member.cost; others += 1; }
+    }
+    return others ? [...named, other] : named;
+  }
+
+  /** The line above the account button, or '' when it is switched off or there is no amount to show. */
+  function costLine(iface, cost, text, lang) {
+    if (iface?.show?.cost !== true || !cost || cost.priced !== true || !Number.isFinite(cost.month?.cost)) return '';
+    return text('cost.line', { amount: formatMoney(cost.month.cost, cost.currency, lang) });
   }
 
   function uuid(cryptoImpl = globalThis.crypto) {
@@ -424,6 +522,70 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
 .rokbot-ux-switch[aria-checked="true"]::after { transform: translateX(12px); }
 .rokbot-ux-switch:focus-visible { outline: 2px solid var(--sand-border-focus-primary, #1e86fc); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .rokbot-ux-switch::after { transition: none; } }
+.rokbot-ux-switch[disabled] { opacity: .55; cursor: default; }
+
+/* ---- account menu: Settings, a divider, Sign out with the version in small type ---- */
+[data-rokbot-ux-account-menu] [data-rokbot-ux-hidden] { display: none !important; }
+.rokbot-ux-menu-version { flex: none; margin-inline-start: 16px; color: var(--sand-text-tertiary, rgba(28, 28, 28, .56)); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+
+/* ---- "spent this month", one line of text above the account button ---- */
+.rokbot-ux-cost-line {
+  display: flex; align-items: center; gap: 2px; align-self: flex-start; max-width: calc(100% + 8px); box-sizing: border-box; height: 32px; margin: 0 0 2px -8px; padding: 0 6px 0 8px;
+  border: 0; border-radius: 8px; background: none; color: var(--sand-text-secondary, rgba(28, 28, 28, .68)); font: inherit; font-size: 13px; line-height: 18px;
+  white-space: nowrap; cursor: pointer; -webkit-app-region: no-drag;
+}
+.rokbot-ux-cost-line > span { overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.rokbot-ux-cost-line svg { flex: none; }
+.rokbot-ux-cost-line:hover { background: var(--sand-bg-hover, rgba(28, 28, 28, .06)); color: var(--sand-text-primary, #1c1c1c); }
+.rokbot-ux-cost-line:focus-visible, .rokbot-ux-setting--action:focus-visible, .rokbot-ux-cost__back:focus-visible { outline: 2px solid var(--sand-border-focus-primary, #1e86fc); outline-offset: -2px; }
+
+/* ---- the few-rows settings page: only "General", only Features and the rows added here ---- */
+html[data-rokbot-ux-settings="simple"] .sand-settings-dialog { width: min(600px, calc(100vw - 32px)) !important; }
+html[data-rokbot-ux-settings="simple"] .sand-settings-layout > nav { display: none !important; }
+html[data-rokbot-ux-settings="simple"] .sand-settings-general > :not(.rokbot-ux-settings-card):not([data-rokbot-ux-keep]) { display: none !important; }
+html[data-rokbot-ux-settings="simple"] .sand-settings-panel button:has(> span > [data-icon-name="link"]) { display: none !important; }
+html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-ux-replaced] { display: none !important; }
+.rokbot-ux-settings-card { display: flex; flex-direction: column; gap: 8px; }
+.rokbot-ux-settings-card [hidden] { display: none !important; }
+.rokbot-ux-settings-card__rows { display: flex; flex-direction: column; padding: 8px 0; border-radius: var(--cursor-radius-xl, 14px); background: var(--sand-bg-elevated, #fff); outline: .5px solid var(--sand-border-tertiary-translucent, rgba(28, 28, 28, .08)); outline-offset: -.5px; }
+.rokbot-ux-setting { display: flex; align-items: center; justify-content: space-between; gap: 8px 20px; box-sizing: border-box; min-height: 44px; padding: 10px 14px; }
+.rokbot-ux-setting__copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rokbot-ux-setting__label { color: var(--sand-text-primary, #1c1c1c); font-size: 13px; line-height: 18px; }
+.rokbot-ux-setting__hint { color: var(--sand-text-secondary, rgba(28, 28, 28, .68)); font-size: 13px; line-height: 18px; }
+.rokbot-ux-setting__hint[data-error] { color: var(--sand-text-danger-primary, #cd2834); }
+.rokbot-ux-setting__end { display: flex; align-items: center; gap: 4px; flex: none; color: var(--sand-text-secondary, rgba(28, 28, 28, .68)); font-size: 13px; line-height: 18px; font-variant-numeric: tabular-nums; }
+.rokbot-ux-setting__end[data-small] { font-size: 12px; color: var(--sand-text-tertiary, rgba(28, 28, 28, .56)); }
+.rokbot-ux-setting--action { width: auto; margin: 0 6px; padding-inline: 8px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.rokbot-ux-setting--action:hover { background: var(--sand-bg-hover, rgba(28, 28, 28, .04)); }
+.rokbot-ux-setting--action:focus:not(:focus-visible) { outline: none; }
+.rokbot-ux-setting--action[aria-expanded="true"] svg { transform: rotate(90deg); }
+.rokbot-ux-setting__detail { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 14px 10px; color: var(--sand-text-secondary, rgba(28, 28, 28, .68)); font-size: 13px; line-height: 19px; overflow-wrap: anywhere; }
+.rokbot-ux-setting__detail .rokbot-ux-button { min-width: 64px; height: 32px; margin: 0; padding: 0 12px; font-size: 13px; }
+
+/* ---- spending: a page over the settings dialog, "‹ Settings" goes back ---- */
+.sand-settings-layout:has(> .rokbot-ux-cost) { position: relative; }
+.rokbot-ux-cost {
+  position: absolute; inset: 0; z-index: 4; overflow: auto; box-sizing: border-box; padding: 10px 46px 32px; border-radius: inherit;
+  background: var(--sand-bg-chrome, #fcfcfc); color: var(--sand-text-primary, #1c1c1c); font-size: 13px; line-height: 19px;
+}
+.rokbot-ux-cost__top { display: flex; align-items: center; justify-content: space-between; margin: 0 -36px 0 -14px; }
+.rokbot-ux-cost__back { display: inline-flex; align-items: center; gap: 2px; height: 32px; padding: 0 10px 0 4px; border: 0; border-radius: 8px; background: none; color: var(--sand-text-secondary, rgba(28, 28, 28, .68)); font: inherit; font-size: 13px; cursor: pointer; }
+.rokbot-ux-cost__back:hover { background: var(--sand-bg-hover, rgba(28, 28, 28, .06)); color: var(--sand-text-primary, #1c1c1c); }
+.rokbot-ux-cost__title { margin: 22px 0 0; font-size: 17px; line-height: 24px; font-weight: 600; }
+.rokbot-ux-cost__hero { display: flex; flex-direction: column; gap: 2px; margin-top: 20px; }
+.rokbot-ux-cost__label { color: var(--sand-text-secondary, rgba(28, 28, 28, .68)); font-size: 13px; line-height: 18px; }
+.rokbot-ux-cost__big { font-size: 32px; line-height: 40px; font-weight: 600; letter-spacing: -.5px; font-variant-numeric: tabular-nums; }
+.rokbot-ux-cost__periods { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 20px; padding: 12px 0; border-radius: var(--cursor-radius-xl, 14px); background: var(--sand-bg-elevated, #fff); outline: .5px solid var(--sand-border-tertiary-translucent, rgba(28, 28, 28, .08)); outline-offset: -.5px; }
+.rokbot-ux-cost__period { display: flex; flex-direction: column; gap: 2px; padding: 0 14px; }
+.rokbot-ux-cost__period + .rokbot-ux-cost__period { border-inline-start: 1px solid var(--sand-border-tertiary-translucent, rgba(28, 28, 28, .08)); }
+.rokbot-ux-cost__value { font-size: 15px; line-height: 22px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.rokbot-ux-cost__heading { margin: 28px 0 8px; padding-inline-start: 14px; color: var(--sand-text-secondary, rgba(28, 28, 28, .68)); font-size: 12px; line-height: 16px; font-weight: 400; }
+.rokbot-ux-cost__list { margin: 0; padding: 8px 0; border-radius: var(--cursor-radius-xl, 14px); background: var(--sand-bg-elevated, #fff); outline: .5px solid var(--sand-border-tertiary-translucent, rgba(28, 28, 28, .08)); outline-offset: -.5px; list-style: none; }
+.rokbot-ux-cost__member { display: flex; justify-content: space-between; gap: 16px; padding: 8px 14px; }
+.rokbot-ux-cost__member > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rokbot-ux-cost__member > span:last-child { flex: none; font-variant-numeric: tabular-nums; }
+.rokbot-ux-cost__note { margin: 16px 0 0; color: var(--sand-text-secondary, rgba(28, 28, 28, .68)); font-size: 12px; line-height: 18px; }
+.rokbot-ux-cost__empty { margin: 32px 0 0; color: var(--sand-text-secondary, rgba(28, 28, 28, .68)); font-size: 14px; line-height: 22px; }
 `;
 
   function ensureStyle(doc) {
@@ -444,6 +606,7 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
     composer = null,
     storage = null,
     now = () => Date.now(),
+    openSettings = null,
   } = {}) {
     if (!doc || typeof doc.querySelector !== 'function' || typeof call !== 'function') return { destroy() {}, refresh() {} };
     ensureStyle(doc);
@@ -455,7 +618,13 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
     let items = new Map();          // agentId -> its entry of the task overview
     let experts = null;             // null until asked once
     let room = 'unknown';
-    let notify = null;              // { supported, desktop } of this computer
+    let account = (() => { try { const saved = JSON.parse(store?.getItem?.(ACCOUNT_CACHE_KEY) ?? 'null'); return saved && typeof saved.admin === 'boolean' ? { admin: saved.admin } : null; } catch { return null; } })();
+    let version = '';               // of this app, '' until known or where there is none to show
+    let cost = null;                // the Host's amounts (ux-bridge.mjs costView), 'failed', or null before the first answer
+    let local = null;               // { supported, allowed }: using the software of this computer
+    let localBusy = false, localError = false, contactOpen = false, copied = false;
+    let costPage = null, wantCost = 0, settingsLayout = null;
+    const generalTries = new WeakMap();
     let destroyed = false, hiring = false, hireError = '';
     let menu = null, dialog = null, toastEl = null, passOffice = null;
     const spoke = new Set();        // apprentices the person answered from here
@@ -521,7 +690,26 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
     const loadExperts = () => load('experts', async () => {
       try { experts = (await call('experts'))?.items ?? []; } catch (error) { experts = experts ?? []; throw error; }
     });
-    const loadNotify = () => load('notify', async () => { notify = await call('notify-get'); });
+    const loadAccount = () => load('account', async () => {
+      const reply = await call('account');
+      account = { admin: reply?.admin === true };
+      try { store?.setItem?.(ACCOUNT_CACHE_KEY, JSON.stringify(account)); } catch {}
+    });
+    const loadAbout = () => load('about', async () => { version = displayVersion((await call('about'))?.version); });
+    let costAt = 0;
+    /** The amounts, at most once a minute; a failure keeps the last ones and only says so without any. */
+    const loadCost = (soon = false) => {
+      if (now() - costAt < (soon ? 10_000 : 60_000)) return loading.get('cost') ?? Promise.resolve();
+      costAt = now();
+      return load('cost', async () => {
+        let timeZone = 'UTC';
+        try { timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch {}
+        try { cost = await call('cost', { timeZone }); } catch (error) { if (!cost || cost === 'failed') cost = 'failed'; throw error; }
+      });
+    };
+    const loadLocal = () => load('local', async () => {
+      try { local = await call('local-get'); } catch (error) { local = local ?? { supported: false }; throw error; }
+    });
 
     let stateTimer = null, roomAt = 0;
     function stateSoon() { if (stateTimer === null) stateTimer = later(() => { stateTimer = null; void loadState(); }, 350); }
@@ -983,40 +1171,336 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
       }
     }
 
-    function syncSettings() {
-      const sound = doc.querySelector('.sand-settings-layout #sand-setting-notification-sound-enabled');
-      let row = doc.querySelector('.rokbot-ux-notify');
-      if (!sound?.parentElement) { row?.remove(); return; }
-      if (notify === null) { void loadNotify(); return; }
-      if (!notify?.supported) { row?.remove(); return; }
-      if (!row || row.nextElementSibling !== sound) {
-        row?.remove();
-        row = el('div', `${sound.className} rokbot-ux-notify`);
-        const copy = el('div', sound.querySelector('.sand-settings-copy')?.className ?? 'sand-settings-copy');
-        const label = el('span', 'sand-kit-text');
-        label.id = 'rokbot-ux-notify-label';
-        for (const [name, value] of [['data-color', 'primary'], ['data-level', 'sm'], ['data-weight', 'regular']]) label.setAttribute(name, value);
-        const wrap = el('div');
-        wrap.append(label);
-        copy.append(wrap);
-        const control = el('div', sound.querySelector('.sand-settings-control')?.className ?? 'sand-settings-control');
+    const ICON_CHEVRON = svg('<path d="M9.5 6l6 6-6 6"/>', 14);
+    const ICON_BACK = svg('<path d="M14.5 6l-6 6 6 6"/>', 16);
+    const iconOf = item => item.querySelector(':scope > [data-component="menu-item-left"] [data-icon-name], [data-icon-name]')?.getAttribute('data-icon-name') ?? '';
+
+    // ---- the account menu: Settings, a divider, Sign out with the version ----
+
+    function syncAccountMenu() {
+      for (const popup of doc.querySelectorAll('[role="menu"]')) {
+        const items = [...popup.querySelectorAll('[role="menuitem"]')];
+        const signOut = items.find(item => iconOf(item) === MENU_ICONS.signOut);
+        if (!signOut || !items.some(item => iconOf(item) === MENU_ICONS.settings)) continue;
+        setAttr(popup, 'data-rokbot-ux-account-menu', '');
+        for (const item of items) setAttr(item, 'data-rokbot-ux-hidden', MENU_ICONS.hidden.includes(iconOf(item)) ? '' : null);
+        let tag = signOut.querySelector(':scope > .rokbot-ux-menu-version');
+        if (!version) { tag?.remove(); continue; }
+        if (!tag) { tag = el('span', 'rokbot-ux-menu-version'); tag.setAttribute('aria-hidden', 'true'); signOut.appendChild(tag); }
+        setText(tag, version);
+      }
+    }
+
+    /** Up, down, Home and End move between the items that are shown; the official menu would stop on hidden ones. */
+    function onKeyCapture(event) {
+      if (destroyed || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      const popup = event.target?.closest?.('[data-rokbot-ux-account-menu]');
+      if (!popup) return;
+      const shown = [...popup.querySelectorAll('[role="menuitem"]')].filter(item => !item.closest('[data-rokbot-ux-hidden]'));
+      if (!shown.length) return;
+      const at = shown.indexOf(event.target.closest('[role="menuitem"]')), last = shown.length - 1;
+      const to = event.key === 'Home' ? 0 : event.key === 'End' ? last : event.key === 'ArrowDown' ? (at + 1) % shown.length : at <= 0 ? last : at - 1;
+      event.preventDefault();
+      event.stopPropagation();
+      shown[to].focus();
+    }
+
+    // ---- the line "spent this month" above the account button ----
+
+    function openCost() {
+      if (doc.querySelector('.sand-settings-layout')) { openCostPage(); return; }
+      if (typeof openSettings !== 'function') return;
+      wantCost = now();
+      try { openSettings(); } catch { wantCost = 0; }
+    }
+
+    function syncCostLine() {
+      const footer = doc.querySelector('.sand-agents-sidebar .sand-agents-sidebar__footer');
+      let line = doc.querySelector('.rokbot-ux-cost-line');
+      const words = footer && !phone() && typeof openSettings === 'function' ? costLine(iface, cost, text, doc.documentElement?.lang || locale) : '';
+      if (!words) { line?.remove(); return; }
+      if (!line || footer.firstElementChild !== line) {
+        line?.remove();
+        line = el('button', 'rokbot-ux-cost-line');
+        line.type = 'button';
+        line.append(el('span'));
+        line.insertAdjacentHTML('beforeend', ICON_CHEVRON);
+        line.addEventListener('click', openCost);
+        footer.insertBefore(line, footer.firstChild);
+      }
+      setText(line.firstElementChild, words);
+      setAttr(line, 'title', `${text('cost.title')}`);
+    }
+
+    // ---- the few-rows settings page ----
+
+    function settingRow(tag, labelText, labelId) {
+      const row = el(tag, `rokbot-ux-setting${tag === 'button' ? ' rokbot-ux-setting--action' : ''}`);
+      if (tag === 'button') row.type = 'button';
+      const copy = el('span', 'rokbot-ux-setting__copy'), label = el('span', 'rokbot-ux-setting__label', labelText);
+      if (labelId) label.id = labelId;
+      copy.append(label);
+      row.append(copy);
+      return row;
+    }
+
+    function signOutButton() {
+      return [...doc.querySelectorAll('.sand-settings-layout .sand-account-card button')].find(button => SIGN_OUT_LABELS.has(button.textContent.trim())) ?? null;
+    }
+
+    function buildCard(kind) {
+      const card = el('section', 'rokbot-ux-settings-card');
+      card.dataset.kind = kind;
+      const rows = el('div', 'rokbot-ux-settings-card__rows');
+      card.append(rows);
+      if (kind === 'top') {
+        const allow = settingRow('div', '', 'rokbot-ux-local-label');
+        allow.dataset.part = 'local';
+        const hint = el('span', 'rokbot-ux-setting__hint');
+        hint.id = 'rokbot-ux-local-hint';
+        allow.firstElementChild.append(hint);
         const toggle = el('button', 'rokbot-ux-switch');
         toggle.type = 'button';
         toggle.setAttribute('role', 'switch');
-        toggle.setAttribute('aria-labelledby', 'rokbot-ux-notify-label');
-        toggle.addEventListener('click', async () => {
-          const want = !(notify?.desktop !== false);
-          toggle.disabled = true;
-          try { notify = await call('notify-set', { desktop: want }); } catch {}
-          toggle.disabled = false;
+        toggle.setAttribute('aria-labelledby', 'rokbot-ux-local-label');
+        toggle.setAttribute('aria-describedby', 'rokbot-ux-local-hint');
+        toggle.addEventListener('click', () => void setLocal(!(local?.allowed === true)));
+        allow.append(toggle);
+        const spend = settingRow('button', '');
+        spend.dataset.part = 'cost';
+        spend.append(el('span', 'rokbot-ux-setting__end'));
+        spend.lastElementChild.append(el('span'));
+        spend.lastElementChild.insertAdjacentHTML('beforeend', ICON_CHEVRON);
+        spend.addEventListener('click', () => openCostPage(spend));
+        rows.append(allow, spend);
+      } else {
+        const contact = settingRow('button', '');
+        contact.dataset.part = 'contact';
+        contact.setAttribute('aria-controls', 'rokbot-ux-contact');
+        contact.append(el('span', 'rokbot-ux-setting__end'));
+        contact.lastElementChild.insertAdjacentHTML('beforeend', ICON_CHEVRON);
+        contact.addEventListener('click', () => { contactOpen = !contactOpen; copied = false; scheduleSync(); });
+        const detail = el('div', 'rokbot-ux-setting__detail');
+        detail.id = 'rokbot-ux-contact';
+        detail.append(el('span'));
+        const copy = el('button', 'rokbot-ux-button');
+        copy.type = 'button';
+        copy.addEventListener('click', async () => {
+          try { await win?.navigator?.clipboard?.writeText?.(iface.contact); copied = true; } catch {}
           scheduleSync();
         });
-        control.append(toggle);
-        row.append(copy, control);
-        sound.parentElement.insertBefore(row, sound);
+        detail.append(copy);
+        const out = settingRow('button', '');
+        out.dataset.part = 'signout';
+        const tag = el('span', 'rokbot-ux-setting__end');
+        tag.dataset.small = '';
+        tag.setAttribute('aria-hidden', 'true');
+        out.append(tag);
+        out.addEventListener('click', () => signOutButton()?.click());
+        rows.append(contact, detail, out);
       }
-      setText(row.querySelector('#rokbot-ux-notify-label'), text('notify.label'));
-      setAttr(row.querySelector('[role="switch"]'), 'aria-checked', notify.desktop !== false ? 'true' : 'false');
+      return card;
+    }
+
+    async function setLocal(allowed) {
+      if (localBusy || !local?.supported) return;
+      localBusy = true; localError = false;
+      scheduleSync();
+      try { local = await call('local-set', { allowed }); } catch { localError = true; }
+      localBusy = false;
+      scheduleSync();
+    }
+
+    function fillCards(top, bottom) {
+      const part = (card, name) => card.querySelector(`[data-part="${name}"]`);
+      const allow = part(top, 'local');
+      if (local === null) void loadLocal();
+      const offered = local?.supported === true;
+      if (allow.hidden !== !offered) allow.hidden = !offered;
+      setText(allow.querySelector('#rokbot-ux-local-label'), text('local.title'));
+      const hint = allow.querySelector('#rokbot-ux-local-hint');
+      setText(hint, text(localError ? 'local.failed' : 'local.hint'));
+      setAttr(hint, 'data-error', localError ? '' : null);
+      setAttr(hint, 'role', localError ? 'alert' : null);
+      const toggle = allow.querySelector('[role="switch"]');
+      setAttr(toggle, 'aria-checked', local?.allowed === true ? 'true' : 'false');
+      if (toggle.disabled !== localBusy) toggle.disabled = localBusy;
+
+      const spend = part(top, 'cost');
+      setText(spend.querySelector('.rokbot-ux-setting__label'), text('cost.title'));
+      const amount = cost && cost !== 'failed' && cost.priced && Number.isFinite(cost.month?.cost)
+        ? `${text('cost.month')} ${formatMoney(cost.month.cost, cost.currency, doc.documentElement?.lang || locale)}` : '';
+      setText(spend.querySelector('.rokbot-ux-setting__end > span'), amount);
+
+      const contact = part(bottom, 'contact'), detail = bottom.querySelector('#rokbot-ux-contact');
+      setText(contact.querySelector('.rokbot-ux-setting__label'), text('contact.title'));
+      setAttr(contact, 'aria-expanded', contactOpen ? 'true' : 'false');
+      if (detail.hidden !== !contactOpen) detail.hidden = !contactOpen;
+      setText(detail.firstElementChild, iface.contact ? text('contact.body', { contact: iface.contact }) : text('contact.none'));
+      const copy = detail.querySelector('button');
+      const canCopy = Boolean(iface.contact) && typeof win?.navigator?.clipboard?.writeText === 'function';
+      if (copy.hidden !== !canCopy) copy.hidden = !canCopy;
+      setText(copy, text(copied ? 'contact.copied' : 'contact.copy'));
+
+      const out = part(bottom, 'signout');
+      if (out.hidden !== !signOutButton()) out.hidden = !signOutButton();
+      setText(out.querySelector('.rokbot-ux-setting__label'), text('signout'));
+      setText(out.querySelector('.rokbot-ux-setting__end'), version ? text('about.version', { version }) : '');
+    }
+
+    function syncHeading(layout, simple) {
+      const heading = layout?.querySelector('#sand-settings-panel-general-heading');
+      if (!heading) return;
+      let twin = heading.nextElementSibling?.hasAttribute('data-rokbot-ux-twin') ? heading.nextElementSibling : null;
+      const panel = heading.closest('section[aria-labelledby]');
+      if (!simple) {
+        twin?.remove();
+        setAttr(heading, 'data-rokbot-ux-replaced', null);
+        if (panel?.getAttribute('aria-labelledby') === 'rokbot-ux-settings-heading') panel.setAttribute('aria-labelledby', heading.id);
+        return;
+      }
+      if (!twin) {
+        twin = doc.createElement('h2');
+        twin.setAttribute('data-rokbot-ux-twin', '');
+        twin.id = 'rokbot-ux-settings-heading';
+        heading.after(twin);
+      }
+      if (twin.className !== heading.className) twin.className = heading.className;
+      setText(twin, text('settings.title'));
+      setAttr(heading, 'data-rokbot-ux-replaced', '');
+      setAttr(panel, 'aria-labelledby', twin.id);
+    }
+
+    function syncSettings() {
+      const layout = doc.querySelector('.sand-settings-layout');
+      if (layout !== settingsLayout) {
+        settingsLayout = layout;
+        // Each time Settings opens: who this is, the amounts and the switch, fresh.
+        if (layout) { void loadAccount(); void loadCost(true); void loadLocal(); }
+        if (costPage && costPage.layout !== layout) closeCostPage(false);
+      }
+      const general = layout?.querySelector('.sand-settings-general');
+      // No "General" page after three tries (the official page changed): the full page, as it is.
+      const lost = Boolean(layout) && !general && (generalTries.get(layout)?.count ?? 0) >= 3;
+      const simple = Boolean(layout) && !phone() && !lost && simpleSettings(iface, account);
+      setAttr(doc.documentElement, 'data-rokbot-ux-settings', layout ? (simple ? 'simple' : 'full') : null);
+      syncHeading(layout, simple);
+      if (!simple || !general) {
+        for (const node of doc.querySelectorAll('.rokbot-ux-settings-card')) node.remove();
+        for (const node of doc.querySelectorAll('[data-rokbot-ux-keep]')) node.removeAttribute('data-rokbot-ux-keep');
+      }
+      if (simple && !general) {
+        // Another page of Settings is open (a link went there): back to the one with the rows.
+        const tries = generalTries.get(layout) ?? { count: 0, at: 0 };
+        if (tries.count < 3 && now() - tries.at > 400) {
+          generalTries.set(layout, { count: tries.count + 1, at: now() });
+          (layout.querySelector('[data-rokbot-settings-row="general"]') ?? layout.querySelector('button[aria-controls="sand-settings-panel-general"]'))?.click();
+        }
+      }
+      if (simple && general) {
+        const features = general.querySelector('#sand-setting-features')?.closest('.sand-settings-general > *') ?? null;
+        for (const child of general.children) setAttr(child, 'data-rokbot-ux-keep', child === features ? '' : null);
+        let top = general.querySelector(':scope > .rokbot-ux-settings-card[data-kind="top"]');
+        let bottom = general.querySelector(':scope > .rokbot-ux-settings-card[data-kind="bottom"]');
+        top ??= buildCard('top');
+        bottom ??= buildCard('bottom');
+        if (general.firstElementChild !== top) general.insertBefore(top, general.firstChild);
+        if (general.lastElementChild !== bottom) general.appendChild(bottom);
+        fillCards(top, bottom);
+      }
+      if (layout && wantCost) { wantCost = 0; openCostPage(); }
+      else if (wantCost && now() - wantCost > 5000) wantCost = 0;
+      if (costPage) renderCostPage();
+    }
+
+    // ---- spending: a page over the settings dialog ----
+
+    function closeCostPage(focusBack = true) {
+      if (!costPage) return;
+      const { page, back, inert } = costPage;
+      costPage = null;
+      page.remove();
+      for (const node of inert) node.removeAttribute('inert');
+      if (focusBack && back?.isConnected) back.focus?.();
+    }
+
+    function openCostPage(back = null) {
+      const layout = doc.querySelector('.sand-settings-layout');
+      if (!layout) return;
+      closeCostPage(false);
+      const page = el('div', 'rokbot-ux-cost');
+      page.setAttribute('role', 'region');
+      page.setAttribute('aria-labelledby', 'rokbot-ux-cost-title');
+      const top = el('div', 'rokbot-ux-cost__top');
+      const backButton = el('button', 'rokbot-ux-cost__back');
+      backButton.type = 'button';
+      backButton.innerHTML = ICON_BACK;
+      backButton.append(el('span', '', text('cost.back')));
+      backButton.addEventListener('click', () => closeCostPage(true));
+      const close = el('button', 'rokbot-ux-icon-button');
+      close.type = 'button';
+      close.setAttribute('aria-label', text('close'));
+      close.innerHTML = ICON_CLOSE;
+      // The official close button is under this page; it closes the whole dialog.
+      close.addEventListener('click', () => {
+        const official = [...(layout.closest('[role="dialog"]') ?? layout).querySelectorAll('button:has([data-icon-name="close"])')].find(button => !page.contains(button));
+        official?.click();
+      });
+      top.append(backButton, close);
+      const title = el('h2', 'rokbot-ux-cost__title', text('cost.title'));
+      title.id = 'rokbot-ux-cost-title';
+      const body = el('div', 'rokbot-ux-cost__body');
+      body.setAttribute('aria-live', 'polite');
+      page.append(top, title, body);
+      page.addEventListener('keydown', event => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault(); event.stopPropagation();
+        closeCostPage(true);
+      });
+      // What is under the page is out of reach of the keyboard and screen readers while it is open.
+      const inert = [...layout.children].filter(child => !child.hasAttribute('inert'));
+      for (const node of inert) node.setAttribute('inert', '');
+      layout.appendChild(page);
+      costPage = { page, body, back, layout, inert };
+      renderCostPage();
+      backButton.focus();
+      void loadCost(true);
+    }
+
+    function renderCostPage() {
+      const { body } = costPage;
+      const lang = doc.documentElement?.lang || locale;
+      const signature = JSON.stringify([zh(), cost]);
+      if (body.dataset.signature === signature) return;
+      body.dataset.signature = signature;
+      body.replaceChildren();
+      const note = (key, className = 'rokbot-ux-cost__empty') => body.append(el('p', className, text(key)));
+      if (cost === null) { note('cost.loading'); return; }
+      if (cost === 'failed') { note('cost.failed'); return; }
+      if (!cost.priced) { note('cost.unpriced'); return; }
+      const money = value => Number.isFinite(value) ? formatMoney(value, cost.currency, lang) : '—';
+      const hero = el('div', 'rokbot-ux-cost__hero');
+      hero.append(el('span', 'rokbot-ux-cost__label', text('cost.month')), el('span', 'rokbot-ux-cost__big', money(cost.month?.cost)));
+      const periods = el('div', 'rokbot-ux-cost__periods');
+      for (const key of ['today', 'last7', 'last30', 'lastMonth']) {
+        const period = el('div', 'rokbot-ux-cost__period');
+        period.append(el('span', 'rokbot-ux-cost__label', text(`cost.${key}`)), el('span', 'rokbot-ux-cost__value', money(cost[key]?.cost)));
+        periods.append(period);
+      }
+      body.append(hero, periods);
+      const rows = memberRows(cost.members);
+      if (rows.length) {
+        body.append(el('h3', 'rokbot-ux-cost__heading', text('cost.byMember')));
+        const list = el('ul', 'rokbot-ux-cost__list');
+        for (const member of rows) {
+          const item = el('li', 'rokbot-ux-cost__member');
+          item.append(el('span', '', member.name || text('cost.other')), el('span', '', money(member.cost)));
+          list.append(item);
+        }
+        body.append(list);
+      }
+      if (cost.partial) note('cost.partial', 'rokbot-ux-cost__note');
+      note('cost.note', 'rokbot-ux-cost__note');
     }
 
     let rowsSignature = '';
@@ -1036,6 +1520,8 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
       syncDown(main, agent);
       syncLearning(main, agent);
       syncDecisions(main);
+      syncAccountMenu();
+      syncCostLine();
       syncSettings();
       if (dialog) renderExperts();
     }
@@ -1052,36 +1538,44 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
     const observer = typeof MO === 'function' ? new MO(scheduleSync) : null;
     observer?.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-current', 'data-grok-state', 'class', 'lang'] });
     doc.addEventListener('click', onClickCapture, true);
-    const onVisible = () => { if (doc.visibilityState !== 'hidden') { void loadInterface(); void loadState(); void loadRoom(); void loadExperts(); } };
+    doc.addEventListener('keydown', onKeyCapture, true);
+    const onVisible = () => { if (doc.visibilityState !== 'hidden') { void loadInterface(); void loadState(); void loadRoom(); void loadExperts(); void loadAccount(); void loadCost(); } };
     doc.addEventListener('visibilitychange', onVisible);
     const stopProgress = typeof onProgress === 'function' ? onProgress(() => { stateSoon(); roomSoon(); }) : null;
     const every = (fn, ms) => { const id = setInterval(() => { if (!destroyed && doc.visibilityState !== 'hidden') fn(); }, ms); id.unref?.(); return id; };
-    const intervals = [every(() => { void loadState(); void loadRoom(); }, 30_000), every(() => { void loadInterface(); void loadExperts(); }, 5 * 60_000)];
+    const intervals = [every(() => { void loadState(); void loadRoom(); }, 30_000), every(() => { void loadInterface(); void loadExperts(); void loadCost(); }, 5 * 60_000)];
 
-    void loadInterface(); void loadState(); void loadRoom(); void loadExperts();
+    void loadInterface(); void loadState(); void loadRoom(); void loadExperts(); void loadAccount(); void loadAbout(); void loadCost();
     try { sync(); } catch {}
 
     return {
-      refresh: () => Promise.all([loadInterface(), loadState(), loadRoom(), loadExperts()]).then(() => { try { sync(); } catch {} }),
+      refresh: () => Promise.all([loadInterface(), loadState(), loadRoom(), loadExperts(), loadAccount(), loadAbout(), loadCost(true)]).then(() => { try { sync(); } catch {} }),
       hire,
       openExperts: () => openExperts(null),
+      openCost,
       destroy() {
         destroyed = true;
         observer?.disconnect();
         doc.removeEventListener('click', onClickCapture, true);
+        doc.removeEventListener('keydown', onKeyCapture, true);
         doc.removeEventListener('visibilitychange', onVisible);
         try { stopProgress?.(); } catch {}
         for (const id of intervals) clearInterval(id);
         for (const id of timers) clearTimeout(id);
-        closeMenu(); closeExperts(); toastEl?.remove();
-        for (const node of doc.querySelectorAll('.rokbot-ux-dot, .rokbot-ux-badge, .rokbot-ux-preview, .rokbot-ux-room, .rokbot-ux-down, .rokbot-ux-learning, .rokbot-ux-empty, .rokbot-ux-notify')) node.remove();
+        closeMenu(); closeExperts(); closeCostPage(false); toastEl?.remove();
+        syncHeading(doc.querySelector('.sand-settings-layout'), false);
+        for (const node of doc.querySelectorAll('.rokbot-ux-dot, .rokbot-ux-badge, .rokbot-ux-preview, .rokbot-ux-room, .rokbot-ux-down, .rokbot-ux-learning, .rokbot-ux-empty, .rokbot-ux-cost-line, .rokbot-ux-settings-card, .rokbot-ux-menu-version')) node.remove();
+        for (const name of ['data-rokbot-ux-hidden', 'data-rokbot-ux-keep', 'data-rokbot-ux-account-menu']) for (const node of doc.querySelectorAll(`[${name}]`)) node.removeAttribute(name);
+        doc.documentElement?.removeAttribute?.('data-rokbot-ux-settings');
       },
     };
   }
 
   return {
     INTERFACE_DEFAULTS, BANNED_WORDS, TEXT, CACHE_KEY, LEARNING_WAIT_MS, LEARNING_SHOWN_MS, PLUS_SELECTOR, OFFICE_ADD_SELECTOR,
+    ACCOUNT_CACHE_KEY, MENU_ICONS,
     normalizeInterface, isZh, textOf, learningState, rowState, previewOf, plusChoice, approvalWords, uuid,
+    simpleSettings, displayVersion, formatMoney, costLine, memberRows,
     installApprenticeUx,
   };
 });

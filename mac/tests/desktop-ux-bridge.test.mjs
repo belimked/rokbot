@@ -8,7 +8,7 @@ import { APPRENTICE_PLACEHOLDER_NAMES } from '../../host/runtime/local-onboardin
 const REQUEST = '3f2b8a1c-4d5e-4f60-8a7b-9c0d1e2f3a4b';
 const notFound = () => Object.assign(new Error('Not found'), { httpStatus: 404 });
 
-function harness({ routes = {}, commands = {}, notifications = null } = {}) {
+function harness({ routes = {}, commands = {}, localExec = null, version = '' } = {}) {
   const requests = [], sent = [], opened = [];
   const bridge = createUxBridge({
     request: async (endpoint, body, signal, method) => {
@@ -24,7 +24,8 @@ function harness({ routes = {}, commands = {}, notifications = null } = {}) {
       return typeof reply === 'function' ? reply(args) : reply;
     },
     openAgent: id => opened.push(id),
-    notifications: () => notifications,
+    localExec: () => localExec,
+    version: () => version,
     timeout: () => undefined,
   });
   return { bridge, requests, sent, opened };
@@ -127,16 +128,67 @@ test('experts: the list, and using one opens the copy; an older Host has none', 
   assert.equal(requests.filter(item => item.endpoint.includes('..')).length, 0);
 });
 
-test('the notification switch of this computer; none where there are no system notifications', async () => {
-  let preferences = { sound: 'ping-2-tick', playSound: true, desktop: true };
-  const notifications = { getPreferences: () => ({ ...preferences }), setPreferences: async value => (preferences = { ...value }) };
-  const { bridge } = harness({ notifications });
-  assert.deepEqual(await bridge.handle({ action: 'notify-get' }), { supported: true, desktop: true });
-  assert.deepEqual(await bridge.handle({ action: 'notify-set', desktop: false }), { supported: true, desktop: false });
-  assert.deepEqual(preferences, { sound: 'ping-2-tick', playSound: true, desktop: false }, 'the sound is kept');
-  await assert.rejects(bridge.handle({ action: 'notify-set', desktop: 'no' }), /Invalid notification choice/);
-  assert.deepEqual(await harness().bridge.handle({ action: 'notify-get' }), { supported: false });
-  await assert.rejects(harness().bridge.handle({ action: 'notify-set', desktop: true }), /Invalid notification choice/);
+test('no notification switch any more: system notifications are always shown', async () => {
+  for (const action of ['notify-get', 'notify-set']) await assert.rejects(harness().bridge.handle({ action, desktop: false }), /Unsupported request/);
+});
+
+test('who is signed in and the version: for which settings page to show and the line next to "Sign out"', async () => {
+  assert.deepEqual(await harness({ routes: { 'GET /local/status': { role: 'admin', isAdmin: true } } }).bridge.handle({ action: 'account' }), { admin: true });
+  assert.deepEqual(await harness({ routes: { 'GET /local/status': { role: 'member', isAdmin: false } } }).bridge.handle({ action: 'account' }), { admin: false });
+  await assert.rejects(harness().bridge.handle({ action: 'account' }), /not found/i, 'the interface keeps what it knew');
+  assert.deepEqual(await harness({ version: '1.8.0' }).bridge.handle({ action: 'about' }), { version: '1.8.0' });
+  assert.deepEqual(await harness().bridge.handle({ action: 'about' }), { version: '' });
+});
+
+test('using the software of this computer is the local-exec permission: on unless "never"', async () => {
+  let permission = 'never';
+  const localExec = { getLocalToolPermission: () => permission, setLocalToolPermission: async ({ permission: next }) => (permission = next) };
+  const { bridge } = harness({ localExec });
+  assert.deepEqual(await bridge.handle({ action: 'local-get' }), { supported: true, allowed: false });
+  assert.deepEqual(await bridge.handle({ action: 'local-set', allowed: true }), { supported: true, allowed: true });
+  assert.equal(permission, 'ask', 'on means asking each time');
+  assert.deepEqual(await bridge.handle({ action: 'local-set', allowed: false }), { supported: true, allowed: false });
+  assert.equal(permission, 'never');
+  permission = 'always';
+  assert.deepEqual(await bridge.handle({ action: 'local-set', allowed: true }), { supported: true, allowed: true });
+  assert.equal(permission, 'always', '"always" stays "always"');
+  await assert.rejects(bridge.handle({ action: 'local-set', allowed: 'yes' }), /Invalid choice/);
+  // The Web has no software of this computer to use.
+  assert.deepEqual(await harness().bridge.handle({ action: 'local-get' }), { supported: false });
+  await assert.rejects(harness().bridge.handle({ action: 'local-set', allowed: true }), /Invalid choice/);
+});
+
+test('the cost: amounts only, passed on from the Host; anything else in the answer is dropped', async () => {
+  const reply = { version: 1, priced: true, currency: 'CNY', partial: false, today: { cost: 1.2, total: 99 }, last7: { cost: 8.5 }, last30: { cost: 30.1 },
+    month: { from: '2026-12-01', to: '2026-12-17', cost: 21.4 }, lastMonth: { cost: 35 }, requests: 12, model: 'secret',
+    members: [{ id: 'a', name: '老张', cost: 12.3, input: 5 }, { id: 'b', cost: 'x' }] };
+  const { bridge, requests } = harness({ routes: { 'GET /local/usage/cost?timeZone=Asia%2FShanghai': reply } });
+  assert.deepEqual(await bridge.handle({ action: 'cost', timeZone: 'Asia/Shanghai' }), { priced: true, currency: 'CNY', partial: false,
+    today: { cost: 1.2 }, last7: { cost: 8.5 }, last30: { cost: 30.1 }, month: { cost: 21.4 }, lastMonth: { cost: 35 },
+    members: [{ id: 'a', name: '老张', cost: 12.3 }] });
+  assert.equal(requests.length, 1);
+  // A time zone that is not one is not sent on.
+  const other = harness({ routes: { 'GET /local/usage/cost?timeZone=UTC': { priced: false } } });
+  assert.deepEqual((await other.bridge.handle({ action: 'cost', timeZone: '../x' })).month, { cost: null });
+});
+
+test('the cost from a Host before /local/usage/cost: read off the usage report', async () => {
+  const report = (cost, extra = {}) => ({ today: '2026-12-17', priced: true, currency: 'CNY', totals: { cost, requests: 3, costRecorded: 3, total: 900 }, ...extra });
+  const zone = 'timeZone=Asia%2FShanghai&limit=1';
+  const { bridge, requests } = harness({ routes: {
+    [`GET /local/usage/report?${zone}&range=today`]: report(1),
+    [`GET /local/usage/report?${zone}&range=7d`]: report(7),
+    [`GET /local/usage/report?${zone}&range=30d`]: report(30),
+    [`GET /local/usage/report?${zone}&range=custom&from=2026-12-01&to=2026-12-17`]: report(20, { dimensions: { agent: [
+      { key: 'b', label: 'b', cost: 5, total: 10 }, { key: 'a', label: '老张', cost: 15, total: 5 }, { key: '(none)', label: null, cost: 1 }] } }),
+    [`GET /local/usage/report?${zone}&range=custom&from=2026-11-01&to=2026-11-30`]: report(40),
+  } });
+  assert.deepEqual(await bridge.handle({ action: 'cost', timeZone: 'Asia/Shanghai' }), { priced: true, currency: 'CNY', partial: false,
+    today: { cost: 1 }, last7: { cost: 7 }, last30: { cost: 30 }, month: { cost: 20 }, lastMonth: { cost: 40 },
+    members: [{ id: 'a', name: '老张', cost: 15 }, { id: 'b', name: '', cost: 5 }] });
+  assert.equal(requests[0].endpoint, '/local/usage/cost?timeZone=Asia%2FShanghai');
+  // Neither: the interface says it cannot see the cost now.
+  await assert.rejects(harness().bridge.handle({ action: 'cost', timeZone: 'Asia/Shanghai' }));
 });
 
 test('anything else is refused', async () => {

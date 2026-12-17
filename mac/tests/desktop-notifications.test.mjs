@@ -52,10 +52,11 @@ const bot = overrides => notificationAgent({
   ...overrides,
 });
 
-async function harness(t, { protocolLaunch = false, agentId = 'bot-1' } = {}) {
+async function harness(t, { protocolLaunch = false, agentId = 'bot-1', stored = null } = {}) {
   FakeNotification.created.length = 0;
   const profile = await mkdtemp(path.join(tmpdir(), 'rokbot-notify-'));
   t.after(() => rm(profile, { recursive: true, force: true }));
+  if (stored) await writeFile(path.join(profile, 'notifications.json'), JSON.stringify(stored));
   const streams = {}, played = [], decisions = [];
   let agents = [bot({ id: agentId })];
   const settle = async () => { for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve)); };
@@ -117,28 +118,21 @@ test('turning the sound off keeps toasts and stops playback', async t => {
 test('the choice is stored in the profile and read back on the next launch', async t => {
   const { notices, profile } = await harness(t);
   await notices.setPreferences({ sound: 'ping-5-chime-b', playSound: false });
-  assert.deepEqual(await notices.getPreferences(), { sound: 'ping-5-chime-b', playSound: false, desktop: true });
+  assert.deepEqual(await notices.getPreferences(), { sound: 'ping-5-chime-b', playSound: false });
   const saved = JSON.parse(await readFile(path.join(profile, 'notifications.json'), 'utf8'));
-  assert.deepEqual(saved.preferences, { sound: 'ping-5-chime-b', playSound: false, desktop: true });
+  assert.deepEqual(saved.preferences, { sound: 'ping-5-chime-b', playSound: false });
 });
 
-test('the person can turn system notifications off on this computer; saving the sound keeps the choice', async t => {
-  const { notices, played, decisions, reply, profile } = await harness(t);
-  assert.equal(notices.getPreferences().desktop, true, 'on unless turned off');
-  await notices.setPreferences({ ...notices.getPreferences(), desktop: false });
-  // The official settings page saves the sound without the switch.
-  await notices.setPreferences({ sound: 'ping-2-tick', playSound: true });
-  assert.equal(notices.getPreferences().desktop, false);
-  assert.equal(JSON.parse(await readFile(path.join(profile, 'notifications.json'), 'utf8')).preferences.desktop, false);
+test('system notifications have no switch: a choice stored by an earlier version is dropped', async t => {
+  const { notices, played, decisions, reply, profile } = await harness(t, { stored: { preferences: { sound: 'ping-2-tick', playSound: true, desktop: false } } });
+  assert.deepEqual(notices.getPreferences(), { sound: 'ping-2-tick', playSound: true });
   await reply();
-  assert.equal(FakeNotification.created.length, 0);
-  assert.deepEqual(played, [], 'no sound either');
-  assert.ok(decisions.some(item => item.outcome === 'turned-off'));
-  await assert.rejects(notices.setPreferences({ sound: 'ping-2-tick', playSound: true, desktop: 'no' }), /Invalid notification preferences/);
-
-  await notices.setPreferences({ ...notices.getPreferences(), desktop: true });
-  await reply('third reply');
-  assert.equal(FakeNotification.created.length, 0, 'the same reply is not a new one');
+  assert.equal(FakeNotification.created.length, 1, 'shown although the old switch was off');
+  assert.deepEqual(played, ['ping-2-tick']);
+  assert.ok(!decisions.some(item => item.outcome === 'turned-off'));
+  // A switch value sent along is not kept.
+  await notices.setPreferences({ sound: 'ping-3-double-tick', playSound: true, desktop: false });
+  assert.deepEqual(JSON.parse(await readFile(path.join(profile, 'notifications.json'), 'utf8')).preferences, { sound: 'ping-3-double-tick', playSound: true });
 });
 
 test('a toast says whether the work is finished or an answer is needed, with two buttons on Windows', async t => {

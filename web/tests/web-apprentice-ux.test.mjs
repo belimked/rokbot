@@ -15,7 +15,8 @@ test('bridge.js imports the interface and installs it with the shared request br
   const bridge = await readFile(path.join(REPO, 'web/client/bridge.js'), 'utf8');
   assert.ok(bridge.includes("import './desktop/apprentice-ux.js';"));
   assert.ok(bridge.includes("import { createUxBridge } from './desktop/ux-bridge.mjs';"));
-  assert.match(bridge, /createUxBridge\(\{ request: gateway\.request, command: gateway\.command, openAgent \}\)/);
+  assert.match(bridge, /createUxBridge\(\{ request: gateway\.request, command: gateway\.command, openAgent, version: \(\) => androidBoot\.appVersion \|\| '' \}\)/);
+  assert.match(bridge, /installApprenticeUx\?\.\(\{[\s\S]*?openSettings: \(\) => emit\('open-settings', \{\}\)/);
   assert.match(bridge, /RokBotApprenticeUx\?\.installApprenticeUx\?\.\(\{[\s\S]*?call: \(action, payload\) => uxBridge\.handle\(\{ \.\.\.payload, action \}\)/);
   assert.match(bridge, /installApprenticeUx\?\.\(\{[\s\S]*?onProgress: callback => window\.localBot\.onTaskProgress/);
 });

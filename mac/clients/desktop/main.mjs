@@ -181,7 +181,8 @@ const uxBridge = createUxBridge({
   request: (...args) => { if (!gateway) throw new Error(localText('还没有连上。', 'Not connected.')); return gateway.request(...args); },
   command: (...args) => { if (!gateway) throw new Error(localText('还没有连上。', 'Not connected.')); return gateway.command(...args); },
   openAgent: id => openAgent(id),
-  notifications: () => notifications,
+  version: () => app.getVersion(),
+  localExec: () => localExec?.handlers ?? null,
 });
 // HTML attachment previews read through the current gateway (draft attachments from the staging folder).
 let stagedAttachments = null;
