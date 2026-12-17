@@ -280,3 +280,125 @@ Host 侧完全复用现有逻辑：没有岗位和职责的新成员，`local-on
 - 界面：`web/tests/fixture-host.mjs` + Playwright 走一遍名单状态、「＋」菜单（含键盘）、请专家、招学徒、空状态和决定按钮的尺寸，截图不入库；
 - Web：`web/tests/web-apprentice-ux.test.mjs`（模块随包发布并被装入）；
 - 回归：`ci/check-inputs.mjs`、`ci/*.test.mjs`、`host/tests`、windows／mac／web 现有测试，与 b9862ef 对比只看新增失败；`build.mjs --check` 确认 recipe 未变。
+
+## 14. 第二批：账户菜单与设置页（账1、账2、主3）
+
+用户 12-17 拍板的范围：账户菜单只留两项；设置页对普通用户收成几行；费用从 Host 拿、只给金额；系统通知不再有开关。做法和首批一样：全部在界面模块 `apprentice-ux.cjs` 里做，**recipe 一个字节不动**（账户菜单和设置页都是官方组件，能按图标名、`data-*` 属性和现有 `.sand-settings-*` 类名从外面找到；需要真正改官方行为的只有「默认关」一处，在主进程里做，见 14.3）。
+
+### 14.1 账户菜单（账1）
+
+左下头像弹出的菜单（官方 `[role=menu][data-component=menu-popup]`，由 `[data-sidebar-account-pill]` 打开）现在是：支持 ›、设置 ┃ 账户与连接、退出登录。
+
+- 认菜单项靠官方图标名，不靠文字（中英文都一样）：`book`＝支持（子菜单），`gear`＝设置，`person-add`＝账户与连接，`arrow-bracket-from-left`＝退出登录；
+- 「支持」「账户与连接」加 `data-rokbot-ux-hidden`，样式 `display: none`。结果是：设置 ┃ 退出登录，两组之间原有的分隔线留着；
+- 「退出登录」行尾加一段小字版本号（12px、次要文字色、`aria-hidden`，读屏不念）。版本号由主进程给（`app.getVersion()`，经 `rokbot-local:ux` 的 `about`）；Web 版本号不是数字时不显示；
+- 键盘：官方菜单的上下键会落到被隐藏的项上（焦点丢失），所以模块在菜单上捕获 ↑↓ Home End，只在看得见的项之间移动焦点；Enter、Esc 仍由官方处理；
+- 管理员和普通用户一样（「账户与连接」对管理员仍在完整设置页的账户卡上）；
+- 方案原文里「官网下载新版链接」用户这次没要，不做。检查更新和服务器地址的入口（`[data-sidebar-footer-action]`，在「本地工作区」右边、有更新变蓝）不动。
+
+### 14.2 设置页（账2）
+
+**谁看哪一版**：`role=admin` 的账号，或者界面开关表 `show.fullSettings=true`（默认 `false`，管理员可以给整个 Host 放开）时，看完整的原设置页；其余看收口版。角色取 `GET /local/status` 的 `role`（经 `rokbot-local:ux` 的 `account`），上次读到的值存 `localStorage`（`rokbot.account.v1`），读不到时按普通用户显示。这是用户提出的建议做法，可以否决：否决的话只改 `simpleSettings()` 一个纯函数。
+
+**收口版长这样**（手机布局不做，仍是原样）：
+
+```
+设置                                     ×
+┌────────────────────────────────────────┐
+│ 允许操作本机已安装的软件            [○ ]│
+│ 关着的时候学徒不会打开你电脑上的任何软件  │
+├────────────────────────────────────────┤
+│ 费用明细                       本月 ¥… ›│
+└────────────────────────────────────────┘
+功能                     ← 官方「设置 → 通用 → 功能」那一节，原样保留
+┌────────────────────────────────────────┐
+│ 办公室                              [● ]│
+└────────────────────────────────────────┘
+┌────────────────────────────────────────┐
+│ 联系管理员                            › │
+├────────────────────────────────────────┤
+│ 退出登录                       版本 1.8.0│
+└────────────────────────────────────────┘
+```
+
+- 做法：设置对话框打开、且该看收口版时，`<html>` 加 `data-rokbot-ux-settings="simple"`。模块先切到「通用」（点 `settings-nav.cjs` 的 `[data-rokbot-settings-row=general]`，没有它就点官方的 `aria-controls=sand-settings-panel-general`），然后样式隐藏左侧导航和通用页里除「功能」那一节（含 `#sand-setting-features`）以外的所有节，在通用页最前和最后各插一节自己的卡片（同 `tasks-proactive.cjs` 往设置页插行的做法）。标题「通用」显示成「设置」。「功能」就是 `feature-settings.js` 画的那一节，位置、做法、存储都不动；Host 没推功能时这一节本来就不画，两张卡片挨着；
+- ①「允许操作本机已安装的软件」：**复用现有的本机执行权限**，不另造。桌面客户端本来就有 `local-exec.mjs` 的 `permission`（`ask | never | always`，存在 `<profile>/local-exec/settings.json`，同步给 Host 的 `localToolPermission`，完整设置页「电脑」里的官方选项改的也是它；`never` 时本机命令、原生电脑操作和 Codex 都停）。开关的读法：`permission !== 'never'` 为开；关＝`never`；开＝`ask`（每次用到时仍弹首批改过字的「这件活要用你电脑上的软件 / 允许它这样做吗？」卡；原来是 `always` 的保持 `always`）。经 `rokbot-local:ux` 的 `local-get` / `local-set` 调 `getLocalToolPermission` / `setLocalToolPermission`。Web 没有本机执行（`services.js` 固定 `never`），这一行不显示；
+- **默认关**：`settings.json` 不存在（从没选过）时 `permission` 由 `ask` 改为 `never`。存过选择的电脑保持原样。**这会让升级前从没动过这个选项、靠默认 `ask` 在用本机执行的人升级后变成关**，需要用户确认（见 14.6）；
+- ②「费用明细 ›」：行尾先显示本月金额，点开在设置框里换成费用页（见 14.4），左上「‹ 设置」回来；
+- ④「联系管理员 ›」：点开写「管理员：〈contact〉」和〔复制〕；开关表 `contact` 为空时写「管理员还没有留联系方式，请直接找你们的管理员。」；
+- ⑤「退出登录」：点它等于点账户卡上官方的「退出登录」（卡片只是隐藏了，按钮还在），走官方的退出流程；行尾小字版本号；
+- 其余旧项（账户卡、Bot 图标样式、会话列表、语音、外观/语言主题、系统、通知、模型配置、用量、电脑、数据与迁移、更新等）在收口版里只是不显示，组件照常挂着，深链接打开设置时也先切回通用页；不做权限拦截。
+
+### 14.3 系统通知不再有开关
+
+去掉首批 `2f04ee8`（规划里记作 2f04ee8）加的那套：`notifications.mjs` 不再读写 `preferences.desktop`，以前存过 `false` 的也不再生效，干完活／要回答时一律发系统通知；`ux-bridge.mjs` 去掉 `notify-get` / `notify-set`；界面模块不再往「通知」页插行。通知标题（「干完了」「需要你回答」）和 Windows 的两个按钮保留。提示音仍跟官方的提示音设置走（普通用户看不到这一项，默认开）。
+
+### 14.4 费用：Host 接口
+
+新增 `GET /local/usage/cost?timeZone=<IANA>`（设备令牌；Web 监听白名单 `WEB_DEVICE_PATHS` 加上）。只回金额，不回 token、模型、请求数：
+
+```jsonc
+{
+  "version": 1,
+  "priced": true,             // Host 有 usage-prices.json；false 时下面所有 cost 都是 null
+  "currency": "CNY",          // usage-prices.json 的 currency，缺省 null（客户端按 ¥ 显示）
+  "partial": false,           // 这段时间里有用量的模型没定价，金额偏少
+  "today":     { "cost": 1.2 },
+  "last7":     { "cost": 8.5 },
+  "last30":    { "cost": 30.1 },
+  "month":     { "from": "2026-12-01", "to": "2026-12-17", "cost": 21.4 },
+  "lastMonth": { "from": "2026-11-01", "to": "2026-11-30", "cost": 35.0 },
+  "members":   [ { "id": "…", "name": "老张", "cost": 12.3 } ]   // 本月，按金额从大到小，最多 20 个，只含花了钱的
+}
+```
+
+- 计价和 `/local/usage/report` 完全同一套（`usage-report.mjs` 的 `rowCost`、同一份 `usage-prices.json`），实现是 `usage-report.mjs` 新增的 `usageCost()`：一次读出「上月 1 日」和「30 天前」中更早的那天到今天的账本，逐行算钱再按本地日期归到各段；
+- 普通用户只算自己能看到的成员（和用量报表同一个 `usageFilterFor`），管理员是整个 Host；
+- 旧接口 `/local/usage`、`/local/usage/report` 不变，旧客户端不受影响。新客户端连旧 Host 拿到 404 时，`ux-bridge.mjs` 退回去读 `/local/usage/report`（本月用 `range=custom`，再读 `today`、`7d`、`30d`），只取 `totals.cost` 和成员金额，界面看到的形状一样；再失败就当「暂时看不到费用」。
+
+### 14.5 「本月已花 ¥Y ›」（主3）
+
+- 左栏底部头像那一行上方插一行纯文字按钮「本月已花 ¥21.40 ›」（13px、次要文字色，悬停变主文字色，点击区高 32px）。点它打开设置并直接进费用页（桌面 `rokbot-local:open-settings`，Web `emit('open-settings')`）；管理员看到的是完整设置页上盖一层费用页，「‹ 设置」回到完整页；
+- 受开关表 `show.cost` 控制（默认 `true`）；Host 没定价、读不到、或在手机布局时不显示这一行；
+- 和设置页里的费用页同一份数据：模块里只有一处 `loadCost()`，启动时、窗口回到前台、打开设置时各读一次，最多 60 秒一次；
+- 金额：`CNY` 或没写币种显示「¥」，两位小数；其他币种用 `Intl.NumberFormat` 的币种格式。
+
+**界面开关表**新增两个键（Host `client-features.mjs` 与客户端 `normalizeInterface` 同步；管理页「界面入口」加两行开关）：`show.cost`（默认 `true`）、`show.fullSettings`（默认 `false`）。保存接口对缺少的新键沿用当前值，旧脚本按四个键保存也不报错。
+
+费用页（设置框里）：
+
+```
+‹ 设置
+费用明细
+本月  ¥21.40                    （大字）
+今天 ¥1.20 · 近 7 天 ¥8.50 · 近 30 天 ¥30.10 · 上个月 ¥35.00
+本月按学徒
+  老张                     ¥12.30
+  小李                     ¥9.10
+按管理员定的价格算，仅供参考。
+```
+
+没定价：「管理员还没有定价格，暂时算不出花了多少。」；读不到：「暂时看不到费用，请稍后再试。」；有没定价的部分：再加一句「有一部分没有定价，没算在里面。」。都是中文，不出现英文报错和技术词（`BANNED_WORDS`，单测覆盖新增文案）。
+
+### 14.6 风险与要用户定的
+
+1. **默认关会关掉老用户的本机执行**：见 14.2。若不想影响老用户，可以改成「只对新装的电脑默认关」，但老电脑也没有 `settings.json`，分不出来，只能再加一个「已迁移」标记。
+2. **`show.cost` 只管左栏那一行**：设置页的「费用明细」按用户原话总在；若希望关了 `show.cost` 时设置页这一行也不出现，改一处判断即可。
+3. **菜单项靠图标名、设置节靠 `#sand-setting-features` 和 `.sand-settings-general > section` 认**：官方改了这些就退回原样（菜单四项、完整设置页），不会白屏。
+4. **角色读不到时按普通用户显示**：管理员断网时打开设置会先看到收口版，连上后（`/local/status` 回来）变完整版。
+5. **功能弹窗里的「设置 → 通用 → 功能」**：收口版里没有「通用」这个字（标题叫「设置」），但「功能」那一节就在设置里，位置没变；要不要改那句提示请用户定。
+
+### 14.7 改动的文件
+
+| 文件 | 改什么 |
+| --- | --- |
+| `host/runtime/usage-report.mjs` | `usageCost()` |
+| `host/server/index.mjs` | `GET /local/usage/cost` |
+| `host/server/web-routes.mjs` | 白名单加 `usage/cost` |
+| `host/server/client-features.mjs`、`host/server/public/client-features.js`、`locales-en.js` | `show.cost`、`show.fullSettings`；管理页两行 |
+| `mac/clients/desktop/ux-bridge.mjs` | `account`、`about`、`cost`（含旧 Host 回退）、`local-get`、`local-set`；去掉 `notify-*` |
+| `mac/clients/desktop/main.mjs` | 把版本号和本机执行的两个方法交给 ux-bridge |
+| `mac/clients/desktop/local-exec.mjs` | 没选过时默认 `never` |
+| `mac/clients/desktop/notifications.mjs` | 去掉 `desktop` 开关 |
+| `mac/clients/desktop/apprentice-ux.cjs`、`apprentice-ux-loader.cjs`、`web/client/bridge.js` | 菜单、设置页、费用页、联系管理员、左栏费用行；`openSettings` |
+| 测试 | `host/tests/usage-cost.test.mjs`、`client-features.test.mjs`、`web-client.test.mjs`；`mac/tests/apprentice-ux.test.mjs`、`desktop-ux-bridge.test.mjs`、`desktop-notifications.test.mjs`、`local-exec` 默认值 |
