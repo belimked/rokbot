@@ -12,7 +12,7 @@ function office(globals = {}) {
   const module = { exports: {} };
   const context = vm.createContext({ console, setTimeout: () => 0, module, exports: module.exports, navigator: { userAgent: '' }, ...globals });
   vm.runInContext(`${groups};globalThis.__groups = typeof RokBotListGroups === 'undefined' ? module.exports : RokBotListGroups;`, context);
-  const names = ['rokCreateBot', 'rokOfficeNewBot', 'rokOfficeNewLook', 'ROK_OFFICE_SHAPES', 'ROK_OFFICE_TINTS', 'ROK_OFFICE_HEADS', 'ROK_OFFICE_COLORS', 'rokOfficeStatus', 'rokOfficeJob', 'rokOfficeLook', 'rokOfficeUsage', 'rokOfficeReply', 'rokOfficeQueued', 'rokOfficeDoing', 'rokOfficeMoves', 'rokOfficeRecent', 'rokOfficeParse', 'rokOfficeAgo', 'rokOfficeCount', 'rokOfficeChoices', 'rokOfficeSeats', 'rokOfficePositions', 'rokOfficeRemote', 'rokCreateOfficeStore', 'rokOfficeAvailable'];
+  const names = ['rokCreateBot', 'rokOfficeNewBot', 'rokOfficeNewLook', 'ROK_OFFICE_SHAPES', 'ROK_OFFICE_TINTS', 'ROK_OFFICE_HEADS', 'ROK_OFFICE_COLORS', 'rokOfficeStatus', 'rokOfficeJob', 'rokOfficeLook', 'rokOfficeUsage', 'rokOfficeReply', 'rokOfficeQueued', 'rokOfficeDoing', 'rokOfficeMoves', 'rokOfficeRecent', 'rokOfficeParse', 'rokOfficeAgo', 'rokOfficeCount', 'rokOfficeChoices', 'rokOfficeSeats', 'rokOfficePositions', 'rokOfficeRemote', 'rokCreateOfficeStore', 'rokOfficeAvailable', 'rokOfficeDuties', 'rokOfficeLearning'];
   vm.runInContext(`const rokListGroupOf = agent => __groups.groupOf(agent);${read('office.js')};${read('office-create.js')};globalThis.out = { ${names} };`, context);
   return context.out;
 }
@@ -315,4 +315,39 @@ test('the features section has a registered settings anchor; without one the who
     assert.ok(spec.includes('[`features`,`general`]') && spec.includes('RokFeatureSettings') && read('feature-settings.js').includes("anchorId: 'features'"), target);
   }
   assert.ok(!JSON.stringify(specForTarget('linux-x64')).includes('RokFeature'));
+});
+
+// docs/client-ux-v2.md section 15: the office says "apprentice", keeps today's figures for
+// administrators and shows what a member can do as the profile page does.
+const ux = (await import('node:module')).createRequire(import.meta.url)('../../mac/clients/desktop/apprentice-ux.cjs');
+
+test('the office splits duties and tells learning the way the profile page does', () => {
+  const { rokOfficeDuties, rokOfficeLearning } = office();
+  const samples = ['', '  ', '1. 做海报\n2. 写文案。\n- 排版', '职责：负责新品海报设计；整理素材。回复客户问题！', '主要职责：\n• 跟单\n• 对账',
+    Array.from({ length: 12 }, (_, i) => `第${i}件事`).join('\n'), 'x'.repeat(120), '一、接单\n二、出图\n二、出图'];
+  for (const text of samples) assert.deepEqual(plain(rokOfficeDuties(text)), ux.dutiesOf(text), JSON.stringify(text));
+  assert.deepEqual(plain(rokOfficeDuties('1. 做海报\n2. 写文案。\n- 排版')), ['做海报', '写文案', '排版']);
+  assert.equal(rokOfficeDuties(Array.from({ length: 12 }, (_, i) => `第${i}件事`).join('\n')).length, 8);
+  const now = Date.UTC(2025, 0, 2);
+  for (const agent of [{ createdAt: now - 60_000 }, { createdAt: now - 3 * 3600_000 }, { createdAt: now - 30 * 3600_000 }, { createdAt: now - 60_000, title: '文员' },
+    { createdAt: now - 60_000, description: '跟单' }, { createdAt: now - 60_000, isGroup: true }, {}]) {
+    const hasDuties = typeof agent.description === 'string' && agent.description.trim() !== '';
+    assert.equal(rokOfficeLearning(agent, now), ux.learningState({ ...agent, hasDuties }, now) !== '', JSON.stringify(agent));
+  }
+});
+
+test('the office speaks of apprentices; today\'s figures only for administrators', () => {
+  const source = read('office.js'), create = read('office-create.js');
+  for (const text of [source, create]) assert.doesNotMatch(text, /rokOfficeText\('[^']*机器人/);
+  assert.match(source, /rokOfficeText\('办公室', 'Office'\)/);
+  assert.match(source, /rokOfficeText\('还没有学徒', 'No apprentices yet'\)/);
+  assert.match(source, /addLabel = rokOfficeText\('招一个学徒', 'Take on an apprentice'\)/);
+  assert.match(create, /rokOfficeText\('招一个学徒', 'Take on an apprentice'\)/);
+  assert.match(create, /rokOfficeText\('新学徒', 'New apprentice'\)/);
+  assert.match(source, /html:not\(\[data-rokbot-ux-admin="1"\]\) \.rok-of__usage\{display:none\}/);
+  // The new words of the member panel avoid the words people should not have to learn.
+  for (const text of ['办公室', '还没有学徒', '招一个学徒', '新学徒', '学习中', '我会做的事', '还在学，学完会列在这里', 'No apprentices yet', 'Take on an apprentice', 'New apprentice', 'What I can do', 'Still learning. It will be listed here once learned']) {
+    assert.ok(source.includes(text) || create.includes(text), text);
+    for (const word of ux.BANNED_WORDS) assert.ok(!text.toLowerCase().includes(word.toLowerCase()), `${text} contains ${word}`);
+  }
 });

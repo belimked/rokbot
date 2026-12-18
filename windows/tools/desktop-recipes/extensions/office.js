@@ -159,6 +159,37 @@ function rokOfficeUsage(report) {
   return { total: report.totals.total ?? 0, requests: report.totals.requests ?? 0 };
 }
 
+// --- What a member can do (docs/client-ux-v2.md section 15) ----------------------------------------
+// The same rules as the profile page (mac/clients/desktop/apprentice-ux.cjs dutiesOf and
+// learningState, unit-tested to agree); copied because the office runs in the app, not the preload.
+const ROK_OFFICE_DUTY_MARKER = /^\s*(?:[-*•·・●○▪◦]|\d{1,2}\s*[.、)）]|[（(]\d{1,2}[)）]|[①-⑳]|[一二三四五六七八九十]{1,2}\s*[、.])\s*/;
+const ROK_OFFICE_DUTY_HEADING = /^(?:主要职责|工作职责|岗位职责|职责|我会做的事|duties|responsibilities)\s*[：:]\s*/i;
+
+/** "What I can do": the duties (the member's description, one per line) as at most eight plain lines. */
+function rokOfficeDuties(description) {
+  const source = String(description ?? '').replace(/\r/g, '').trim();
+  if (!source) return [];
+  let lines = source.split('\n').map(item => item.replace(ROK_OFFICE_DUTY_MARKER, '').trim()).filter(Boolean);
+  lines = lines.filter((item, index) => !(index < lines.length - 1 && item.length <= 20 && /[：:]$/.test(item)));
+  if (lines.length === 1) lines = lines[0].replace(ROK_OFFICE_DUTY_HEADING, '').split(/(?<=[。；;！!？?])\s*/);
+  const out = [];
+  for (const raw of lines) {
+    let item = raw.replace(ROK_OFFICE_DUTY_HEADING, '').replace(ROK_OFFICE_DUTY_MARKER, '').replace(/[。；;，,、！!\s]+$/, '').trim();
+    if (!item) continue;
+    if ([...item].length > 80) item = `${[...item].slice(0, 79).join('')}…`;
+    if (!out.includes(item)) out.push(item);
+    if (out.length === 8) break;
+  }
+  return out;
+}
+
+/** Learning: no position and no duties written down yet, and taken on less than a day ago. */
+function rokOfficeLearning(agent, now = Date.now()) {
+  if (!agent || agent.isGroup === true || String(agent.title ?? '').trim() !== '' || String(agent.description ?? '').trim() !== '') return false;
+  const created = typeof agent.createdAt === 'string' && !/^\d+$/.test(agent.createdAt) ? Date.parse(agent.createdAt) : Number(agent.createdAt);
+  return created > 0 && now - created < 24 * 60 * 60_000;
+}
+
 // --- The scene from the Host ----------------------------------------------------------------------
 // Messages with the sandboxed frame (host/server/client-features/office/frame.js). What comes back
 // is checked and cut to size here: the frame decides where Bots stand and which rooms there are,
@@ -389,8 +420,8 @@ function RokOfficeButton() {
   const state = RokUseOffice();
   RokUseFeatures();
   if (!rokOfficeAvailable() || !rokFeatureStore().shows('office')) return null;
-  const label = state.open ? rokOfficeText('回到聊天', 'Back to chat') : rokOfficeText('机器人办公室', 'Bot office');
-  return Q.jsx(Ym, { content: label, children: Q.jsx(Wf, { 'aria-label': rokOfficeText('机器人办公室', 'Bot office'), 'aria-pressed': state.open, isSelected: state.open,
+  const label = state.open ? rokOfficeText('回到聊天', 'Back to chat') : rokOfficeText('办公室', 'Office');
+  return Q.jsx(Ym, { content: label, children: Q.jsx(Wf, { 'aria-label': rokOfficeText('办公室', 'Office'), 'aria-pressed': state.open, isSelected: state.open,
     className: 'rokbot-office-toggle', onClick: () => rokOfficeStore().toggle(), style: B5.newButton,
     glyph: Q.jsx('span', { 'aria-hidden': true, className: ROK_OFFICE_ICON_CLASS, 'data-size': 'lg', children: rokOfficeIcon(ROK_OFFICE_ICONS.bot, { size: 16, width: 2 }) }) }) });
 }
@@ -529,6 +560,10 @@ const ROK_OFFICE_CSS = `
 @media (prefers-reduced-motion:reduce){.rok-of__say i,.rok-of__drawer{animation:none}}
 .rok-of__empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--of-mut)}
 .rok-of--small .rok-of__usage{display:none}
+/* Today's figures are for administrators: apprentice-ux.cjs marks <html data-rokbot-ux-admin="1"> for them; unknown hides them. */
+html:not([data-rokbot-ux-admin="1"]) .rok-of__usage{display:none}
+.rok-of__tag{display:inline-block;margin-left:8px;padding:1px 8px;border-radius:10px;background:var(--of-field);color:var(--of-mut);font-size:12px;line-height:18px;font-weight:500;vertical-align:3px}
+.rok-of__duties{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px;font-size:13px;line-height:20px;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text}
 .rok-of--small .rok-of__side{width:230px}
 @media (max-height:700px),(max-width:900px){.rok-of__side{width:220px;gap:8px}.rok-of__waits{padding:8px 4px 4px}.rok-of__waits div{max-height:100px}}
 html[data-rok-office] [data-needs-model-banner]{display:none!important}
@@ -742,10 +777,10 @@ function RokOffice({ state }) {
   const count = kind => [...status.values()].filter(value => value === kind).length;
   const busy = count('busy'), waiting = bots.filter(agent => status.get(agent.id) === 'wait');
   const queued = bots.filter(rokOfficeQueued), working = [...bots.filter(agent => status.get(agent.id) === 'busy'), ...queued], idle = count('idle') - queued.length;
-  const summary = !bots.length ? rokOfficeText('还没有机器人', 'No Bots yet')
+  const summary = !bots.length ? rokOfficeText('还没有学徒', 'No apprentices yet')
     : [busy ? rokOfficeText(`${busy} 个在忙`, `${busy} working`) : null, waiting.length ? rokOfficeText(`${waiting.length} 个等你`, `${waiting.length} waiting for you`) : null,
       queued.length ? rokOfficeText(`${queued.length} 个排队`, `${queued.length} in line`) : null, idle ? rokOfficeText(`${idle} 个空闲`, `${idle} idle`) : null].filter(Boolean).join(rokOfficeText('，', ', '));
-  const foldLabel = state.folded ? rokOfficeText('展开列表', 'Show the list') : rokOfficeText('收起列表', 'Hide the list'), addLabel = rokOfficeText('添加机器人', 'Add Bot');
+  const foldLabel = state.folded ? rokOfficeText('展开列表', 'Show the list') : rokOfficeText('收起列表', 'Hide the list'), addLabel = rokOfficeText('招一个学徒', 'Take on an apprentice');
   const roomName = id => { const entry = rooms.find(item => item[0] === id); return entry ? rokOfficeText(entry[1], entry[2]) : ''; };
   const styleName = styles.length > 1 ? styles.find(item => item[0] === style) : null;
   const gone = item => {
@@ -765,7 +800,7 @@ function RokOffice({ state }) {
   const inRoom = id => (layout ? [...layout.places.values()].filter(item => item.room === id).length : 0);
 
   return rokOfficeEl('section', { ref: root, tabIndex: -1, className: `rok-of${windows ? ` rok-of--windows${night === (theme === 'dark') ? '' : ' rok-of--bar'}` : ' rok-of--mac'}${state.folded ? ' rok-of--wide' : ''}${compact ? ' rok-of--small' : ''}${beside ? ' rok-of--drawer' : ''}`, 'data-night': night,
-    'aria-label': rokOfficeText('机器人办公室', 'Bot office'), style: { left: area.left, outline: 'none', '--of-drawer': `${wide}px` } },
+    'aria-label': rokOfficeText('办公室', 'Office'), style: { left: area.left, outline: 'none', '--of-drawer': `${wide}px` } },
     remote ? rokOfficeEl('iframe', { key: 'frame', ref: frame, className: 'rok-of__canvas rok-of__frame', sandbox: 'allow-scripts', referrerPolicy: 'no-referrer', tabIndex: -1, title: roomName(room), 'aria-hidden': true })
       : rokOfficeEl('canvas', { key: 'canvas', ref: canvas, className: 'rok-of__canvas', role: 'img', 'aria-label': roomName(room) }),
     rokOfficeEl('div', { className: 'rok-of__drag' }),
@@ -1013,13 +1048,18 @@ function RokOfficeDrawer({ agent, look, engine, status, roomName }) {
   Z.useEffect(() => { if (face.current) engine.PixelOffice.portrait(face.current, { ...look, sk: `face|${look.id}|${look.color}|${look.shape}|${look.wear.hat}|${look.wear.kind}` }); });
   const chips = (label, list, current, choose) => rokOfficeEl('div', { role: 'group', 'aria-label': label }, rokOfficeEl('h3', null, label),
     rokOfficeEl('div', { className: 'rok-of__chips' }, list.map(([id, zh, en]) => rokOfficeEl('button', { key: id || 'none', type: 'button', 'aria-pressed': id === current, onClick: () => choose(id) }, rokOfficeText(zh, en)))));
+  const duties = rokOfficeDuties(agent.description);
   return rokOfficeEl('section', { className: 'rok-of__drawer', 'aria-label': name },
     rokOfficeEl('div', { className: 'rok-of__face', style: { background: `${look.color}33` } },
       rokOfficeEl('canvas', { ref: face, width: 44, height: 52, 'aria-hidden': true }),
       rokOfficeEl('button', { ref: close, type: 'button', 'aria-label': rokOfficeText('收起', 'Close details'), onClick: () => store.setDrawer(false) }, rokOfficeIcon(ROK_OFFICE_ICONS.close))),
     rokOfficeEl('div', { className: 'rok-of__body' },
-      rokOfficeEl('div', null, rokOfficeEl('h2', null, name),
+      rokOfficeEl('div', null, rokOfficeEl('h2', null, name, rokOfficeLearning(agent) ? rokOfficeEl('span', { className: 'rok-of__tag' }, rokOfficeText('学习中', 'Learning')) : null),
         rokOfficeEl('p', null, [agent.title, roomName ? rokOfficeText(`现在在${roomName}`, `In the ${roomName.toLowerCase()}`) : ''].filter(Boolean).join(rokOfficeText('，', ', ')))),
+      // Read only, as on the profile page: what it can do is changed by telling it.
+      rokOfficeEl('div', null, rokOfficeEl('h3', null, rokOfficeText('我会做的事', 'What I can do')),
+        duties.length ? rokOfficeEl('ul', { className: 'rok-of__duties' }, duties.map((item, index) => rokOfficeEl('li', { key: index }, item)))
+          : rokOfficeEl('p', null, rokOfficeText('还在学，学完会列在这里', 'Still learning. It will be listed here once learned'))),
       chips(rokOfficeText('帽子', 'Hat'), ROK_OFFICE_HATS, look.wear.hat, hat => store.dress(agent.id, { hat })),
       chips(rokOfficeText('衣服', 'Clothes'), ROK_OFFICE_CLOTHES, look.wear.kind, cloth => store.dress(agent.id, { cloth })),
       rokOfficeEl('p', null, rokOfficeText('只保存在这台电脑上。在健身房里会换成运动服。', 'Kept on this computer only. In the gym everyone wears sportswear.')),
