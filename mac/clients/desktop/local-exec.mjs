@@ -1,7 +1,7 @@
 import { rokText } from './i18n.mjs';
 import Module, { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
-import { readFile, writeFile, rename, mkdir, rm } from 'node:fs/promises';
+import { readFile, writeFile, rename, mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { createNativeComputer } from './native-computer.mjs';
@@ -108,19 +108,27 @@ export function deferHelloUntilWelcome(provider, { fallbackDelayMs = 2000 } = {}
   return provider;
 }
 
-/**
- * The stored choice of <profile>/local-exec/settings.json: 'ask' | 'never' | 'always'. A computer
- * where nobody chose yet does not use the software installed on it ('never'): Settings > "Allow
- * using the software installed on this computer" starts off (docs/client-ux-v2.md section 14.2).
- */
+/** The stored choice of <profile>/local-exec/settings.json: 'ask' | 'never' | 'always', or null. */
 export function storedLocalPermission(text) {
   try { const value = JSON.parse(text); if (['ask', 'never', 'always'].includes(value?.permission)) return value.permission; } catch {}
-  return 'never';
+  return null;
+}
+
+/**
+ * The permission a computer starts with when nobody chose yet (docs/client-ux-v2.md section 14.2).
+ * A new install does not use the software installed on it ('never'): Settings > "Allow using the
+ * software installed on this computer" starts off. A computer an older client already ran on (its
+ * local-exec folder is there) keeps the old default 'ask', so updating turns nothing off.
+ * createLocalExec stores the result, which marks the computer as decided.
+ */
+export function initialLocalPermission(text, { installedBefore = false } = {}) {
+  return storedLocalPermission(text) ?? (installedBefore ? 'ask' : 'never');
 }
 
 export async function createLocalExec({ payload, profile, config, command, request, window }) {
   const original = loadLocalExecDaemon(path.join(payload, 'local-exec-daemon/main.cjs'));
   const directory = path.join(profile, 'local-exec');
+  const installedBefore = await stat(directory).then(() => true, () => false);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const root = path.join(directory, 'workspace');
   await mkdir(root, { recursive: true, mode: 0o700 });
@@ -131,9 +139,11 @@ export async function createLocalExec({ payload, profile, config, command, reque
   let native, codex, closed = false;
   // The Host derives the platform from this prefix; macOS keeps its original form.
   const machineId = `${process.platform === 'win32' ? 'win' : process.platform === 'linux' ? 'linux' : 'mac'}-${config.deviceId}`;
-  let permission = storedLocalPermission(await readFile(settingsPath, 'utf8').catch(() => '')), writes = Promise.resolve();
+  const storedText = await readFile(settingsPath, 'utf8').catch(() => '');
+  let permission = initialLocalPermission(storedText, { installedBefore }), writes = Promise.resolve();
   const serialize = task => { writes = writes.catch(() => {}).then(task); return writes; };
   const save = async (filename, value) => { await writeFile(`${filename}.tmp`, JSON.stringify(value), { mode: 0o600 }); await rename(`${filename}.tmp`, filename); };
+  if (!storedLocalPermission(storedText)) await serialize(() => save(settingsPath, { permission })).catch(() => {});
   const provider = new original.Provider({ root, computerId: machineId, computerLabel: os.hostname(),
     resolveConnection: async () => ({ baseUrl: config.server, token: config.token }),
     isSupervised: async () => !window.isDestroyed(),

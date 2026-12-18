@@ -1,0 +1,57 @@
+name: Regenerate desktop recipes
+
+# 手动触发。改了 windows/tools/desktop-recipes/（spec.mjs 或 extensions/）之后，在云端用官方原版
+# 重新生成提交进仓库的 recipe（*/patchers/desktop/recipes/*.gbp.gz + manifest.json），再用 --check
+# 逐字节复核，有变化就提交回触发的分支。只提交 recipe，不上传任何官方程序。
+# Node 22 与 Build clients 一致（zlib 版本决定 recipe 字节）。
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: '要重新生成的目标（逗号分隔：windows,linux-x64,linux-arm64）'
+        type: string
+        default: 'windows'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: recipes-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  regenerate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install recipe tool dependencies
+        run: npm ci --prefix mac/patchers/desktop --ignore-scripts --no-audit --no-fund
+      - name: Regenerate and check
+        env:
+          TARGETS_INPUT: ${{ inputs.targets }}
+        run: |
+          set -euo pipefail
+          IFS=',' read -ra targets <<< "$TARGETS_INPUT"
+          for t in "${targets[@]}"; do
+            t="$(echo "$t" | xargs)"
+            case "$t" in windows|linux-x64|linux-arm64) ;; *) echo "::error::不支持的目标 $t（mac 需要 macOS，不在这里生成）"; exit 1;; esac
+            node windows/tools/desktop-recipes/build.mjs --target "$t"
+            node windows/tools/desktop-recipes/build.mjs --target "$t" --check
+          done
+          git status --short
+      - name: Commit regenerated recipes
+        env:
+          TARGETS_INPUT: ${{ inputs.targets }}
+        run: |
+          set -euo pipefail
+          git add -- '*/patchers/desktop/recipes/*' 'linux/patchers/desktop/*/recipes/*'
+          if git diff --cached --quiet; then echo "recipe 没有变化"; exit 0; fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "chore(recipes): regenerate desktop recipes (${TARGETS_INPUT})"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

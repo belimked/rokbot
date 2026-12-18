@@ -117,7 +117,7 @@ function RokFeatureDialog({ feature }) {
       Q.jsxs('div', { id: 'rok-feature-body', style: { display: 'grid', gap: 8 }, children: [
         Q.jsx('p', { children: text(feature.description) }),
         Q.jsx('p', { children: text(feature.uses) }),
-        Q.jsx('p', { children: rokOfficeText('以后可以在「设置 → 通用 → 功能」里更改。', 'You can change this later in Settings > General > Features.') }),
+        Q.jsx('p', { children: rokOfficeText('以后可以在「设置 → 功能」里更改。', 'You can change this later in Settings > Features.') }),
       ] }),
       error ? Q.jsx('p', { className: 'rok-cv-note rok-cv-note--error', role: 'alert', children: error }) : null,
       Q.jsxs('div', { className: 'rok-cv-dialog__actions', children: [
