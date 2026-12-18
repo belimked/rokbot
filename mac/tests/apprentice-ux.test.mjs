@@ -16,7 +16,7 @@ const { INTERFACE_DEFAULTS, interfaceSettings } = await import('../../host/serve
 test('the built-in switches are the ones the Host sends when nothing is set', () => {
   assert.deepEqual(ux.normalizeInterface(null), interfaceSettings(null));
   assert.deepEqual(ux.INTERFACE_DEFAULTS, INTERFACE_DEFAULTS);
-  assert.deepEqual(ux.normalizeInterface(undefined).show, { apps: false, manageApps: false, groups: false, experts: true, cost: true, fullSettings: false });
+  assert.deepEqual(ux.normalizeInterface(undefined).show, { apps: false, manageApps: false, groups: false, experts: true, cost: true, fullSettings: false, fullProfile: false });
 });
 
 test('a broken interface table falls back part by part, never as a whole', () => {
@@ -33,7 +33,7 @@ test('a broken interface table falls back part by part, never as a whole', () =>
     contact: ' 王经理  分机 8001 ',
     text: { 'room.free': ' 有空 ', 'Bad Key': 'x', 'empty.title': '', 'room.queue': 5, ['x'.repeat(50)]: 'long key' },
   });
-  assert.deepEqual(value.show, { apps: true, manageApps: false, groups: false, experts: false, cost: true, fullSettings: false });
+  assert.deepEqual(value.show, { apps: true, manageApps: false, groups: false, experts: false, cost: true, fullSettings: false, fullProfile: false });
   assert.deepEqual(value.jobs, ['设计', '一二三四五六七八九十一二', 'a', 'b', 'c', 'd']);
   assert.equal(value.contact, '王经理 分机 8001');
   assert.deepEqual(value.text, { 'room.free': '有空' });
@@ -196,6 +196,9 @@ test('entries switched off are hidden by attributes on <html>, decision buttons 
   assert.match(source, /html\[data-rokbot-ux-apps="0"\] \.sand-agents-sidebar \[data-sidebar-marketplace\] \{ display: none !important; \}/);
   assert.match(source, /html\[data-rokbot-ux-manage-apps="0"\] \.sand-plugins__installed-preview \{ display: none !important; \}/);
   assert.match(source, /html\[data-rokbot-ux-groups="0"\] \.sand-agents-sidebar button\[data-rokbot-group-create\] \{ display: none !important; \}/);
+  assert.match(source, /html:not\(\[data-rokbot-ux-admin="1"\]\) \.rok-of \.rok-of__usage \{ display: none !important; \}/);
+  assert.match(source, /setAttr\(rootEl, 'data-rokbot-ux-admin', account\?\.admin === true \? '1' : '0'\);/);
+  assert.match(source, /setAttr\(rootEl, 'data-rokbot-ux-profile', fullProfile\(iface, account\) \? 'full' : 'simple'\);/);
   assert.match(source, /\.rokbot-ux-button \{[^}]*height: 40px; margin: 2px 0;/);
   assert.match(source, /\.sand-widget-wrap form\[data-rokbot-ux-options\] > div > button \{[^}]*height: 40px !important; margin: 2px 0 !important;/);
   assert.match(source, /\.rokbot-ux-menu__item \{[^}]*min-height: 56px;/);
@@ -238,4 +241,36 @@ test('from the office, "take on an apprentice" goes on in the office\'s own add 
   assert.match(source, /item\(ICON_APPRENTICE, text\('hire\.title'\), text\('hire\.subtitle'\), \(\) => hireFrom\(plus\)\)/);
   assert.match(source, /if \(isOfficeAdd\(plus\) && plus\.isConnected\) \{ passOffice = plus; plus\.click\(\); passOffice = null; return; \}/);
   assert.match(source, /if \(!plus \|\| plus === passOffice\) return;/);
+});
+
+// docs/client-ux-v2.md section 15: the profile page, the group dialog and the office.
+test('the whole profile page is for administrators, or for everyone when the Host says so', () => {
+  const iface = ux.normalizeInterface(null);
+  assert.equal(iface.show.fullProfile, false);
+  assert.equal(ux.fullProfile(iface, null), false, 'not known who this is: the plain page');
+  assert.equal(ux.fullProfile(iface, { admin: false }), false);
+  assert.equal(ux.fullProfile(iface, { admin: true }), true);
+  assert.equal(ux.fullProfile(ux.normalizeInterface({ show: { fullProfile: true } }), { admin: false }), true);
+  assert.equal(ux.fullProfile(ux.normalizeInterface({ show: { fullSettings: true } }), { admin: false }), false, 'the settings switch is another one');
+  assert.equal(ux.fullProfile(null, undefined), false);
+});
+
+test('a name without the title after it; never an empty name', () => {
+  const cases = [['老张-PA', '老张'], ['老张 - PA', '老张'], ['老张（运营助理）', '老张'], ['老张(HR)', '老张'], ['张三 | Skill Expert', '张三'], ['老王·设计师-PA', '老王'],
+    ['小李', '小李'], ['新学徒', '新学徒'], ['PA', 'PA'], ['-PA', '-PA'], ['GPT-4', 'GPT-4'], ['A/B测试', 'A/B测试'], ['Mary-Jane', 'Mary-Jane'], ['小林（周末）', '小林（周末）'],
+    ['', ''], [null, ''], ['  老张   -  PA  ', '老张']];
+  for (const [name, plain] of cases) assert.equal(ux.plainName(name), plain, String(name));
+});
+
+test('"What I can do": the duties as at most eight plain lines', () => {
+  assert.deepEqual(ux.dutiesOf(''), []);
+  assert.deepEqual(ux.dutiesOf(null), []);
+  assert.deepEqual(ux.dutiesOf('1. 做海报\n2. 写文案。\n- 排版\n\n'), ['做海报', '写文案', '排版']);
+  assert.deepEqual(ux.dutiesOf('主要职责：\n• 跟单\n• 对账'), ['跟单', '对账']);
+  assert.deepEqual(ux.dutiesOf('职责：负责新品海报设计；整理素材。回复客户问题！'), ['负责新品海报设计', '整理素材', '回复客户问题']);
+  assert.deepEqual(ux.dutiesOf('（1）接单\n（2）接单\n③ 出图'), ['接单', '出图']);
+  assert.equal(ux.dutiesOf(Array.from({ length: 12 }, (_, i) => `事${i}`).join('\n')).length, 8);
+  const long = ux.dutiesOf('长'.repeat(100))[0];
+  assert.equal([...long].length, 80);
+  assert.ok(long.endsWith('…'));
 });

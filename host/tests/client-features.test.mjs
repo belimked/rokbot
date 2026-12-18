@@ -76,7 +76,7 @@ test('the frame is sandboxed, offline and only for accounts that turned the feat
 test('a Host that was never set up sends the packaged interface switches', async t => {
   const features = await service(t);
   const reply = await features.listFor('u1');
-  assert.deepEqual(reply.interface, { version: 1, show: { apps: false, manageApps: false, groups: false, experts: true, cost: true, fullSettings: false },
+  assert.deepEqual(reply.interface, { version: 1, show: { apps: false, manageApps: false, groups: false, experts: true, cost: true, fullSettings: false, fullProfile: false },
     jobs: ['平面设计师', '文员', '跟单', '出图'], contact: '', text: {} });
   assert.deepEqual(features.overview().interfaceDefaults, reply.interface);
   // The list of features is what it was, for clients that read nothing else.
@@ -88,7 +88,7 @@ test('the administrator opens entries and sets job examples; they survive a rest
   await features.saveInterface({ show: { apps: true, manageApps: false, groups: true, experts: false }, jobs: [' 会计 ', '', '会计', '外贸跟单'], contact: ' 找小王  分机 8001 ' });
   const again = await service(t, { dataDir: features.dataDir });
   const saved = (await again.listFor('u2')).interface;
-  assert.deepEqual(saved.show, { apps: true, manageApps: false, groups: true, experts: false, cost: true, fullSettings: false });
+  assert.deepEqual(saved.show, { apps: true, manageApps: false, groups: true, experts: false, cost: true, fullSettings: false, fullProfile: false });
   assert.deepEqual(saved.jobs, ['会计', '外贸跟单']);
   assert.equal(saved.contact, '找小王 分机 8001');
   // No job left: the defaults, never an empty row of examples.
@@ -113,15 +113,26 @@ test('a form with a missing switch or oversized text is refused; wording in the 
 test('a damaged file gives the defaults field by field', async t => {
   const { interfaceSettings } = await import('../server/client-features.mjs');
   assert.deepEqual(interfaceSettings({ show: { apps: 1, groups: true }, jobs: 'x', contact: 5, text: ['a'] }),
-    { version: 1, show: { apps: false, manageApps: false, groups: true, experts: true, cost: true, fullSettings: false }, jobs: ['平面设计师', '文员', '跟单', '出图'], contact: '', text: {} });
-  assert.deepEqual(interfaceSettings('broken').show, { apps: false, manageApps: false, groups: false, experts: true, cost: true, fullSettings: false });
+    { version: 1, show: { apps: false, manageApps: false, groups: true, experts: true, cost: true, fullSettings: false, fullProfile: false }, jobs: ['平面设计师', '文员', '跟单', '出图'], contact: '', text: {} });
+  assert.deepEqual(interfaceSettings('broken').show, { apps: false, manageApps: false, groups: false, experts: true, cost: true, fullSettings: false, fullProfile: false });
 });
 
 test('the cost line and the full settings page: saved when sent, kept when an older form leaves them out', async t => {
   const features = await service(t), show = { apps: false, manageApps: false, groups: false, experts: true };
   await assert.rejects(features.saveInterface({ show: { ...show, cost: 'no' } }), { status: 400 });
   await features.saveInterface({ show: { ...show, cost: false, fullSettings: true } });
-  assert.deepEqual(features.interface().show, { ...show, cost: false, fullSettings: true });
+  assert.deepEqual(features.interface().show, { ...show, cost: false, fullSettings: true, fullProfile: false });
   await features.saveInterface({ show: { ...show, groups: true } });
-  assert.deepEqual(features.interface().show, { ...show, groups: true, cost: false, fullSettings: true });
+  assert.deepEqual(features.interface().show, { ...show, groups: true, cost: false, fullSettings: true, fullProfile: false });
+});
+
+test('the full profile page: off by default, saved when sent, kept when an older form leaves it out', async t => {
+  const features = await service(t), show = { apps: false, manageApps: false, groups: false, experts: true };
+  assert.equal(features.interface().show.fullProfile, false);
+  await assert.rejects(features.saveInterface({ show: { ...show, fullProfile: 'yes' } }), { status: 400 });
+  await features.saveInterface({ show: { ...show, fullProfile: true } });
+  assert.equal(features.interface().show.fullProfile, true);
+  await features.saveInterface({ show: { ...show, groups: true } });
+  assert.equal(features.interface().show.fullProfile, true);
+  assert.equal(features.interface().show.groups, true);
 });

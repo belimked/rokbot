@@ -1270,3 +1270,159 @@ test('desktop scripts replace native select/checkbox controls with official-styl
   const groupCreateSrc = fs.readFileSync(path.join(ROOT, 'mac/clients/desktop/group-create.cjs'), 'utf8');
   assert.match(groupCreateSrc, /\.rokbot-group-create__checkbox\s*\{[^}]*appearance:\s*none/s);
 });
+
+// docs/client-ux-v2.md section 15: the plain profile page for everyone but administrators.
+function profileFixture(doc) {
+  const chat = doc.createElement('div');
+  chat.className = 'sand-chat';
+  const header = doc.createElement('div');
+  header.className = 'sand-chat-header';
+  const identity = doc.createElement('button');
+  identity.className = 'sand-chat-header__identity';
+  header.append(identity);
+  chat.append(header);
+  const pane = doc.createElement('section');
+  pane.className = 'sand-info-pane';
+  pane.setAttribute('data-open', 'true');
+  const inner = doc.createElement('div');
+  inner.className = 'sand-info-pane__inner';
+  pane.append(inner);
+  doc.body.append(chat, pane);
+  return { identity, inner };
+}
+
+test('bot-profile: the plain page shows the name without its title, what it can do, and sends what is missing', async () => {
+  const doc = createDomStub();
+  const win = createWindowStub(doc);
+  const { identity, inner } = profileFixture(doc);
+  const sent = [];
+  const ui = botProfile.installBotProfile({
+    document: doc,
+    window: win,
+    locale: 'zh-CN',
+    storage: { getItem: () => null },
+    getViewingAgentId: () => 'bot-plain',
+    getAgent: async () => ({ agent: { id: 'bot-plain', name: '老张-PA', title: '运营', description: '1. 做海报\n2. 写文案。' } }),
+    sendMessage: (id, text) => { sent.push([id, text]); return true; },
+  });
+  identity.click();
+  await new Promise(r => setTimeout(r, 15));
+  const root = inner.querySelector('.rokbot-bot-details');
+  assert.equal(root.dataset.mode, 'simple', 'not known to be an administrator: the plain page');
+  assert.equal(inner.querySelector('.rokbot-bot-details__name').textContent, '老张');
+  assert.deepEqual(inner.querySelector('[data-bot-duties]').children.map(li => li.textContent), ['做海报', '写文案']);
+  assert.equal(inner.querySelector('[data-bot-duties-empty]').hidden, true);
+  assert.equal(inner.querySelector('[data-bot-learning]').hidden, true, 'it has a position: not learning');
+  const form = inner.querySelector('[data-bot-missing]');
+  const input = form.querySelector('input');
+  input.value = '  会做 PPT ';
+  form.dispatchEvent({ type: 'submit' });
+  assert.deepEqual(sent, [['bot-plain', '还缺：会做 PPT']]);
+  assert.equal(input.value, '');
+  assert.equal(inner.querySelector('[data-bot-missing-status]').textContent, '已经告诉它了');
+  form.dispatchEvent({ type: 'submit' });
+  assert.equal(sent.length, 1, 'nothing typed: nothing sent');
+  ui.destroy();
+});
+
+test('bot-profile: the whole page for administrators or when the Host turns it on; learning and empty duties on the plain one', async () => {
+  for (const [setup, expected] of [
+    [doc => doc.documentElement.setAttribute('data-rokbot-ux-profile', 'full'), 'full'],
+    [doc => doc.documentElement.setAttribute('data-rokbot-ux-profile', 'simple'), 'simple'],
+    [() => ({ 'rokbot.account.v1': '{"admin":true}' }), 'full'],
+    [() => ({ 'rokbot.interface.v1': '{"show":{"fullProfile":true}}' }), 'full'],
+    [() => ({ 'rokbot.account.v1': '{"admin":false}' }), 'simple'],
+  ]) {
+    const doc = createDomStub();
+    const win = createWindowStub(doc);
+    const { identity, inner } = profileFixture(doc);
+    const saved = setup(doc) ?? {};
+    const ui = botProfile.installBotProfile({
+      document: doc,
+      window: win,
+      locale: 'zh-CN',
+      storage: { getItem: key => saved[key] ?? null },
+      getViewingAgentId: () => 'bot-new',
+      getAgent: async () => ({ agent: { id: 'bot-new', name: '新学徒', createdAt: Date.now() - 60_000 } }),
+    });
+    identity.click();
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(inner.querySelector('.rokbot-bot-details').dataset.mode, expected, JSON.stringify(saved));
+    if (expected === 'simple') {
+      assert.equal(inner.querySelector('[data-bot-learning]').hidden, false);
+      assert.equal(inner.querySelector('[data-bot-duties-empty]').hidden, false);
+      assert.equal(inner.querySelector('[data-bot-duties-empty]').textContent, '还在学，学完会列在这里');
+    }
+    ui.destroy();
+  }
+});
+
+test('bot-profile: the plain page hides the rest by CSS only, in words people need not learn', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'mac/clients/desktop/bot-profile.cjs'), 'utf8');
+  assert.match(src, /\[data-mode="simple"\] \[data-bot-full\]/);
+  for (const action of ['edit', 'model', 'usage', 'tasks', 'routines', 'library', 'computer', 'settings']) {
+    assert.ok(new RegExp(`data-bot-full=""[^>]*data-bot-action="${action}"|<div class="rokbot-bot-details__section" data-bot-full="">[\\s\\S]*?data-bot-action="${action}"`).test(src), action);
+  }
+  const ux = require('../clients/desktop/apprentice-ux.cjs');
+  const keys = ['simpleDetails', 'learning', 'canDo', 'canDoEmpty', 'missingLabel', 'missingPlaceholder', 'missingSend', 'missingSent', 'missingFailed', 'missingDraft', 'missingMessage'];
+  for (const language of ['zh', 'en']) {
+    for (const key of keys) {
+      const value = botProfile.STRINGS[language][key];
+      const text = typeof value === 'function' ? value('x') : value;
+      assert.ok(text, `${language} ${key}`);
+      for (const word of ux.BANNED_WORDS) assert.ok(!text.toLowerCase().includes(word.toLowerCase()), `${language} ${key}: "${text}" contains "${word}"`);
+    }
+  }
+  assert.equal(botProfile.STRINGS.zh.canDo, '我会做的事');
+  assert.equal(botProfile.STRINGS.zh.missingSend, '发给它');
+  assert.equal(botProfile.missingMessage('a\n b'), '还缺：a b');
+  assert.equal(botProfile.missingMessage('   '), '');
+});
+
+test('bot-profile: "还缺" goes through the chat box like the job chips, never over an unsent draft or into another conversation', async () => {
+  const doc = createDomStub();
+  const win = createWindowStub(doc);
+  const { identity, inner } = profileFixture(doc);
+  const main = doc.createElement('main');
+  main.className = 'sand-chat';
+  const promptForm = doc.createElement('form');
+  promptForm.className = 'sand-prompt-form';
+  const box = doc.createElement('textarea');
+  promptForm.append(box);
+  main.append(promptForm);
+  doc.body.append(main);
+  const calls = [];
+  const saved = globalThis.RokBotComposerAssist;
+  globalThis.RokBotComposerAssist = { sendSuggestionText: (form, input, text) => { calls.push([form, input, text]); return true; } };
+  let viewing = 'bot-a';
+  try {
+    const ui = botProfile.installBotProfile({
+      document: doc, window: win, locale: 'zh-CN', storage: { getItem: () => null },
+      getViewingAgentId: () => viewing,
+      getAgent: async () => ({ agent: { id: 'bot-a', name: '小林', title: '文员' } }),
+    });
+    identity.click();
+    await new Promise(r => setTimeout(r, 15));
+    const form = inner.querySelector('[data-bot-missing]');
+    const input = form.querySelector('input');
+    const status = inner.querySelector('[data-bot-missing-status]');
+    box.value = '写了一半';
+    input.value = '会做表格';
+    form.dispatchEvent({ type: 'submit' });
+    assert.equal(calls.length, 0);
+    assert.equal(input.value, '会做表格', 'kept for another try');
+    assert.equal(status.textContent, '对话框里还有没发的字，先发出去或清空再试');
+    box.value = '';
+    form.dispatchEvent({ type: 'submit' });
+    assert.deepEqual(calls.map(call => call[2]), ['还缺：会做表格']);
+    assert.equal(calls[0][0], promptForm);
+    assert.equal(status.textContent, '已经告诉它了');
+    viewing = 'bot-b';
+    input.value = '会做表格';
+    form.dispatchEvent({ type: 'submit' });
+    assert.equal(calls.length, 1, 'another conversation on screen: not sent');
+    ui.destroy();
+  } finally {
+    if (saved === undefined) delete globalThis.RokBotComposerAssist; else globalThis.RokBotComposerAssist = saved;
+  }
+});

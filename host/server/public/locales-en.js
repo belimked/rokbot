@@ -1724,6 +1724,8 @@ export default {
   "左下角头像上方一行「本月已花 ¥…」，点开是费用明细；Host 数据目录里有 usage-prices.json 才显示": "A line \"Spent this month ¥…\" above the account button that opens the cost details. Shown only when the Host data directory has usage-prices.json",
   "完整设置页": "Full settings page",
   "所有用户都看到完整的设置页；关着时只有管理员看到，其他人只看到几项常用设置": "Every user sees the whole settings page. When off, only administrators do; everyone else sees a few common settings",
+  "完整名片页": "Full profile page",
+  "所有用户点对话顶部的名字都看到完整的详情页（模型、用量、快捷操作等）；关着时只有管理员看到，其他人只看到名字和「我会做的事」": "Every user who clicks the name at the top of a chat sees the whole details page (model, usage, quick actions and more). When off, only administrators do; everyone else sees the name and \"What I can do\"",
   "岗位示例": "Job examples",
   "新学徒问「想让我做什么工作」时给用户点选，一行一个，最多 6 个，每个不超过 12 个字": "Offered when a new apprentice asks what job it should do. One per line, at most 6, each up to 12 characters",
   "出问题时找谁": "Whom to ask when something is down",

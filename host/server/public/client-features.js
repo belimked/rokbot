@@ -13,6 +13,7 @@ const ENTRIES = [
   ['groups', '群组', '名单上方的建群按钮'],
   ['cost', '本月已花', '左下角头像上方一行「本月已花 ¥…」，点开是费用明细；Host 数据目录里有 usage-prices.json 才显示'],
   ['fullSettings', '完整设置页', '所有用户都看到完整的设置页；关着时只有管理员看到，其他人只看到几项常用设置'],
+  ['fullProfile', '完整名片页', '所有用户点对话顶部的名字都看到完整的详情页（模型、用量、快捷操作等）；关着时只有管理员看到，其他人只看到名字和「我会做的事」'],
 ];
 const words = value => value?.[String(locale).startsWith('zh') ? 'zh' : 'en'] ?? '';
 

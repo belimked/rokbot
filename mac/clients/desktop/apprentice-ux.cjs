@@ -22,7 +22,7 @@
 
   const INTERFACE_DEFAULTS = Object.freeze({
     version: 1,
-    show: Object.freeze({ apps: false, manageApps: false, groups: false, experts: true, cost: true, fullSettings: false }),
+    show: Object.freeze({ apps: false, manageApps: false, groups: false, experts: true, cost: true, fullSettings: false, fullProfile: false }),
     jobs: Object.freeze(['平面设计师', '文员', '跟单', '出图']),
     contact: '',
     text: Object.freeze({}),
@@ -230,6 +230,62 @@
     return task ? text('preview.working', { task }) : '';
   }
 
+  // ---- a member as people see it: its name, what it can do (docs/client-ux-v2.md section 15) -----
+
+  // The end of a name that is a title, not a name: "PA", "HR", "运营助理", "Skill Expert".
+  const TITLE_TAIL = /(专家|助理|助手|顾问|工程师|经理|主管|总监|设计师|专员|秘书|Expert|Assistant|Manager|Engineer|Specialist|Lead)$/i;
+  const titleLike = tail => tail.length > 0 && tail.length <= 16 && (/^[A-Z]{1,5}$/.test(tail) || TITLE_TAIL.test(tail));
+
+  /**
+   * The name without a title after it: "老张-PA" and "老张（运营助理）" are "老张". Only an end set
+   * off by a dash, bar, dot or brackets, and only one that reads as a title; never an empty name.
+   * group-create.cjs carries the same function (unit-tested to agree).
+   */
+  function plainName(name) {
+    const original = String(name ?? '').replace(/\s+/g, ' ').trim();
+    let value = original;
+    for (let round = 0; round < 2; round++) {
+      const bracket = value.match(/^(.+?)\s*[（(]([^（）()]+)[）)]$/);
+      if (bracket && titleLike(bracket[2].trim())) { value = bracket[1].trim(); continue; }
+      const dash = value.match(/^(.+?)\s*[-–—|｜·・]\s*([^-–—|｜·・]+)$/);
+      if (dash && titleLike(dash[2].trim())) { value = dash[1].trim(); continue; }
+      break;
+    }
+    return value || original;
+  }
+
+  const DUTY_LIMIT = 8, DUTY_LENGTH = 80;
+  const DUTY_MARKER = /^\s*(?:[-*•·・●○▪◦]|\d{1,2}\s*[.、)）]|[（(]\d{1,2}[)）]|[①-⑳]|[一二三四五六七八九十]{1,2}\s*[、.])\s*/;
+  const DUTY_HEADING = /^(?:主要职责|工作职责|岗位职责|职责|我会做的事|duties|responsibilities)\s*[：:]\s*/i;
+
+  /**
+   * "What I can do": the duties the Host keeps as the member's description (written in the office's
+   * add dialog, or by UpdateProfile once the person confirmed them; one per line), as at most eight
+   * plain lines. One long line is cut at the ends of its sentences. office.js carries the same
+   * function (rokOfficeDuties, unit-tested to agree).
+   */
+  function dutiesOf(description) {
+    const source = String(description ?? '').replace(/\r/g, '').trim();
+    if (!source) return [];
+    let lines = source.split('\n').map(item => item.replace(DUTY_MARKER, '').trim()).filter(Boolean);
+    lines = lines.filter((item, index) => !(index < lines.length - 1 && item.length <= 20 && /[：:]$/.test(item)));
+    if (lines.length === 1) lines = lines[0].replace(DUTY_HEADING, '').split(/(?<=[。；;！!？?])\s*/);
+    const out = [];
+    for (const raw of lines) {
+      let item = raw.replace(DUTY_HEADING, '').replace(DUTY_MARKER, '').replace(/[。；;，,、！!\s]+$/, '').trim();
+      if (!item) continue;
+      if ([...item].length > DUTY_LENGTH) item = `${[...item].slice(0, DUTY_LENGTH - 1).join('')}…`;
+      if (!out.includes(item)) out.push(item);
+      if (out.length === DUTY_LIMIT) break;
+    }
+    return out;
+  }
+
+  /** The whole profile page for administrators, or for everyone when the Host says so; else the plain one. */
+  function fullProfile(iface, account) {
+    return account?.admin === true || iface?.show?.fullProfile === true;
+  }
+
   /** "+" always opens the two-item menu while "Ask an expert" is switched on; with no expert set up, its dialog says so. */
   function plusChoice(iface, experts) {
     return iface?.show?.experts === true ? 'menu' : 'hire';
@@ -337,6 +393,8 @@
 html[data-rokbot-ux-apps="0"] .sand-agents-sidebar [data-sidebar-marketplace] { display: none !important; }
 html[data-rokbot-ux-manage-apps="0"] .sand-plugins__installed-preview { display: none !important; }
 html[data-rokbot-ux-groups="0"] .sand-agents-sidebar button[data-rokbot-group-create] { display: none !important; }
+/* The office's figures of today's use are for administrators (office.js, docs/client-ux-v2.md section 15). */
+html:not([data-rokbot-ux-admin="1"]) .rok-of .rok-of__usage { display: none !important; }
 
 /* ---- a text of the official interface shown with other words (the node itself is React's) ---- */
 [data-rokbot-ux-label] { font-size: 0 !important; }
@@ -959,6 +1017,9 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
       setAttr(rootEl, 'data-rokbot-ux-apps', iface.show.apps ? '1' : '0');
       setAttr(rootEl, 'data-rokbot-ux-manage-apps', iface.show.manageApps ? '1' : '0');
       setAttr(rootEl, 'data-rokbot-ux-groups', iface.show.groups ? '1' : '0');
+      // Read by bot-profile.cjs (which page) and the office (whether its figures show); display only.
+      setAttr(rootEl, 'data-rokbot-ux-admin', account?.admin === true ? '1' : '0');
+      setAttr(rootEl, 'data-rokbot-ux-profile', fullProfile(iface, account) ? 'full' : 'simple');
     }
 
     function syncPlus() {
@@ -1566,7 +1627,7 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
         syncHeading(doc.querySelector('.sand-settings-layout'), false);
         for (const node of doc.querySelectorAll('.rokbot-ux-dot, .rokbot-ux-badge, .rokbot-ux-preview, .rokbot-ux-room, .rokbot-ux-down, .rokbot-ux-learning, .rokbot-ux-empty, .rokbot-ux-cost-line, .rokbot-ux-settings-card, .rokbot-ux-menu-version')) node.remove();
         for (const name of ['data-rokbot-ux-hidden', 'data-rokbot-ux-keep', 'data-rokbot-ux-account-menu']) for (const node of doc.querySelectorAll(`[${name}]`)) node.removeAttribute(name);
-        doc.documentElement?.removeAttribute?.('data-rokbot-ux-settings');
+        for (const name of ['data-rokbot-ux-settings', 'data-rokbot-ux-admin', 'data-rokbot-ux-profile']) doc.documentElement?.removeAttribute?.(name);
       },
     };
   }
@@ -1575,7 +1636,7 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
     INTERFACE_DEFAULTS, BANNED_WORDS, TEXT, CACHE_KEY, LEARNING_WAIT_MS, LEARNING_SHOWN_MS, PLUS_SELECTOR, OFFICE_ADD_SELECTOR,
     ACCOUNT_CACHE_KEY, MENU_ICONS,
     normalizeInterface, isZh, textOf, learningState, rowState, previewOf, plusChoice, approvalWords, uuid,
-    simpleSettings, displayVersion, formatMoney, costLine, memberRows,
+    simpleSettings, displayVersion, formatMoney, costLine, memberRows, plainName, dutiesOf, fullProfile,
     installApprenticeUx,
   };
 });

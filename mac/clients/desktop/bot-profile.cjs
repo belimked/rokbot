@@ -12,6 +12,12 @@
 // Clicking a quick action steps aside so the official subpage inside `.sand-info-pane` is shown
 // with full native behaviour; clicking Back returns to the Bot details page or closes the pane.
 // Pure helpers (modelSummary, usageSummary, formatCount) have no DOM dependency.
+//
+// Two pages (docs/client-ux-v2.md section 15): the whole one above for administrators, or for
+// everyone when the Host turns on `show.fullProfile`; everyone else gets a plain, read-only one:
+// the mark, the name without a title, "learning" while it is, "What I can do" (the duties, the
+// member's description) and one line to tell it what is still missing, sent as a message in its
+// conversation. The plain page only hides the rest; it is not a permission.
 (function (root, factory) {
   const api = factory();
   if (typeof module === 'object' && module && module.exports) module.exports = api;
@@ -24,6 +30,12 @@
   const OPEN_CLASS = 'rokbot-bot-details-open';
   const STYLE_ID = 'rokbot-bot-details-style';
   const PHONE_SPLIT_QUERY = '(min-width: 600px)';
+  // The same keys as apprentice-ux.cjs (ACCOUNT_CACHE_KEY, CACHE_KEY), which also sets
+  // <html data-rokbot-ux-profile="full|simple"> once it knows the account; this page reads that first.
+  const PROFILE_ATTR = 'data-rokbot-ux-profile';
+  const ACCOUNT_CACHE_KEY = 'rokbot.account.v1';
+  const INTERFACE_CACHE_KEY = 'rokbot.interface.v1';
+  const MISSING_LENGTH = 200;
 
   const SVG = (body, { size = 18, width = 1.8 } = {}) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" `
     + `stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
@@ -86,6 +98,18 @@
       quietOff: '不免打扰（全天）',
       quietStart: '开始',
       quietEnd: '结束',
+      // The plain page (section 15); no word people should not have to learn (unit-tested).
+      simpleDetails: '详情',
+      learning: '学习中',
+      canDo: '我会做的事',
+      canDoEmpty: '还在学，学完会列在这里',
+      missingLabel: '还缺：',
+      missingPlaceholder: '还希望它会做什么',
+      missingSend: '发给它',
+      missingMessage: text => `还缺：${text}`,
+      missingSent: '已经告诉它了',
+      missingFailed: '没发出去，请在和它的对话里直接说',
+      missingDraft: '对话框里还有没发的字，先发出去或清空再试',
     },
     en: {
       back: 'Back', details: 'Bot details', edit: 'Edit', intro: 'About', model: 'Model',
@@ -130,8 +154,59 @@
       quietOff: 'No quiet hours (24/7)',
       quietStart: 'Start',
       quietEnd: 'End',
+      simpleDetails: 'Details',
+      learning: 'Learning',
+      canDo: 'What I can do',
+      canDoEmpty: 'Still learning. It will be listed here once learned',
+      missingLabel: 'Still missing:',
+      missingPlaceholder: 'What else it should be able to do',
+      missingSend: 'Send to it',
+      missingMessage: text => `Still missing: ${text}`,
+      missingSent: 'Told it',
+      missingFailed: 'Could not send. Tell it in its conversation instead',
+      missingDraft: 'The chat box has text you have not sent. Send or clear it, then try again',
     },
   };
+
+  // The plain page uses the apprentice interface's pure functions (apprentice-ux.cjs: plainName,
+  // dutiesOf, learningState), loaded before this module on the desktop and in the Web client.
+  function apprenticeApi() {
+    if (globalThis.RokBotApprenticeUx) return globalThis.RokBotApprenticeUx;
+    try { return typeof require === 'function' ? require('./apprentice-ux.cjs') : null; } catch { return null; }
+  }
+  const plainNameOf = name => {
+    const fn = apprenticeApi()?.plainName;
+    return typeof fn === 'function' ? fn(name) : String(name ?? '').trim();
+  };
+  const dutiesFrom = description => {
+    const fn = apprenticeApi()?.dutiesOf;
+    if (typeof fn === 'function') return fn(description);
+    return String(description ?? '').split('\n').map(item => item.trim()).filter(Boolean).slice(0, 8);
+  };
+  /** "Learning" as the list and the chat say it (apprentice-ux.cjs learningState); false when unknown. */
+  function isLearning(agent, now = Date.now()) {
+    const fn = apprenticeApi()?.learningState;
+    if (typeof fn !== 'function' || !agent || typeof agent !== 'object') return false;
+    const hasDuties = typeof agent.description === 'string' && agent.description.trim() !== '';
+    const created = typeof agent.createdAt === 'string' && !/^\d+$/.test(agent.createdAt) ? Date.parse(agent.createdAt) : Number(agent.createdAt);
+    // 'stalled' (waiting long for its work to be written down) is still learning.
+    return fn({ ...agent, hasDuties, createdAt: created }, now) !== '';
+  }
+
+  /**
+   * Which page: what apprentice-ux.cjs worked out (`attr`), else the cached account and interface
+   * table; an account not known to be an administrator gets the plain page.
+   */
+  function profileMode({ attr = '', account = null, iface = null } = {}) {
+    if (attr === 'full' || attr === 'simple') return attr;
+    return account?.admin === true || iface?.show?.fullProfile === true ? 'full' : 'simple';
+  }
+
+  /** The message the plain page sends: "还缺：…" with the text on one line, or '' when there is nothing. */
+  function missingMessage(text, zh = true) {
+    const value = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, MISSING_LENGTH);
+    return value ? STRINGS[zh ? 'zh' : 'en'].missingMessage(value) : '';
+  }
 
   function strings(lang) { return /^zh\b/i.test(String(lang || '')) ? STRINGS.zh : STRINGS.en; }
 
@@ -204,6 +279,8 @@
     openTaskDrawer,
     onTaskProgress,
     onAutomations,
+    storage = null,
+    sendMessage = null,
   } = {}) {
     if (!doc || !win) return { open() { return false; }, close() {}, setLocale() {}, get isOpen() { return false; }, get botId() { return ''; }, destroy() {} };
 
@@ -253,6 +330,28 @@
     let activeMenu = null;
 
     const t = () => strings(locale || doc.documentElement?.lang);
+    const store = storage ?? (() => { try { return win.localStorage ?? null; } catch { return null; } })();
+    const cached = key => { try { return JSON.parse(store?.getItem?.(key) ?? 'null'); } catch { return null; } };
+    const mode = () => profileMode({
+      attr: doc.documentElement?.getAttribute?.(PROFILE_ATTR) || '',
+      account: cached(ACCOUNT_CACHE_KEY),
+      iface: cached(INTERFACE_CACHE_KEY),
+    });
+    // "还缺：…" goes into the member's conversation the way the apprentice interface's job chips
+    // do (composer-assist.cjs sendSuggestionText on the prompt form), only while that conversation
+    // is the one on screen.
+    const sendToMember = (id, text) => {
+      if (typeof sendMessage === 'function') return sendMessage(id, text);
+      if (!id || botId() !== id) return false;
+      const form = doc.querySelector('main.sand-chat .sand-prompt-form') ?? doc.querySelector('.sand-prompt-form');
+      const input = form?.querySelector('[contenteditable="true"], textarea');
+      const assist = globalThis.RokBotComposerAssist;
+      if (!input || typeof assist?.sendSuggestionText !== 'function') return false;
+      // Never replace words the person typed there and has not sent.
+      const draft = 'value' in input && typeof input.value === 'string' ? input.value : input.textContent;
+      if (String(draft ?? '').trim()) return 'draft';
+      return assist.sendSuggestionText(form, input, text, doc);
+    };
     const query = () => win.matchMedia?.(PHONE_SPLIT_QUERY);
     const isWide = () => Boolean(query()?.matches);
     const identity = () => doc.querySelector('.sand-chat-header__identity');
@@ -400,6 +499,9 @@
         const desc = introOf(agent);
         const title = typeof agent.title === 'string' ? agent.title.trim() : '';
         state.intro = desc || title || state.intro;
+        state.duties = dutiesFrom(typeof agent.description === 'string' ? agent.description : '');
+        state.learning = isLearning(agent);
+        state.isGroup = agent.isGroup === true;
         if (typeof agent.notifyOnUpdatesEnabled === 'boolean') state.notify = agent.notifyOnUpdatesEnabled;
         if (typeof agent.createdAt === 'string') state.createdAt = agent.createdAt;
       }
@@ -598,6 +700,24 @@
     function bindControls() {
       if (!root) return;
       root.querySelector('.rokbot-bot-details__back')?.addEventListener('click', close);
+      const missingForm = root.querySelector('[data-bot-missing]');
+      missingForm?.querySelector('input')?.addEventListener('input', () => {
+        const status = root?.querySelector('[data-bot-missing-status]');
+        if (status && status.textContent) status.textContent = '';
+      });
+      missingForm?.addEventListener('submit', event => {
+        event.preventDefault?.();
+        const input = missingForm.querySelector('input');
+        const status = root?.querySelector('[data-bot-missing-status]');
+        const s = t();
+        const zh = s === STRINGS.zh;
+        const text = missingMessage(input?.value, zh);
+        if (!text) { input?.focus?.(); return; }
+        let sent = false;
+        try { sent = sendToMember(state?.botId || '', text); } catch { sent = false; }
+        if (sent === true && input) input.value = '';
+        if (status) status.textContent = sent === true ? s.missingSent : sent === 'draft' ? s.missingDraft : s.missingFailed;
+      });
       for (const button of root.querySelectorAll('[data-bot-action]')) {
         button?.addEventListener('click', () => run(button.getAttribute('data-bot-action')));
       }
@@ -781,6 +901,9 @@
         routines: null,
         notify: true,
         loaded: false,
+        duties: [],
+        learning: false,
+        isGroup: false,
       };
       const mounted = mount();
       if (!mounted) {
@@ -817,19 +940,32 @@
       return `
         <div class="rokbot-bot-details__topbar">
           <button type="button" class="rokbot-bot-details__icon-btn rokbot-bot-details__back" aria-label="${s.back}">${ICON.back}</button>
-          <span class="rokbot-bot-details__topbar-title">${s.details}</span>
+          <span class="rokbot-bot-details__topbar-title" data-bot-full="">${s.details}</span>
+          <span class="rokbot-bot-details__topbar-title" data-bot-simple="">${s.simpleDetails}</span>
         </div>
         <div class="rokbot-bot-details__scroll">
           <div class="rokbot-bot-details__hero">
             <div class="rokbot-bot-details__avatar"></div>
             <h2 class="rokbot-bot-details__name"></h2>
-            <button type="button" class="rokbot-bot-details__edit" data-bot-action="edit">${ICON.edit}<span>${s.edit}</span></button>
+            <span class="rokbot-bot-details__tag" data-bot-simple="" data-bot-learning="" hidden>${s.learning}</span>
+            <button type="button" class="rokbot-bot-details__edit" data-bot-full="" data-bot-action="edit">${ICON.edit}<span>${s.edit}</span></button>
           </div>
-          <div class="rokbot-bot-details__section">
+          <div class="rokbot-bot-details__section" data-bot-simple="">
+            <h3 class="rokbot-bot-details__heading">${s.canDo}</h3>
+            <ul class="rokbot-bot-details__duties" data-bot-duties=""></ul>
+            <p class="rokbot-bot-details__duties-empty" data-bot-duties-empty="" hidden>${s.canDoEmpty}</p>
+            <form class="rokbot-bot-details__missing" data-bot-missing="">
+              <label class="rokbot-bot-details__missing-label" for="rokbot-bot-details-missing">${s.missingLabel}</label>
+              <input id="rokbot-bot-details-missing" type="text" class="rokbot-bot-details__proactive-hint rokbot-bot-details__missing-input" maxlength="${MISSING_LENGTH}" autocomplete="off" placeholder="${s.missingPlaceholder}" />
+              <button type="submit" class="rokbot-bot-details__pill-btn rokbot-bot-details__pill-btn--primary">${s.missingSend}</button>
+            </form>
+            <p class="rokbot-bot-details__caption" data-bot-missing-status="" role="status" aria-live="polite"></p>
+          </div>
+          <div class="rokbot-bot-details__section" data-bot-full="">
             <h3 class="rokbot-bot-details__heading">${s.intro}</h3>
             <p class="rokbot-bot-details__intro"></p>
           </div>
-          <div class="rokbot-bot-details__section">
+          <div class="rokbot-bot-details__section" data-bot-full="">
             <h3 class="rokbot-bot-details__heading">${s.statusTitle}</h3>
             <div class="rokbot-bot-details__facts">
               <button type="button" class="rokbot-bot-details__fact rokbot-bot-details__fact--interactive" data-bot-fact="model" data-bot-action="model">
@@ -842,7 +978,7 @@
               </button>
             </div>
           </div>
-          <div class="rokbot-bot-details__section">
+          <div class="rokbot-bot-details__section" data-bot-full="">
             <h3 class="rokbot-bot-details__heading">${s.tasksProactiveTitle}</h3>
             <div class="rokbot-bot-details__card">
               <button type="button" class="rokbot-bot-details__row" data-bot-action="tasks">
@@ -894,7 +1030,7 @@
               </div>
             </div>
           </div>
-          <div class="rokbot-bot-details__section">
+          <div class="rokbot-bot-details__section" data-bot-full="">
             <h3 class="rokbot-bot-details__heading">${s.actions}</h3>
             <div class="rokbot-bot-details__card">
               <button type="button" class="rokbot-bot-details__row" data-bot-action="routines">
@@ -951,7 +1087,27 @@
           }
         }
       }
-      setText('.rokbot-bot-details__name', state.name || botName(state.botId));
+      const simple = mode() === 'simple';
+      if (root.dataset.mode !== (simple ? 'simple' : 'full')) root.dataset.mode = simple ? 'simple' : 'full';
+      const fullName = state.name || botName(state.botId);
+      setText('.rokbot-bot-details__name', simple ? plainNameOf(fullName) : fullName);
+      const learningEl = root.querySelector('[data-bot-learning]');
+      if (learningEl) learningEl.hidden = !(simple && state.learning);
+      const dutiesEl = root.querySelector('[data-bot-duties]');
+      const duties = Array.isArray(state.duties) ? state.duties : [];
+      if (dutiesEl && dutiesEl.dataset.key !== duties.join('\n')) {
+        dutiesEl.dataset.key = duties.join('\n');
+        dutiesEl.replaceChildren?.(...duties.map(item => {
+          const li = doc.createElement('li');
+          li.textContent = item;
+          return li;
+        }));
+      }
+      if (dutiesEl) dutiesEl.hidden = duties.length === 0;
+      const dutiesEmpty = root.querySelector('[data-bot-duties-empty]');
+      if (dutiesEmpty) dutiesEmpty.hidden = !state.loaded || duties.length > 0;
+      const missingForm = root.querySelector('[data-bot-missing]');
+      if (missingForm) missingForm.hidden = state.isGroup === true;
 
       const intro = state.intro || '';
       const introEl = root.querySelector('.rokbot-bot-details__intro');
@@ -1181,13 +1337,18 @@
           state.botId = currentId;
           state.name = '';
           state.intro = '';
+          state.duties = [];
+          state.learning = false;
+          state.isGroup = false;
           state.loaded = false;
           render();
           void load();
+        } else if (root && root.dataset.mode !== mode()) {
+          render();
         }
       });
       if (doc.documentElement) {
-        try { observer.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-open', 'aria-current'] }); } catch {}
+        try { observer.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-open', 'aria-current', PROFILE_ATTR] }); } catch {}
       }
     }
 
@@ -1268,6 +1429,20 @@ html.light .${ROOT_CLASS} {
 .${ROOT_CLASS}__heading { margin: 0; padding: 0 4px; font-size: 12px; font-weight: 600; letter-spacing: 0.02em; opacity: 0.6; }
 .${ROOT_CLASS}__intro { margin: 0; padding: 12px 14px; font-size: 13px; line-height: 20px; border-radius: 12px; background: color-mix(in srgb, currentColor 4%, transparent); white-space: pre-wrap; }
 .${ROOT_CLASS}__intro[data-empty="true"] { opacity: 0.6; }
+/* Two pages (section 15): only hidden, never a permission. */
+.${ROOT_CLASS}[data-mode="simple"] [data-bot-full],
+.${ROOT_CLASS}:not([data-mode="simple"]) [data-bot-simple],
+.${ROOT_CLASS} [data-bot-simple][hidden],
+.${ROOT_CLASS} [data-bot-duties][hidden],
+.${ROOT_CLASS} [data-bot-missing][hidden] { display: none !important; }
+.${ROOT_CLASS}__tag { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 11px; background: color-mix(in srgb, currentColor 7%, transparent); font-size: 12px; line-height: 16px; opacity: 0.8; }
+.${ROOT_CLASS}__duties { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 12px 14px 12px 30px; border-radius: 12px; background: color-mix(in srgb, currentColor 4%, transparent); font-size: 13px; line-height: 20px; }
+.${ROOT_CLASS}__duties li { overflow-wrap: anywhere; }
+.${ROOT_CLASS}__duties-empty { margin: 0; padding: 12px 14px; font-size: 13px; line-height: 20px; border-radius: 12px; background: color-mix(in srgb, currentColor 4%, transparent); opacity: 0.6; }
+.${ROOT_CLASS}__missing { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.${ROOT_CLASS}__missing-label { flex: none; font-size: 13px; }
+.${ROOT_CLASS}__missing-input { flex: 1 1 auto; min-width: 0; }
+.${ROOT_CLASS}__missing .${ROOT_CLASS}__pill-btn { flex: none; }
 .${ROOT_CLASS}__facts { display: flex; flex-direction: column; border-radius: 12px; background: color-mix(in srgb, currentColor 4%, transparent); overflow: hidden; }
 .${ROOT_CLASS}__fact { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 8px 14px; border: 0; background: transparent; color: inherit; font-family: inherit; text-align: left; }
 button.${ROOT_CLASS}__fact { cursor: pointer; }
@@ -1425,9 +1600,13 @@ html.dark .${ROOT_CLASS}__select-menu {
   return {
     STRINGS,
     PHONE_SPLIT_QUERY,
+    PROFILE_ATTR,
     modelSummary,
     usageSummary,
     formatCount,
+    profileMode,
+    missingMessage,
+    isLearning,
     installBotProfile,
   };
 });

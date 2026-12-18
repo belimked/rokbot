@@ -28,14 +28,14 @@ import { JsonStore } from './storage.mjs';
 export const CLIENT_FEATURES = [{
   id: 'office',
   consent: 1,
-  title: { zh: '机器人办公室', en: 'Bot office' },
+  title: { zh: '办公室', en: 'Office' },
   description: {
-    zh: '用像素办公室查看每个机器人在做什么、谁在等你处理，还可以给它们换装。',
-    en: 'See what every Bot is doing and who is waiting for you in a pixel office, and change their outfits.',
+    zh: '用像素办公室查看每个学徒在做什么、谁在等你处理，还可以给它们换装。',
+    en: 'See what every apprentice is doing and who is waiting for you in a pixel office, and change their outfits.',
   },
   uses: {
-    zh: '会用到机器人的名称、岗位、忙闲状态、最近活动时间和所在群聊，不包含聊天内容。',
-    en: 'Uses each Bot’s name, role, status, last activity and groups. It never includes your messages.',
+    zh: '会用到学徒的名称、岗位、忙闲状态、最近活动时间和所在群聊，不包含聊天内容。',
+    en: 'Uses each apprentice’s name, role, status, last activity and groups. It never includes your messages.',
   },
 }];
 
@@ -48,8 +48,9 @@ export const INTERFACE_DEFAULTS = Object.freeze({
   // apps: the "Connect apps" entry and its panel; manageApps: the page that lists what is installed;
   // groups: the group button of the list; experts: "Ask an expert" in the "+" menu; cost: the
   // "spent this month" line above the account button; fullSettings: every user sees the whole
-  // settings page, not only administrators (docs/client-ux-v2.md section 14).
-  show: Object.freeze({ apps: false, manageApps: false, groups: false, experts: true, cost: true, fullSettings: false }),
+  // settings page, not only administrators (docs/client-ux-v2.md section 14); fullProfile: every user
+  // sees the whole profile page of a member, not only administrators (section 15).
+  show: Object.freeze({ apps: false, manageApps: false, groups: false, experts: true, cost: true, fullSettings: false, fullProfile: false }),
   jobs: Object.freeze(['平面设计师', '文员', '跟单', '出图']),
   contact: '',
   text: Object.freeze({}),
