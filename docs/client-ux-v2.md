@@ -262,7 +262,7 @@ Host 侧完全复用现有逻辑：没有岗位和职责的新成员，`local-on
 | 六种卡统一骨架 | 只做按钮分级 | 其余四种卡（我会做的事、守则、任务状态、交付物）运行时还不存在 |
 | 手机布局（Web 窄屏、`html.rokbot-phone`） | 不做（已定） | 手机的名单和「＋」是另一套布局；入口显隐仍生效 |
 | 带软件名的「本机软件许可」卡（连4） | 只改字 | 见第 8 节；要运行时先有「第一次用到某软件」的事件 |
-| 名片页、设置页、账户菜单、市场卡片、群组弹窗改词 | 第二批 | 范围约定 |
+| 名片页、设置页、账户菜单、市场卡片、群组弹窗改词 | 账户菜单、设置页已做（第 14 节）；群组弹窗、名片页已做（第 15 节）；市场卡片未做 | 范围约定 |
 | 文案覆盖的管理表单 | 不做 | 方案原话：首版用服务端配置改 |
 
 ## 12. 风险
@@ -404,3 +404,60 @@ Host 侧完全复用现有逻辑：没有岗位和职责的新成员，`local-on
 | `mac/clients/desktop/notifications.mjs` | 去掉 `desktop` 开关 |
 | `mac/clients/desktop/apprentice-ux.cjs`、`apprentice-ux-loader.cjs`、`web/client/bridge.js` | 菜单、设置页、费用页、联系管理员、左栏费用行；`openSettings` |
 | 测试 | `host/tests/usage-cost.test.mjs`、`client-features.test.mjs`、`web-client.test.mjs`；`mac/tests/apprentice-ux.test.mjs`、`desktop-ux-bridge.test.mjs`、`desktop-notifications.test.mjs`、`local-exec` 默认值 |
+
+## 15. 第三批：群弹窗、名片页、办公室
+
+范围（用户定）：群组弹窗改词、名片页分两版、像素办公室改词和「我会做的事」。名片页和群弹窗仍在界面模块里做，**recipe 不由本批生成**；办公室是 recipe 扩展（`extensions/office.js`、`office-create.js`），源码改了，recipe 要由维护者重新生成后才进客户端。
+
+### 15.1 共用的两条规则（纯函数，有单测）
+
+- **名字去头衔** `plainName(name)`（`apprentice-ux.cjs`；`group-create.cjs` 带一份同样的副本，单测逐例对比两份结果一致）：只去掉名字**末尾**用 `-`、`–`、`—`、`|`、`｜`、`·`、`・` 隔开的一段，或末尾的括号 `（…）`/`(…)`，而且这一段要「像头衔」：1–5 个大写字母（PA、HR、CEO），或以 专家／助理／助手／顾问／工程师／经理／主管／总监／设计师／专员／秘书／Expert／Assistant／Manager／Engineer／Specialist／Lead 结尾、不超过 16 个字。最多去两层（「老王·设计师-PA」→「老王」）；去完是空的就用原名。「GPT-4」「Mary-Jane」「小林（周末）」不动。
+- **「我会做的事」** `dutiesOf(description)`：数据是学徒资料里的 `description`（用户在办公室「招一个学徒」里写的「职责」，或学徒和用户确认后用 UpdateProfile 存的职责，提示词要求「每行一条」，见 `host/runtime/local-onboarding.mjs`）。拆法：按换行拆；每行去掉行首的 `-`、`•`、`1.`、`1、`、`（1）`、`①`、`一、` 这类编号；去掉「主要职责：」这种只有标题的短行；只有一行时按 `。；！？` 断句；每条去掉句末标点、超过 80 字截断加「…」、去重，最多 8 条。空的显示「还在学，学完会列在这里」。办公室带同样的副本 `rokOfficeDuties`（办公室跑在官方页面里，拿不到预加载模块），单测逐例对比。
+- **「学习中」**：用首批的 `learningState`（没有岗位、没有职责、创建不到一天）；超过 10 分钟的 `stalled` 也算学习中。办公室副本 `rokOfficeLearning`，单测对比。
+
+### 15.2 群组弹窗（`group-create.cjs`，桌面和 Web 共用）
+
+- 文案集中到 `STRINGS`（中英两份，单测查禁用词、两边键一致）：标题「把几个学徒拉进一个群」；搜索框「找人」；名称占位「选择学徒后自动生成名称」；计数「已选 N 个」；选满时提示「一个群最多 6 个」（`MAX_GROUP_BOTS`，没选满不显示；满了以后其余行本来就是禁用的，所以「再选」时看到的就是这句）；说明的标签不变「群组说明（可选）」，占位「这个群主要用来干什么（可不填）」；加载／空／无匹配／刷新／加载失败里的 Bot 都换成学徒；小标题「选择成员」。
+- 顶部加一行「一个群里可以同时叫几个学徒干活，它们都能看到群里的对话。」；底部加一行只读的「进群只是让它们在这个群里说话、接活，不会多给它们任何权限。」（`.rokbot-group-create__note`）。
+- 成员列表只显示去头衔后的名字（`eligibleBots` 多一个 `label` 字段），不再显示岗位或职责那一行；`name` 保留原名，搜索仍能搜原名、岗位和职责。自动生成的群名也用去头衔的名字。
+- 入口显隐（`show.groups`）不变。
+
+### 15.3 名片页（`bot-profile.cjs`，桌面和 Web 宽屏）
+
+- **谁看哪一版**：`role=admin` 或界面开关表 `show.fullProfile=true`（新开关，默认 `false`，管理页「界面入口」多一行「完整名片页」）看完整的原名片页；其余看简版。角色来源同 14.2：`apprentice-ux.cjs` 知道账号后在 `<html>` 上写 `data-rokbot-ux-profile="full|simple"`（同时写 `data-rokbot-ux-admin="1|0"` 给办公室用），名片页先读这个属性；没有这个属性（界面模块没装上）时读 `localStorage` 的 `rokbot.account.v1` 和 `rokbot.interface.v1`；都读不到按普通用户。属性变了（比如账号晚到）名片页会重画。
+- **简版**（只读）：头像、去头衔的名字、学习中时一个「学习中」小标签；①「我会做的事」列表（见 15.1）；下面一行「还缺：____〔发给它〕」，发出去的是用户消息「还缺：<内容>」（英文界面是 `Still missing: …`），走的是首批岗位示例按钮的同一条路（`composer-assist.cjs` 的 `sendSuggestionText`，往当前对话的输入框填字再点发送），只在名片页对应的学徒就是正在看的对话时发；发出后清空输入框，显示「已经告诉它了」；发不出时显示「没发出去，请在和它的对话里直接说」；对话框里有没发的草稿时不发（不覆盖草稿），提示先发出去或清空。群的名片页不显示「还缺」这一行。顶栏标题简版写「详情」。②工作守则不显示，③档位不做。
+- **简版隐藏**：编辑、简介、模型与状态（模型、用量）、任务进度与主动互动（含「执行助理」这些风格选项）、快捷操作（定时任务、资料库、电脑、通知、Bot 设置）。做法：这些块带 `data-bot-full`，简版在根节点上 `data-mode="simple"`，样式 `display: none`；组件照常挂着，**只是隐藏，不做权限拦截**。
+- 不做：外部服务行、改名改头像入口。手机布局（Web 窄屏的 `layout.js` 名片 hub）不在本批，仍是原样。
+
+### 15.4 办公室（recipe 扩展）
+
+- 改词：按钮和区域名「机器人办公室」→「办公室」；「还没有机器人」→「还没有学徒」；左栏底部按钮「添加机器人」→「招一个学徒」（类名 `.rok-of button.rok-of__add` 不变，`apprentice-ux.cjs` 仍按类名接管，不按文字）；新建弹窗标题「招一个学徒」，提交按钮「添加」保留；预览里的「新机器人」→「新学徒」。英文对应改成 Office / No apprentices yet / Take on an apprentice / New apprentice。Host 推给客户端的功能名（`client-features.mjs` 的 `office` 标题和说明）一起改成「办公室」「学徒」。
+- 「今日 Token」「今日请求」：只给管理员看。办公室自己的样式加 `html:not([data-rokbot-ux-admin="1"]) .rok-of__usage{display:none}`，`apprentice-ux.cjs` 的样式里也有同一条（这样 recipe 重新生成前，新界面模块配旧办公室也已经藏住）。属性由 `apprentice-ux.cjs` 按账号写；读不到账号就没有属性，按普通用户藏起来。
+- 成员详情（「…」打开的抽屉，帽子／衣服／看对话／停止任务）：名字旁「学习中」小标签；加只读的「我会做的事」列表（同 15.1 的数据、拆法和空文案）。不能编辑。
+- 单测：`windows/tools/desktop-recipes-office.test.mjs` 加副本与 `apprentice-ux.cjs` 的逐例对比、改词与禁用词检查。
+
+### 15.5 开关
+
+| 开关 | 默认 | 谁改 | 管什么 |
+| --- | --- | --- | --- |
+| `show.fullProfile` | `false` | 管理页「界面入口」→「完整名片页」 | 普通用户也看完整名片页 |
+| `show.groups` | 不变 | 同前 | 群按钮 |
+
+### 15.6 风险
+
+1. **名字去头衔是猜的**：「Team-AI」会显示成「Team」（AI 像缩写）。规则只看末尾一段、只认上面那张词表和全大写缩写，最坏是少去或多去一段，不会把名字去空。只影响显示，搜索和群名的原始数据不变（群名是用户可以改的自动值）。
+2. **「还缺」靠当前对话的输入框**：`sendSuggestionText` 会整段替换输入框，所以输入框里有用户没发的字时不发，提示「对话框里还有没发的字，先发出去或清空再试」，「还缺」框里的字留着；名片页对应的不是正在看的对话、或找不到输入框时也不发，提示用户自己说。
+3. **职责拆分是猜的**：一大段不分行、也没有句号的职责只会显示成一条（截到 80 字）。
+4. **办公室要重新生成 recipe**：本批没生成；在生成前，客户端里还是旧办公室（旧文案、没有「我会做的事」），但「今日 Token」已经由界面模块的样式藏起来。生成后 recipe 原样携带扩展源码的测试才会恢复。
+5. **角色读不到按普通用户**：管理员离线打开名片页先看到简版，账号回来后自动变完整版。
+
+### 15.7 改动的文件
+
+| 文件 | 改什么 |
+| --- | --- |
+| `mac/clients/desktop/group-create.cjs` | `STRINGS`、`plainName`、`label`；顶部和底部两行；列表只留名字 |
+| `mac/clients/desktop/apprentice-ux.cjs` | `plainName`、`dutiesOf`、`fullProfile`；`<html>` 上的 `data-rokbot-ux-admin`、`data-rokbot-ux-profile`；藏办公室用量的样式；默认开关加 `fullProfile` |
+| `mac/clients/desktop/bot-profile.cjs` | `profileMode`、`missingMessage`、`isLearning`；简版的块、样式和发送；`storage`、`sendMessage` 两个可注入项（测试用） |
+| `host/server/client-features.mjs`、`host/server/public/client-features.js`、`locales-en.js` | `show.fullProfile`；管理页一行；办公室功能名改词 |
+| `windows/tools/desktop-recipes/extensions/office.js`、`office-create.js` | 改词；`rokOfficeDuties`、`rokOfficeLearning`；用量只给管理员；抽屉里的「我会做的事」和「学习中」 |
+| 测试 | `mac/tests/apprentice-ux.test.mjs`、`desktop-group-create.test.mjs`、`desktop-tasks-proactive.test.mjs`；`host/tests/client-features.test.mjs`；`windows/tools/desktop-recipes-office.test.mjs` |
