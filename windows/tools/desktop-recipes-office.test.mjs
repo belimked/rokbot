@@ -12,7 +12,7 @@ function office(globals = {}) {
   const module = { exports: {} };
   const context = vm.createContext({ console, setTimeout: () => 0, module, exports: module.exports, navigator: { userAgent: '' }, ...globals });
   vm.runInContext(`${groups};globalThis.__groups = typeof RokBotListGroups === 'undefined' ? module.exports : RokBotListGroups;`, context);
-  const names = ['rokCreateBot', 'rokOfficeNewBot', 'rokOfficeNewLook', 'ROK_OFFICE_SHAPES', 'ROK_OFFICE_TINTS', 'ROK_OFFICE_HEADS', 'ROK_OFFICE_COLORS', 'rokOfficeStatus', 'rokOfficeJob', 'rokOfficeLook', 'rokOfficeUsage', 'rokOfficeReply', 'rokOfficeQueued', 'rokOfficeDoing', 'rokOfficeMoves', 'rokOfficeRecent', 'rokOfficeParse', 'rokOfficeAgo', 'rokOfficeCount', 'rokOfficeChoices', 'rokOfficeSeats', 'rokOfficePositions', 'rokOfficeRemote', 'rokCreateOfficeStore', 'rokOfficeAvailable', 'rokOfficeDuties', 'rokOfficeLearning', 'rokOfficeSkin', 'ROK_OFFICE_SKINS', 'rokOfficeFrom', 'ROK_OFFICE_RPG_CSS'];
+  const names = ['rokCreateBot', 'rokOfficeNewBot', 'rokOfficeNewLook', 'ROK_OFFICE_SHAPES', 'ROK_OFFICE_TINTS', 'ROK_OFFICE_HEADS', 'ROK_OFFICE_COLORS', 'rokOfficeStatus', 'rokOfficeJob', 'rokOfficeLook', 'rokOfficeUsage', 'rokOfficeReply', 'rokOfficeQueued', 'rokOfficeDoing', 'rokOfficeMoves', 'rokOfficeRecent', 'rokOfficeParse', 'rokOfficeAgo', 'rokOfficeCount', 'rokOfficeChoices', 'rokOfficeSeats', 'rokOfficePositions', 'rokOfficeRemote', 'rokCreateOfficeStore', 'rokOfficeAvailable', 'rokOfficeDuties', 'rokOfficeLearning', 'rokOfficeSkin', 'ROK_OFFICE_SKINS', 'rokOfficeFrom', 'ROK_OFFICE_RPG_CSS', 'ROK_OFFICE_CSS', 'ROK_OFFICE_SIDES', 'rokOfficeSide', 'rokOfficeDock', 'rokOfficeSayAt'];
   vm.runInContext(`const rokListGroupOf = agent => __groups.groupOf(agent);${read('office.js')};${read('office-create.js')};globalThis.out = { ${names} };`, context);
   return context.out;
 }
@@ -70,8 +70,8 @@ test('the store remembers outfits, greets only new Bots and survives damaged sto
   assert.deepEqual(plain(second.getSnapshot().outfits.a), { hat: 'cap', cloth: 'suit' });
   second.focus('b'); second.feed([a]);
   assert.equal(second.getSnapshot().focus, null);
-  assert.deepEqual(plain(rokOfficeParse('{broken')), { outfits: {}, seen: null, style: null, skin: null });
-  assert.deepEqual(plain(rokOfficeParse('{"outfits":{"a":{"hat":"crown"}},"seen":5}')), { outfits: {}, seen: null, style: null, skin: null });
+  assert.deepEqual(plain(rokOfficeParse('{broken')), { outfits: {}, seen: null, style: null, skin: null, side: null });
+  assert.deepEqual(plain(rokOfficeParse('{"outfits":{"a":{"hat":"crown"}},"seen":5}')), { outfits: {}, seen: null, style: null, skin: null, side: null });
 });
 
 test('after a message only the next answer of the Bot shows, not what it or the user said before', () => {
@@ -407,3 +407,160 @@ test('the game window is scoped to its skin, calm and switchable from the office
     for (const word of ux.BANNED_WORDS) assert.ok(!text.toLowerCase().includes(word.toLowerCase()), `${text} contains ${word}`);
   }
 });
+
+// The dialog of a picked Bot stands on the right, or on the left once the user says so.
+test('the side of the dialog defaults to the right, is kept with the rest and survives old or damaged storage', () => {
+  const { rokCreateOfficeStore, rokOfficeParse, rokOfficeSide, ROK_OFFICE_SIDES } = office(), source = read('office.js');
+  assert.deepEqual(plain(ROK_OFFICE_SIDES.map(([id]) => id)), ['left', 'right']);
+  for (const [saved, side] of [[null, 'right'], [undefined, 'right'], ['right', 'right'], ['left', 'left'], ['top', 'right'], [3, 'right']]) assert.equal(rokOfficeSide(saved), side, String(saved));
+  assert.equal(rokOfficeParse('{"outfits":{},"seen":["a"],"skin":"classic"}').side, null, 'data saved before the switch existed');
+  assert.equal(rokOfficeParse('{"side":"left"}').side, 'left');
+  assert.equal(rokOfficeParse('{"side":"right"}').side, 'right');
+  for (const bad of ['"top"', '3', 'null', '["left"]']) assert.equal(rokOfficeParse(`{"side":${bad}}`).side, null, bad);
+
+  const disk = storage({ 'rokbot.office.v1': JSON.stringify({ outfits: { a: { hat: 'cap' } }, seen: ['a'], style: 'silk', skin: 'classic' }) });
+  const first = rokCreateOfficeStore(disk);
+  assert.equal(rokOfficeSide(first.getSnapshot().side), 'right');
+  first.setSide('top');
+  assert.equal(first.getSnapshot().side, null);
+  assert.equal(JSON.parse(disk.getItem('rokbot.office.v1')).side, undefined, 'nothing is written for a side that does not exist');
+  first.setSide('left');
+  assert.deepEqual(JSON.parse(disk.getItem('rokbot.office.v1')), { outfits: { a: { hat: 'cap' } }, seen: ['a'], style: 'silk', skin: 'classic', side: 'left' });
+  const again = rokCreateOfficeStore(disk);
+  assert.equal(rokOfficeSide(again.getSnapshot().side), 'left');
+  again.setSkin('rpg'); again.dress('a', { hat: 'beret' });
+  assert.equal(JSON.parse(disk.getItem('rokbot.office.v1')).side, 'left', 'other choices do not lose it');
+  again.setSide('right');
+  assert.equal(JSON.parse(disk.getItem('rokbot.office.v1')).side, 'right');
+
+  assert.match(source, /'data-side': side/);
+  assert.match(source, /chips\(rokOfficeText\('对话框位置', 'Dialog side'\), ROK_OFFICE_SIDES, rokOfficeSide\(store\.getSnapshot\(\)\.side\), side => store\.setSide\(side\)\)/);
+  for (const text of ['对话框位置', 'Dialog side', '左侧', '右侧', 'Left', 'Right', '人物主题', 'Character theme']) {
+    assert.ok(source.includes(text), text);
+    for (const word of ux.BANNED_WORDS) assert.ok(!text.toLowerCase().includes(word.toLowerCase()), `${text} contains ${word}`);
+  }
+});
+
+test('the dialog and the scene share the office: neither covers the picked Bot, nor leaves the window', () => {
+  const { rokOfficeDock } = office();
+  // No dialog: the scene has it all.
+  assert.deepEqual(plain(rokOfficeDock(0, 420)), { width: 420, inset: 0, beside: false });
+  // Room for both, as before the side could be picked: the scene gives up the dialog and its margin.
+  assert.deepEqual(plain(rokOfficeDock(1280, 420)), { width: 420, inset: 434, beside: true });
+  assert.deepEqual(plain(rokOfficeDock(772, 420)), { width: 420, inset: 434, beside: true });
+  assert.deepEqual(plain(rokOfficeDock(700, 348)), { width: 348, inset: 362, beside: true });
+  // The smallest window of the desktop client: the scene still gives way, so the Bot is beside the dialog.
+  assert.deepEqual(plain(rokOfficeDock(720, 420)), { width: 420, inset: 434, beside: false });
+  // Narrower still, the dialog gives way too.
+  assert.deepEqual(plain(rokOfficeDock(560, 420)), { width: 364, inset: 378, beside: false });
+  assert.deepEqual(plain(rokOfficeDock(496, 420)), { width: 300, inset: 314, beside: false });
+  // Too narrow for both: the dialog covers the scene, inside the window.
+  assert.deepEqual(plain(rokOfficeDock(495, 420)), { width: 420, inset: 0, beside: false });
+  assert.deepEqual(plain(rokOfficeDock(400, 420)), { width: 372, inset: 0, beside: false });
+  for (const wide of [348, 420]) for (let width = 320; width <= 1600; width += 1) {
+    const dock = rokOfficeDock(width, wide);
+    assert.ok(dock.width <= wide && dock.width + 28 <= width, `the dialog fits a ${width} px office`);
+    assert.ok(dock.inset === 0 || (dock.inset === dock.width + 14 && width - dock.inset >= 168 + 14), `a ${width} px office keeps a strip for the Bot`);
+    assert.ok(!dock.beside || width - dock.inset >= 338, `the message field has room at ${width} px`);
+    if (width >= 496) assert.ok(dock.inset > 0, `at ${width} px the Bot is never covered`);
+  }
+});
+
+test('what a Bot says stays clear of the dialog on either side', () => {
+  const { rokOfficeSayAt } = office();
+  // Without a dialog: inside the window, as it was.
+  assert.equal(rokOfficeSayAt(500, 100, 1000, 0, 1000), 500);
+  assert.equal(rokOfficeSayAt(30, 100, 1000, 0, 1000), 100);
+  assert.equal(rokOfficeSayAt(990, 100, 1000, 0, 1000), 900);
+  // Dialog on the right takes 434 px, then on the left.
+  assert.equal(rokOfficeSayAt(540, 100, 1000, 0, 566), 466);
+  assert.equal(rokOfficeSayAt(460, 100, 1000, 434, 1000), 534);
+  assert.equal(rokOfficeSayAt(700, 100, 1000, 434, 1000), 700);
+  // A Bot under the dialog is not dragged out from under it, and words wider than the strip follow the window.
+  assert.equal(rokOfficeSayAt(800, 100, 1000, 0, 566), 800);
+  assert.equal(rokOfficeSayAt(100, 100, 1000, 434, 1000), 100);
+  assert.equal(rokOfficeSayAt(500, 100, 600, 434, 600), 500);
+});
+
+test('the dialog docks left with its own rules; the right side keeps the ones it had', () => {
+  const { ROK_OFFICE_CSS, ROK_OFFICE_RPG_CSS } = office();
+  assert.match(ROK_OFFICE_CSS, /\.rok-of__drawer\{position:absolute;right:14px;top:14px;bottom:14px;width:var\(--of-drawer\);max-width:calc\(100% - 28px\)/);
+  assert.match(ROK_OFFICE_CSS, /\.rok-of\[data-side="left"\] \.rok-of__drawer\{right:auto;left:14px;animation-name:rok-of-drawer-left\}/);
+  assert.match(ROK_OFFICE_CSS, /@keyframes rok-of-drawer-left\{from\{transform:translateX\(-24px\);opacity:0\}\}/);
+  // The message field keeps to the scene's side, and goes where there is no room for it.
+  assert.match(ROK_OFFICE_CSS, /\.rok-of--drawer \.rok-of__bar\{left:calc\(50% - var\(--of-inset\) \/ 2\);max-width:calc\(100% - var\(--of-inset\) - 32px\)\}/);
+  assert.match(ROK_OFFICE_CSS, /\.rok-of--drawer\[data-side="left"\] \.rok-of__bar\{left:calc\(50% \+ var\(--of-inset\) \/ 2\)\}/);
+  assert.match(ROK_OFFICE_CSS, /\.rok-of--tight>\.rok-of__bar\{display:none\}/);
+  // Buttons at the top left move out from under a dialog on the left; words over heads are no wider than the scene.
+  assert.match(ROK_OFFICE_CSS, /\.rok-of--drawer\.rok-of--bar\[data-side="left"\] \.rok-of__lead\{left:calc\(var\(--of-inset\) \+ 16px\)\}/);
+  assert.match(ROK_OFFICE_CSS, /\.rok-of__say\{[^}]*max-width:min\(280px,calc\(100% - var\(--of-inset,0px\) - 16px\)\)/);
+  // Both skins share these rules: the game window sets no side of its own.
+  assert.doesNotMatch(ROK_OFFICE_RPG_CSS, /data-side|rok-of-drawer-left|[^-]left:14px|right:14px/);
+});
+
+// --- The thread knights ----------------------------------------------------------------------------
+// A canvas that only remembers what was filled, for the drawing code of office-engine.js.
+function drawingBoard() {
+  const fills = [];
+  const context = () => { const state = { fillStyle: '' }; return new Proxy(state, { get: (target, key) => (key in target ? target[key] : key === 'fillRect' ? (...box) => { fills.push(`${target.fillStyle} ${box.join(',')}`); }
+    : key === 'createRadialGradient' ? () => ({ addColorStop() {} }) : () => {}), set: (target, key, value) => { target[key] = value; return true; } }); };
+  const canvas = () => { const made = context(); return { width: 0, height: 0, clientWidth: 900, clientHeight: 640, getContext: () => made }; };
+  return { fills, canvas, globals: { document: { createElement: canvas }, window: { devicePixelRatio: 1 }, requestAnimationFrame: () => 1, cancelAnimationFrame: () => {} } };
+}
+function withBoard(run) {
+  const board = drawingBoard(), before = Object.fromEntries(Object.keys(board.globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  for (const [key, value] of Object.entries(board.globals)) Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  try { return run(board); } finally { for (const [key, descriptor] of Object.entries(before)) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; } }
+}
+const OFFICIAL_NAMES = /silksong|hollow\s*knight|hornet|team\s*cherry|pharloom|hallownest|丝之歌|空洞骑士|大黄蜂/i;
+
+test('the thread knights are a style of the scene with a name of their own', () => {
+  const { rokOfficeChoices } = office();
+  assert.deepEqual(plain(rokOfficeChoices(engine.OFFICE_SCENE.styles)), [['classic', '经典', 'Classic'], ['silk', '丝线骑士', 'Thread knights']]);
+  for (const [, zh, en] of engine.OFFICE_SCENE.styles) {
+    for (const text of [zh, en]) { assert.doesNotMatch(text, OFFICIAL_NAMES); for (const word of ux.BANNED_WORDS) assert.ok(!text.toLowerCase().includes(word.toLowerCase()), `${text} contains ${word}`); }
+  }
+  // Nothing the user reads names the game; and no picture comes from anywhere but the drawing code.
+  const scene = read('office-engine.js');
+  for (const name of ['office.js', 'office-create.js']) assert.doesNotMatch(read(name), OFFICIAL_NAMES, name);
+  assert.doesNotMatch(scene.replace(/^\s*\/\/.*$/gm, ''), OFFICIAL_NAMES, 'only a comment says what the style is in the spirit of');
+  assert.doesNotMatch(scene, /new Image|\.src\s*=|fetch\(|XMLHttpRequest|data:image|https?:\/\/|atob\(/);
+});
+
+test('a portrait follows the theme of its Bot; the robots are drawn as they were', () => withBoard(board => {
+  const bot = { id: 'a', color: '#f43b47', shape: 'round', wear: { hat: 'beret', kind: 'suit', cloth: '#3a3550' } }, face = board.canvas();
+  const draw = look => { board.fills.length = 0; engine.PixelOffice.portrait(face, look); return [...board.fills]; };
+  const robot = draw({ ...bot, sk: 't1' }), named = draw({ ...bot, theme: 'classic', sk: 't2' }), knight = draw({ ...bot, theme: 'silk', sk: 't3' }), unknown = draw({ ...bot, theme: 'neon', sk: 't4' });
+  assert.ok(robot.length > 100);
+  assert.deepEqual(named, robot);
+  assert.deepEqual(unknown, robot, 'a style this scene does not know is the classic one');
+  assert.notDeepEqual(knight, robot);
+  // Mask of bone and the hat the Bot wears; a picture kept for the robot is not handed out for the knight of the same key.
+  assert.ok(knight.some(fill => fill.startsWith('#f3eddd ')) && !robot.some(fill => fill.startsWith('#f3eddd ')));
+  assert.ok(knight.some(fill => fill.startsWith('#a82a58 ')) && robot.some(fill => fill.startsWith('#a82a58 ')), 'the beret');
+  assert.deepEqual(draw({ ...bot, theme: 'silk', sk: 't1' }), knight);
+  // Every head shape has horns of its own.
+  const masks = ['round', 'square', 'hex', 'penta', 'drop', 'cloud'].map((shape, index) => draw({ ...bot, shape, theme: 'silk', wear: { ...bot.wear, hat: '' }, sk: `m${index}` }).join('|'));
+  assert.equal(new Set(masks).size, 6);
+}));
+
+test('a room is drawn in the style it is given, and goes back to the classic one', () => withBoard(board => {
+  const bots = [{ id: 'a', color: '#2482ff', shape: 'hex', wear: { hat: '', kind: 'coat', cloth: '#f4f6fb' }, x: 5, y: 5, dir: -1, pose: 'idle', sk: 'r1' }];
+  const colors = () => new Set(board.fills.map(fill => fill.split(' ')[0]));
+  const scene = engine.PixelOffice.mount(board.canvas(), { scene: 'library', bots, still: true });
+  const classic = colors();
+  assert.ok(classic.has('#3d6b5c') && !classic.has('#f3eddd'), 'the green wall of the library, and a robot');
+  let positions = null;
+  board.fills.length = 0;
+  // Drawn on the next frame, as the client does when the theme is switched.
+  const frames = []; globalThis.requestAnimationFrame = callback => frames.push(callback);
+  const again = engine.PixelOffice.mount(board.canvas(), { scene: 'library', style: 'silk', bots: bots.map(bot => ({ ...bot, sk: 'r2' })), still: true, onFrame: at => { positions = at; } });
+  const silk = colors();
+  assert.ok(!silk.has('#3d6b5c') && silk.has('#f3eddd'), 'walls recolored, and a knight');
+  assert.ok(positions.a.top < positions.a.foot);
+  let time = 0;
+  for (const room of ['office', 'gym', 'roof']) { board.fills.length = 0; again.set({ scene: room, night: room === 'gym' }); frames.pop()(time += 1000); assert.ok(board.fills.length > 500, room); }
+  board.fills.length = 0; again.set({ scene: 'library', style: 'classic' }); frames.pop()(time += 1000);
+  assert.ok(colors().has('#3d6b5c'), 'and back');
+  scene.stop(); again.stop();
+}));

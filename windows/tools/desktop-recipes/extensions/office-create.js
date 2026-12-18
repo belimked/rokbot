@@ -74,12 +74,12 @@ function rokOfficeInstallCreateCss() {
 
 /** The Bot as the office draws it. */
 function RokOfficeFace({ engine, look }) {
-  const face = Z.useRef(null), key = `new|${look.color}|${look.shape}|${look.wear.hat}|${look.wear.kind}|${look.wear.cloth}|${look.wear.prop ?? ''}|${look.wear.glasses ?? ''}`;
+  const face = Z.useRef(null), key = `new|${look.theme ?? ''}|${look.color}|${look.shape}|${look.wear.hat}|${look.wear.kind}|${look.wear.cloth}|${look.wear.prop ?? ''}|${look.wear.glasses ?? ''}`;
   Z.useEffect(() => { if (engine && face.current) engine.PixelOffice.portrait(face.current, { ...look, sk: key }); }, [engine, key]);
   return rokOfficeEl('canvas', { ref: face, width: 44, height: 52, 'aria-hidden': true });
 }
 
-function RokOfficeCreate({ agents, engine }) {
+function RokOfficeCreate({ agents, engine, theme }) {
   const store = rokOfficeStore(), client = wf(), { createAgent } = t_(client);
   rokOfficeInstallCreateCss();
   // One id per dialog: trying again after a lost answer never adds the Bot twice.
@@ -93,7 +93,7 @@ function RokOfficeCreate({ agents, engine }) {
   // Until chosen, the outfit follows what is typed, by the rules of everyone else in the office.
   const agent = { id: nonce, ...rokOfficeNewBot(draft) };
   const outfit = { ...(draft.hat === null ? {} : { hat: draft.hat }), ...(draft.cloth === null ? {} : { cloth: draft.cloth }) };
-  const look = rokOfficeLook(agent, outfit);
+  const look = { ...rokOfficeLook(agent, outfit), theme };
   const close = () => { if (!pending) store.cancelCreate(); };
   const submit = async event => {
     event.preventDefault();

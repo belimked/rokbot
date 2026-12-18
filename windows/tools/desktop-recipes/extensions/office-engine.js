@@ -4,6 +4,8 @@
 //   portrait(canvas, bot)   one Bot, 44x52 px
 //   officePlaces(bots)      which room and seat every Bot has
 //   OFFICE_SCENE            the rooms and styles on offer
+// A style is a whole look: `style` of mount() for a room, `theme` of the Bot for a portrait.
+// 'classic' are the robots; 'silk' are the thread knights in rooms of moss green and rust red.
 // The Host serves the same file to clients that load the scene from it (host/server/client-features
 // /office/scene.js, kept identical by host/tests/client-features.test.mjs).
 // Original isometric pixel office. Everything is drawn in code on a low-resolution canvas and scaled up.
@@ -12,7 +14,7 @@ const OFFICE_MOODS = new Map();
 export const PixelOffice = (function () {
   const WW = 640, WH = 470, OY = 118, WALL = 66;
   let OX = 296, W = 20, D = 17;
-  let C = null, box_ = null; // current context, bbox recorder
+  let C = null, box_ = null, GRADE = null; // current context, bbox recorder, the style's recoloring of a room
   const hex = h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
   const toHex = a => '#' + a.map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
   const memo = {};
@@ -27,7 +29,7 @@ export const PixelOffice = (function () {
   function px(x, y, w, h, c) {
     x = Math.round(x); y = Math.round(y);
     if (box_) { box_[0] = Math.min(box_[0], x); box_[1] = Math.min(box_[1], y); box_[2] = Math.max(box_[2], x + w); box_[3] = Math.max(box_[3], y + h); }
-    C.fillStyle = c; C.fillRect(x, y, w, h);
+    C.fillStyle = GRADE ? GRADE(c) : c; C.fillRect(x, y, w, h);
   }
   function poly(pts, c) {
     let y0 = Infinity, y1 = -Infinity; for (const p of pts) { y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
@@ -59,15 +61,122 @@ export const PixelOffice = (function () {
     drop: (u, v) => (u < 0 && v < 0 ? Math.abs(u + 0.06) ** 5 + Math.abs(v) ** 5 <= 1 : Math.abs(u) ** 2.3 + Math.abs(v) ** 2.3 <= 1),
     cloud: (u, v) => u * u + v * v <= 0.55 || [0, 1, 2, 3, 4, 5].some(i => (u - 0.56 * Math.cos(i * 1.047 + 0.5)) ** 2 + (v - 0.56 * Math.sin(i * 1.047 + 0.5)) ** 2 <= 0.235)
   };
+
+  /* ---------- thread knights: the 'silk' style ---------- */
+  // Original characters in the spirit of hand-drawn insect adventures such as Hollow Knight: Silksong:
+  // a pale horned mask, a cloak in the Bot's color, a long needle on a thread. Every pixel is placed
+  // by the code below; nothing is taken, traced or converted from that game or any other artwork.
+  const INK = '#221b2c', BONE = '#f3eddd', BONE_D = '#cbc0aa', BONE_H = '#fffdf3', STEEL = '#eef2f4', STEEL_D = '#737c90', GOLD = '#d9b25a';
+  // Horns of each head shape: [dx, dy, w, h] from the top centre of the mask; `both` are mirrored.
+  const HORNS = {
+    round: { both: [[-10, -1, 3, 4], [-11, -3, 2, 3], [-9, -5, 2, 2]] },
+    square: { both: [[-10, -3, 3, 6], [-9, -6, 2, 4]] },
+    hex: { one: [[-1, -6, 2, 7], [-2, -3, 4, 4]], both: [[-10, 0, 2, 3]] },
+    penta: { one: [[-1, -5, 2, 6]], both: [[-7, -3, 2, 5], [-8, -4, 1, 2]] },
+    drop: { one: [[6, -2, 3, 4], [8, -5, 2, 4], [9, -7, 2, 3], [-9, -2, 2, 4]] },
+    cloud: { both: [[-6, -3, 1, 4], [-7, -5, 1, 3], [-9, -6, 2, 1], [-10, -5, 1, 2]] },
+  };
+  // Rooms of the style: warm colors gather at rust red, the others at moss green, all a little dimmer.
+  const graded = {};
+  function silkGrade(c) {
+    if (c[0] !== '#') return c;
+    if (graded[c]) return graded[c];
+    const a = c.length === 4 ? [1, 2, 3].map(i => parseInt(c[i] + c[i], 16)) : hex(c), mx = Math.max(...a), mn = Math.min(...a), d = mx - mn, l = (mx + mn) / 510;
+    const s = d ? d / 255 / (1 - Math.abs(2 * l - 1) + 1e-6) : 0, h = 60 * (!d ? 0 : mx === a[0] ? ((a[1] - a[2]) / d + 6) % 6 : mx === a[1] ? (a[2] - a[0]) / d + 2 : (a[0] - a[1]) / d + 4);
+    // pale walls and whites turn to lichen and old parchment, whatever their tint was
+    const pale = d < 44, warm = !pale && (h < 75 || h > 300), to = pale ? 78 : warm ? 12 : h < 200 ? 104 : 152, H = (h + ((to - h + 540) % 360 - 180) * (pale ? 0.9 : 0.74) + 360) % 360;
+    const S = Math.min(1, s * (pale ? 0.5 : warm ? 0.8 : h < 200 ? 0.72 : 0.4)), L = l * (pale ? 0.74 + 0.16 * l : 0.8 + 0.13 * l), q = (1 - Math.abs(2 * L - 1)) * S, m = L - q / 2;
+    const part = n => { const k = (n + H / 30) % 12; return (m + q / 2 - q / 2 * Math.max(-1, Math.min(k - 3, 9 - k, 1))) * 255; };
+    return graded[c] = toHex([part(0), part(8), part(4)].map((v, i) => v + ([206, 208, 172][i] - v) * (pale ? 0.3 : 0.06)));
+  }
+  // Silk strung along the walls, a web in the far corner, moss where the walls meet the floor.
+  function silkShell(scene, night) {
+    let s = scene.length * 131 + 17; const r = () => (s = (s * 16807) % 2147483647) / 2147483647;
+    const top = scene === 'roof' ? 21 : WALL - 2, white = night ? '#cfd2e6' : '#f6f2e6', dim = night ? '#8f93b4' : '#d6cfbd';
+    const span = (at, a, b, sag) => { let p = null; for (let i = 0; i <= 16; i++) { const u = i / 16, q = at(a + (b - a) * u, top - sag * 4 * u * (1 - u)); if (p) line(p, q, white); p = q; } };
+    const drop = (q, n) => { px(q[0], q[1], 1, n, dim); px(q[0] - 1, q[1] + n, 3, 3, white); px(q[0], q[1] + n + 3, 1, 1, dim); };
+    const hang = (at, from, to) => { for (let p = from; p < to - 0.4;) { const w = Math.min(1.6 + r() * 1.8, to - p), sag = scene === 'roof' ? 3 : 4 + r() * 5; span(at, p, p + w, sag); if (r() > 0.45) drop(at(p + w, top), 3 + Math.round(r() * (scene === 'roof' ? 4 : 9))); p += w; } };
+    hang((y, z) => P(0, y, z), 0.3, D - 0.2); hang((x, z) => P(x, 0, z), 0.3, W - 0.2);
+    // the web bridges the corner
+    const k = scene === 'roof' ? 1.2 : 2.6, apex = P(0, 0, top + 1);
+    [0.4, 0.7, 1].forEach(u => line(P(0, k * u, top - 3 - 9 * u), P(k * u, 0, top - 3 - 9 * u), dim));
+    [[0, k], [k, 0], [0, k * 0.5], [k * 0.5, 0]].forEach(([x, y]) => line(apex, P(x, y, top - 12), white));
+    line(apex, [apex[0], apex[1] + 15], white);
+    const moss = ['#3f6a3c', '#5d8a48', '#86ad5c'];
+    for (let i = 0; i < W + D; i++) { const along = r() * (i % 2 ? W : D), q = i % 2 ? P(along, 0.18) : P(0.18, along), n = 2 + Math.round(r() * 3); if (scene === 'roof' && r() > 0.4) continue; disc(q[0], q[1] - 1, n + 1, 2, moss[0]); disc(q[0], q[1] - 2, n, 1, moss[1]); px(q[0] - 1, q[1] - 3, 2, 1, moss[2]); }
+  }
+  /** One thread knight; what it wears on the head and holds is drawn after it, as for a robot. */
+  function knight(b, pose, dir, f, by, hy) {
+    const X = 22, o = b.wear || {}, c = tone(b.color, -0.1), cd = tone(c, -0.3), co = tone(c, -0.72), ch = tone(c, 0.26), tr = o.cloth || '#e9e4da', trd = tone(tr, -0.28), tro = tone(tr, -0.68);
+    const lift = pose === 'lift', read = pose === 'read', yoga = pose === 'yoga', walk = pose === 'walk', sit = pose === 'type' || pose === 'sit' || read || yoga;
+    const armed = dir !== 0 && !lift && !yoga, wave = pose === 'wave', up = wave ? f % 2 : 0;
+    const hand = (x, y) => { px(x - 1, y - 1, 4, 4, INK); px(x, y, 2, 2, BONE); };
+    const needle = (x, y, n, lean) => { for (let i = 0; i < n; i++) { const q = x + Math.round(i * lean); px(q + 1, y - i, 1, 1, STEEL_D); px(q, y - i, 1, 1, i > n - 4 ? BONE_H : STEEL); } px(x - 1, y + 1, 3, 3, GOLD); px(x, y + 2, 1, 1, INK); };
+    // at a seat the needle leans on the back, behind the cloak
+    if (armed && sit) needle(X + 9, by + 7, 21, 0.2);
+    if (!sit) { const l = walk ? [0, -2, 0, 0][f % 4] : 0, r = walk ? [0, 0, 0, -2][f % 4] : 0;
+      px(X - 4, 41, 2, 5 + l, INK); px(X + 2, 41, 2, 5 + r, INK); px(X - 5, 46 + l, 4, 2, INK); px(X + 2, 46 + r, 4, 2, INK); px(X - 4, 46 + l, 2, 1, '#5d5472'); px(X + 3, 46 + r, 2, 1, '#5d5472'); }
+    // cloak: flares from the neck to a ragged hem
+    const rows = 9, wide = [5, 6, 7, 7, 8, 8, 9, 9, 9];
+    px(X - 5, by - 1, 10, 1, co);
+    for (let i = 0; i < rows; i++) { const w = wide[i], y = by + i; px(X - w - 1, y, w * 2 + 2, 1, co); px(X - w, y, w * 2, 1, c); px(X + w - 3, y, 3, 1, cd); if (i) px(X - w, y, 2, 1, ch); }
+    { const w = wide[rows - 1], y = by + rows, sway = walk ? f % 2 : 0; px(X - w - 1, y, w * 2 + 2, 1, co); for (let i = -w + sway; i < w - 1; i += 4) { px(X + i, y, 3, 1, i > w - 6 ? cd : c); px(X + i - 1, y + 1, 1, 1, co); px(X + i, y + 1, 2, 1, i > w - 6 ? cd : c); px(X + i, y + 2, 2, 1, co); px(X + i + 2, y + 1, 1, 1, co); } }
+    if (dir !== 0) {
+      const n = X + dir;
+      px(n, by + 3, 1, rows - 3, cd);
+      if (o.kind === 'vest') px(X - 8, by + 5, 16, 2, '#ffe27a');
+      if (o.kind === 'overall') { px(n - 3, by + 3, 6, 4, '#f4efe4'); px(n - 2, by + 5, 4, 1, trd); }
+      if (o.kind === 'suit') { px(n - 1, by + 2, 3, 3, '#ffffff'); px(n, by + 3, 1, 4, '#e0483e'); }
+      if (o.kind === 'coat') { px(X - 7, by + 2, 14, 2, tr); px(X + 4, by + 2, 3, 2, trd); px(n + 2, by + 5, 2, 2, '#5f8fd6'); }
+      if (o.kind === 'tank') px(X - 8, by + 5, 16, 1, '#ffffff');
+      if (o.kind === 'strap') for (let i = 0; i < 8; i++) px(X - 5 + i, by + 2 + i, 2, 1, '#8a5a34');
+      if (o.kind === 'tweed') { px(n, by + 4, 1, 1, GOLD); px(n, by + 6, 1, 1, GOLD); }
+    }
+    if (o.kind === 'stripe') { px(X - 7, by + 3, 14, 1, '#31406b'); px(X - 8, by + 6, 16, 1, '#31406b'); }
+    // collar in the color of the clothes, with a clasp
+    px(X - 6, by, 12, 3, tro); px(X - 5, by, 10, 2, tr); px(X + 2, by, 3, 2, trd); if (dir !== 0) px(X + dir - 1, by + 1, 2, 2, GOLD);
+    if (b.shape === 'cloud') { for (let i = -6; i < 6; i += 2) px(X + i, by + 2, 1, 1, BONE_H); }
+    // from behind the needle is carried across the back
+    if (dir === 0) for (let i = 0; i < 15; i++) { px(X - 7 + i, by + 9 - i, 2, 1, STEEL_D); px(X - 7 + i, by + 8 - i, 1, 1, STEEL); }
+    // arms and hands
+    if (lift || yoga) { const top = lift ? (f % 8 > 3 ? 0 : 5) : 3; [-1, 1].forEach(q => { const ax = X + q * 13 - 1; px(X + (q < 0 ? -12 : 8), by + 2, 5, 2, INK); px(ax, 9 + top, 2, by - 6 - top, INK); hand(ax, 6 + top); });
+      if (lift) { px(2, 5 + top, 40, 3, '#3a4160'); px(2, 5 + top, 40, 1, '#aeb7d0'); [[1, 5], [38, 5]].forEach(([x, w]) => { px(x, top, w, 13, '#2a2438'); px(x + 1, 1 + top, w - 2, 11, '#e0584a'); px(x + 1, 1 + top, 1, 11, '#ff9a80'); }); } }
+    else if (read) { hand(X - 10, by + 6); hand(X + 8, by + 6); }
+    else if (pose === 'type') { hand(X - 10, by + 6 + (f % 2)); hand(X + 8, by + 7 - (f % 2)); }
+    else if (wave) { hand(X - 11, by + 5); px(X + 9, by - 5, 2, 9, INK); needle(X + 10 + up, by - 9, 15, 0.14); hand(X + 9 + up, by - 8); }
+    else { const sl = walk && f % 4 === 1 ? -1 : 0, sr = walk && f % 4 === 3 ? -1 : 0; hand(X - 11, by + 5 + sl);
+      if (dir !== 0) { needle(X + 10, by + 4 + sr, 20, 0.22); const t = f % 8 > 3 ? 1 : 0; [[11, 7], [12, 8], [12, 9], [12, 10], [11 + t, 11], [11 + t, 12], [12 + t, 13]].forEach(([dx, dy]) => px(X + dx, by + dy + sr, 1, 1, BONE_H)); }
+      hand(X + 9, by + 5 + sr); }
+    // horns, then the mask over their roots
+    const horns = HORNS[b.shape] || HORNS.round, all = [...(horns.one || []), ...(horns.both || []).flatMap(q => [q, [-q[0] - q[2], q[1], q[2], q[3]]])];
+    all.forEach(([dx, dy, w, h]) => px(X + dx - 1, hy + dy - 1, w + 2, h + 2, INK)); all.forEach(([dx, dy, w, h]) => { px(X + dx, hy + dy, w, h, BONE); if (w > 1) px(X + dx + w - 1, hy + dy, 1, h, BONE_D); });
+    const hw = 11, hh = 9, cyy = hy + hh, S = SH[b.shape] || SH.round, IN = (i, j) => S((i + 0.5) / hw, (j + 0.5) / hh);
+    for (let j = -hh; j < hh; j++) for (let i = -hw; i < hw; i++) if (IN(i, j)) {
+      const edge = !IN(i - 1, j) || !IN(i + 1, j) || !IN(i, j - 1) || !IN(i, j + 1) || i === -hw || i === hw - 1 || j === -hh || j === hh - 1;
+      const u = i / hw, v = j / hh, l = -u * 0.5 - v;
+      px(X + i, cyy + j, 1, 1, edge ? INK : l > 0.78 ? BONE_H : l < -0.5 || u > 0.7 ? BONE_D : BONE);
+    }
+    if (dir !== 0) {
+      const ex = X + dir * 3, blink = f === 9 && !walk;
+      // hollow eyes, slanted
+      [[-5, 0], [2, 2]].forEach(([q, out]) => { if (blink) { px(ex + q, cyy + 1, 3, 1, INK); return; } px(ex + q, cyy - 3, 3, 6, INK); px(ex + q + out, cyy - 3, 1, 1, BONE); px(ex + q + 2 - out, cyy + 2, 1, 1, BONE); });
+      if (o.glasses) { [-6, 1].forEach(q => { px(ex + q, cyy - 4, 5, 1, GOLD); px(ex + q, cyy + 3, 5, 1, GOLD); px(ex + q, cyy - 3, 1, 6, GOLD); px(ex + q + 4, cyy - 3, 1, 6, GOLD); }); px(ex - 1, cyy - 1, 2, 1, GOLD); }
+    }
+  }
+
   const cache = {};
   // 44x52 sprite, feet centred at (22,48). dir: 1 faces right-down, -1 faces left-down, 0 = from behind
-  function botSprite(b, pose, dir, f) {
-    const k = [b.sk || b.id, pose, dir, f].join(); if (cache[k]) return cache[k];
-    const cv = document.createElement('canvas'); cv.width = 44; cv.height = 52; const keep = C, kb = box_; C = cv.getContext('2d'); box_ = null;
+  function botSprite(b, pose, dir, f, style) {
+    const silk = (b.theme || style) === 'silk';
+    const k = [b.sk || b.id, pose, dir, f, silk ? 'silk' : ''].join(); if (cache[k]) return cache[k];
+    const cv = document.createElement('canvas'); cv.width = 44; cv.height = 52; const keep = C, kb = box_, kg = GRADE; C = cv.getContext('2d'); box_ = null; GRADE = null;
     const c = b.color, dk = tone(c, -0.62), sh = tone(c, -0.26), hi = tone(c, 0.3), o = b.wear || {}, cl = o.cloth || '#e9e4da', cd = tone(cl, -0.3), co = tone(cl, -0.66);
     const lift = pose === 'lift', read = pose === 'read', yoga = pose === 'yoga';
     const bob = pose === 'walk' ? (f % 2 ? 1 : 0) : (f % 8 > 3 ? 1 : 0), sit = pose === 'type' || pose === 'sit' || read || yoga;
     const X = 22, by = 33 + (pose === 'walk' ? -bob : 0), hy = 15 + bob - (pose === 'walk' ? bob * 2 : 0);
+    const cx = X;
+    if (silk) knight(b, pose, dir, f, by, hy);
+    else { // the robot, down to its eyes
     // feet
     if (!sit) { const l = pose === 'walk' ? [0, -2, 0, 0][f % 4] : 0, r = pose === 'walk' ? [0, 0, 0, -2][f % 4] : 0;
       px(X - 5, 42, 4, 4 + l, tone(o.leg || '#3a4160', -0.1)); px(X + 1, 42, 4, 4 + r, tone(o.leg || '#3a4160', -0.25));
@@ -94,7 +203,7 @@ export const PixelOffice = (function () {
     else if (pose === 'wave') { arm(X - 9, by + 2, 5); const up = f % 2; px(X + 7, by + 1, 6, 4, co); px(X + 7, by + 2, 5, 2, cl); px(X + 11 + up, by - 8, 4, 12, co); px(X + 12 + up, by - 7, 2, 10, cl); px(X + 10 + up * 2, by - 12, 6, 5, dk); px(X + 11 + up * 2, by - 11, 4, 3, c); }
     else { arm(X - 9, by + 2 + (pose === 'walk' && f % 4 === 1 ? -1 : 0), 5); arm(X + 7, by + 2 + (pose === 'walk' && f % 4 === 3 ? -1 : 0), 5); }
     // head
-    const hw = 11, hh = 9, cx = X, cyy = hy + hh, S = SH[b.shape] || SH.round, IN = (i, j) => S((i + 0.5) / hw, (j + 0.5) / hh);
+    const hw = 11, hh = 9, cyy = hy + hh, S = SH[b.shape] || SH.round, IN = (i, j) => S((i + 0.5) / hw, (j + 0.5) / hh);
     for (let j = -hh; j < hh; j++) for (let i = -hw; i < hw; i++) if (IN(i, j)) {
       const edge = !IN(i - 1, j) || !IN(i + 1, j) || !IN(i, j - 1) || !IN(i, j + 1) || i === -hw || i === hw - 1 || j === -hh || j === hh - 1;
       const u = i / hw, v = j / hh, l = -u * 0.5 - v;
@@ -104,6 +213,7 @@ export const PixelOffice = (function () {
       const ex = cx + dir * 3, blink = f === 9 && pose !== 'walk';
       [-5, 2].forEach(q => { if (blink) px(ex + q, cyy + 1, 3, 1, '#fff'); else { px(ex + q, cyy - 3, 3, 6, '#ffffff'); px(ex + q, cyy + 2, 3, 1, '#dfe4f2'); } });
       if (o.glasses) { [-6, 1].forEach(q => { px(ex + q, cyy - 4, 5, 1, '#2a2438'); px(ex + q, cyy + 3, 5, 1, '#2a2438'); px(ex + q, cyy - 3, 1, 6, '#2a2438'); px(ex + q + 4, cyy - 3, 1, 6, '#2a2438'); }); px(ex - 1, cyy - 1, 2, 1, '#2a2438'); }
+    }
     }
     if (read) { const bx = X + dir * 2; px(bx - 9, by + 3, 18, 9, '#4b1f22'); px(bx - 8, by + 2, 8, 9, '#fffaf0'); px(bx + 1, by + 2, 7, 9, '#f1e6d2'); px(bx, by + 3, 1, 8, '#b59f86'); [4, 6, 8].forEach(q => { px(bx - 7, by + q, 5, 1, '#a59ab0'); px(bx + 2, by + q, f % 10 > 6 ? 3 : 5, 1, '#a59ab0'); }); }
     // headwear
@@ -127,7 +237,7 @@ export const PixelOffice = (function () {
       if (o.prop === 'mug') { px(hx - 2, by + 7, 6, 6, '#5b3c52'); px(hx - 1, by + 8, 4, 4, '#ffffff'); px(hx - 1, by + 8, 4, 1, '#7a4a2c'); }
       if (o.prop === 'horn') { px(hx - 6, by + 4, 4, 9, '#7a2b1d'); px(hx - 5, by + 5, 3, 7, '#ff8a5c'); px(hx - 2, by + 6, 5, 5, '#7a2b1d'); px(hx - 2, by + 7, 5, 3, '#fff1dc'); }
     }
-    C = keep; box_ = kb; return cache[k] = cv;
+    C = keep; box_ = kb; GRADE = kg; return cache[k] = cv;
   }
 
   /* ---------- furniture: {x,y = sort anchor, draw} ---------- */
@@ -365,11 +475,14 @@ export const PixelOffice = (function () {
     desk: (r, c) => ({ x: [2.3, 6.0, 9.7][c] + 1.28, y: [3.3, 6.6, 9.9][r] - 0.55, z: 5, pose: 'type', dir: -1 }),
   };
   function mount(canvas, opts) {
-    const st = Object.assign({ scene: 'office', night: false, focus: null, pad: [0, 0, 0, 0], bots: [], onFrame: null, still: false }, opts);
+    const st = Object.assign({ scene: 'office', style: null, night: false, focus: null, pad: [0, 0, 0, 0], bots: [], onFrame: null, still: false }, opts);
     const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
     let S = null; const bg = {};
-    const getBg = n => { const k = st.scene + n; if (!bg[k]) { bg[k] = mk(WW, WH); C = bg[k].getContext('2d'); S.shell(n === 'n'); } return bg[k]; };
-    function enter(id) { S = SCENES[id]; W = S.w; D = S.d; OX = Math.round((WW - (W + D) * 16) / 2) + D * 16; if (!S.items) { items = []; S.build(); S.items = items; prep(items); } }
+    // A room is drawn once per style: its walls and floor as one picture, each piece of furniture as another.
+    const grade = () => (st.style === 'silk' ? silkGrade : null);
+    const getBg = n => { const k = st.scene + n + (grade() ? st.style : ''); if (!bg[k]) { bg[k] = mk(WW, WH); C = bg[k].getContext('2d'); GRADE = grade(); S.shell(n === 'n'); GRADE = null; if (grade()) silkShell(st.scene, n === 'n'); } return bg[k]; };
+    function enter(id) { S = SCENES[id]; W = S.w; D = S.d; OX = Math.round((WW - (W + D) * 16) / 2) + D * 16; }
+    function things() { const k = grade() ? 'items-' + st.style : 'items'; if (!S[k]) { items = []; S.build(); S[k] = items; GRADE = grade(); prep(items); GRADE = null; } return S[k]; }
     function prep(items) {
     items.forEach(it => { if (it.img) return; C = mk(1, 1).getContext('2d'); box_ = [1e9, 1e9, -1e9, -1e9]; it.draw(); const b = box_; box_ = null; it.ox = b[0]; it.oy = b[1]; it.img = mk(b[2] - b[0] + 1, b[3] - b[1] + 1); C = it.img.getContext('2d'); C.translate(-b[0], -b[1]); it.draw(); });
     }
@@ -403,20 +516,23 @@ export const PixelOffice = (function () {
     function render(t) {
       if (shown !== st.scene) { live = {}; shown = st.scene; cam.init = false; enter(shown); } else { W = S.w; D = S.d; OX = Math.round((WW - (W + D) * 16) / 2) + D * 16; }
       const tick = Math.floor(t / 125); wc.clearRect(0, 0, WW, WH); wc.drawImage(getBg(st.night ? 'n' : 'd'), 0, 0);
-      const list = S.items.map(i => ({ k: i.k, i })), pos = {};
+      const list = things().map(i => ({ k: i.k, i })), pos = {};
       st.bots.forEach((b, n) => { const a = actor(b, t); list.push({ k: a.x + a.y + (a.pose === 'type' ? -0.1 : 0.15), b, a, n }); });
       list.sort((p, q) => p.k - q.k);
-      if (st.door && st.bots.some(b => walks[b.id] && !walks[b.id].done && walks[b.id].i < 3)) { C = wc; wallR(9.5, 10.9, 0, 45, '#3a3550'); wallR(9.6, 10.8, 2, 43, '#f7d9a0'); wallR(9.6, 10.8, 2, 12, '#d9a46c'); }
+      if (st.door && st.bots.some(b => walks[b.id] && !walks[b.id].done && walks[b.id].i < 3)) { C = wc; GRADE = grade(); wallR(9.5, 10.9, 0, 45, '#3a3550'); wallR(9.6, 10.8, 2, 43, '#f7d9a0'); wallR(9.6, 10.8, 2, 12, '#d9a46c'); GRADE = null; }
       for (const e of list) {
         if (e.i) { wc.drawImage(e.i.img, e.i.ox, e.i.oy); continue; }
         const { b, a, n } = e, [sx, sy] = P(a.x, a.y, a.z), f = a.pose === 'walk' ? tick % 4 : a.pose === 'type' ? (tick + n * 3) % 10 : a.pose === 'lift' ? tick % 10 % 8 : a.pose === 'wave' ? (Math.floor(tick / 2) + n) % 8 : (Math.floor(tick / 2) + n * 3) % 10;
         C = wc; if (!a.z) disc(Math.round(sx), Math.round(sy), 9, 4, 'rgba(45,25,60,.28)');
         if (st.focus === b.id && !a.z) { const r = 13 + (Math.floor(tick / 4) % 2); for (let q = 0; q < 40; q++) { const g = q / 40 * 6.283; px(sx + Math.cos(g) * r - 1, sy + (a.z || 0) + Math.sin(g) * r / 2, 2, 1, '#ffffff'); } }
-        wc.drawImage(botSprite(b, a.pose, a.dir, f), Math.round(sx) - 22, Math.round(sy) - 47);
-        pos[b.id] = [sx, sy - (a.pose === 'lift' ? 48 : a.pose === 'yoga' ? 46 : b.wear && b.wear.hat ? 38 : 33), sy, a.pose];
+        wc.drawImage(botSprite(b, a.pose, a.dir, f, st.style), Math.round(sx) - 22, Math.round(sy) - 47);
+        // the name goes above the hat, or the horns
+        pos[b.id] = [sx, sy - (a.pose === 'lift' ? 48 : a.pose === 'yoga' ? 46 : (b.wear && b.wear.hat) || st.style === 'silk' ? 38 : 33), sy, a.pose];
       }
       C = wc; st.bots.forEach((b, n) => { const at = pos[b.id], a = list.find(e => e.b === b).a, kind = a.mood ?? (a.pose === 'walk' ? null : OFFICE_MOODS.get(b.id)); if (kind) mood(kind, Math.round(at[0]), Math.round(at[1]), tick, n); });
-      C = wc; if (S.fx) S.fx(tick, st.night);
+      C = wc; GRADE = grade(); if (S.fx) S.fx(tick, st.night); GRADE = null;
+      // silk dust in the air
+      if (grade()) for (let i = 0; i < 9; i++) { const u = (tick / 4 + i * 23) % 70, q = P((i * 2.3) % W, (i * 3.1) % D, 60 - u * 0.7); px(q[0] + Math.round(Math.sin(u / 6 + i) * 3), q[1], 1, 1, 'rgba(255,252,238,' + (0.75 - u / 110) + ')'); }
       let src = world;
       if (st.night) {
         lc.globalCompositeOperation = 'source-over'; lc.fillStyle = '#4b4f8c'; lc.fillRect(0, 0, WW, WH); lc.globalCompositeOperation = 'lighter';
@@ -452,7 +568,7 @@ export const PixelOffice = (function () {
     if (kind === 'sleep') [[14, 12, 4], [19, 5, 5], [25, -3, 6]].forEach(([dx, dy, size], i) => { if ((tick >> 2) % 4 < i) return; px(x + dx, y + dy, size, 1, '#5b7fd6'); px(x + dx, y + dy + size, size, 1, '#5b7fd6'); for (let q = 0; q < size; q++) px(x + dx + size - 1 - q, y + dy + q, 1, 1, '#5b7fd6'); });
     if (kind === 'done') [['#ff5c6c', -27, 2, 10], ['#ffd25c', 27, -2, 11], ['#59d0ff', 31, 20, 8], ['#59d68c', -31, 20, 8], ['#c98aff', 0, -16, 9]].forEach(([c, dx, dy, r], i) => { const k = ((tick + i * 3) % 9) / 9, w = k > 0.75 ? 1 : 2; for (let q = 0; q < 10; q++) { const a = q / 10 * 6.283 + i; [1, 0.55].forEach(m => px(x + dx + Math.cos(a) * r * k * m, y + dy + Math.sin(a) * r * k * m, w, w, c)); } });
   }
-  function portrait(canvas, b, scale) { const s = botSprite(b, 'idle', -1, 0), g = canvas.getContext('2d'); canvas.width = 44; canvas.height = 52; g.clearRect(0, 0, 44, 52); g.drawImage(s, 0, 0); }
+  function portrait(canvas, b, scale) { const s = botSprite(b, 'idle', -1, 0, b.theme), g = canvas.getContext('2d'); canvas.width = 44; canvas.height = 52; g.clearRect(0, 0, 44, 52); g.drawImage(s, 0, 0); }
   return { mount, portrait, SPOT };
 })();
 
@@ -490,7 +606,7 @@ const OFFICE_ROOMS = {
 const OFFICE_NEWCOMERS = [[4.0, 14.3, 1], [9.1, 12.4, -1], [11.6, 12.2, -1], [11.4, 15.4, 1]].map(([x, y, dir]) => ({ x, y, dir }));
 export const OFFICE_SCENE = {
   rooms: [['roof', '屋顶花园', 'Roof garden'], ['library', '图书馆', 'Library'], ['gym', '健身房', 'Gym'], ['office', '办公室', 'Office']],
-  styles: [['classic', '经典', 'Classic']],
+  styles: [['classic', '经典', 'Classic'], ['silk', '丝线骑士', 'Thread knights']],
   gathers: true, // knows home: 'office', the Bots the user called in
 };
 export const OFFICE_LIFT = { x: 11.2, y: 1.05 };
