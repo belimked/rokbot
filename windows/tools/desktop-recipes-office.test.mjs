@@ -12,7 +12,7 @@ function office(globals = {}) {
   const module = { exports: {} };
   const context = vm.createContext({ console, setTimeout: () => 0, module, exports: module.exports, navigator: { userAgent: '' }, ...globals });
   vm.runInContext(`${groups};globalThis.__groups = typeof RokBotListGroups === 'undefined' ? module.exports : RokBotListGroups;`, context);
-  const names = ['rokCreateBot', 'rokOfficeNewBot', 'rokOfficeNewLook', 'ROK_OFFICE_SHAPES', 'ROK_OFFICE_TINTS', 'ROK_OFFICE_HEADS', 'ROK_OFFICE_COLORS', 'rokOfficeStatus', 'rokOfficeJob', 'rokOfficeLook', 'rokOfficeUsage', 'rokOfficeReply', 'rokOfficeQueued', 'rokOfficeDoing', 'rokOfficeMoves', 'rokOfficeRecent', 'rokOfficeParse', 'rokOfficeAgo', 'rokOfficeCount', 'rokOfficeChoices', 'rokOfficeSeats', 'rokOfficePositions', 'rokOfficeRemote', 'rokCreateOfficeStore', 'rokOfficeAvailable', 'rokOfficeDuties', 'rokOfficeLearning'];
+  const names = ['rokCreateBot', 'rokOfficeNewBot', 'rokOfficeNewLook', 'ROK_OFFICE_SHAPES', 'ROK_OFFICE_TINTS', 'ROK_OFFICE_HEADS', 'ROK_OFFICE_COLORS', 'rokOfficeStatus', 'rokOfficeJob', 'rokOfficeLook', 'rokOfficeUsage', 'rokOfficeReply', 'rokOfficeQueued', 'rokOfficeDoing', 'rokOfficeMoves', 'rokOfficeRecent', 'rokOfficeParse', 'rokOfficeAgo', 'rokOfficeCount', 'rokOfficeChoices', 'rokOfficeSeats', 'rokOfficePositions', 'rokOfficeRemote', 'rokCreateOfficeStore', 'rokOfficeAvailable', 'rokOfficeDuties', 'rokOfficeLearning', 'rokOfficeSkin', 'ROK_OFFICE_SKINS', 'rokOfficeFrom', 'ROK_OFFICE_RPG_CSS'];
   vm.runInContext(`const rokListGroupOf = agent => __groups.groupOf(agent);${read('office.js')};${read('office-create.js')};globalThis.out = { ${names} };`, context);
   return context.out;
 }
@@ -70,8 +70,8 @@ test('the store remembers outfits, greets only new Bots and survives damaged sto
   assert.deepEqual(plain(second.getSnapshot().outfits.a), { hat: 'cap', cloth: 'suit' });
   second.focus('b'); second.feed([a]);
   assert.equal(second.getSnapshot().focus, null);
-  assert.deepEqual(plain(rokOfficeParse('{broken')), { outfits: {}, seen: null, style: null });
-  assert.deepEqual(plain(rokOfficeParse('{"outfits":{"a":{"hat":"crown"}},"seen":5}')), { outfits: {}, seen: null, style: null });
+  assert.deepEqual(plain(rokOfficeParse('{broken')), { outfits: {}, seen: null, style: null, skin: null });
+  assert.deepEqual(plain(rokOfficeParse('{"outfits":{"a":{"hat":"crown"}},"seen":5}')), { outfits: {}, seen: null, style: null, skin: null });
 });
 
 test('after a message only the next answer of the Bot shows, not what it or the user said before', () => {
@@ -348,6 +348,62 @@ test('the office speaks of apprentices; today\'s figures only for administrators
   // The new words of the member panel avoid the words people should not have to learn.
   for (const text of ['办公室', '还没有学徒', '招一个学徒', '新学徒', '学习中', '我会做的事', '还在学，学完会列在这里', 'No apprentices yet', 'Take on an apprentice', 'New apprentice', 'What I can do', 'Still learning. It will be listed here once learned']) {
     assert.ok(source.includes(text) || create.includes(text), text);
+    for (const word of ux.BANNED_WORDS) assert.ok(!text.toLowerCase().includes(word.toLowerCase()), `${text} contains ${word}`);
+  }
+});
+
+// The look of the drawer and the words over the heads can be switched; the game window is the default.
+test('the dialog style defaults to the game window, is kept with the rest and survives old or damaged storage', () => {
+  const { rokCreateOfficeStore, rokOfficeParse, rokOfficeSkin, ROK_OFFICE_SKINS } = office();
+  assert.deepEqual(plain(ROK_OFFICE_SKINS.map(([id]) => id)), ['rpg', 'classic']);
+  assert.equal(rokOfficeSkin(null), 'rpg');
+  assert.equal(rokOfficeSkin('rpg'), 'rpg');
+  assert.equal(rokOfficeSkin('classic'), 'classic');
+  assert.equal(rokOfficeSkin('sticker'), 'classic', 'kept for a later client, drawn plain until it exists here');
+  assert.equal(rokOfficeSkin('neon'), 'rpg');
+  assert.equal(rokOfficeParse('{"outfits":{},"seen":["a"]}').skin, null, 'data saved before the switch existed');
+  assert.equal(rokOfficeParse('{"skin":"classic"}').skin, 'classic');
+  assert.equal(rokOfficeParse('{"skin":"sticker"}').skin, 'sticker');
+  assert.equal(rokOfficeParse('{"skin":"neon"}').skin, null);
+  assert.equal(rokOfficeParse('{"skin":3}').skin, null);
+
+  const disk = storage({ 'rokbot.office.v1': JSON.stringify({ outfits: { a: { hat: 'cap' } }, seen: ['a'], style: 'warm' }) });
+  const first = rokCreateOfficeStore(disk);
+  assert.equal(rokOfficeSkin(first.getSnapshot().skin), 'rpg');
+  first.setSkin('neon');
+  assert.equal(first.getSnapshot().skin, null);
+  first.setSkin('classic');
+  const saved = JSON.parse(disk.getItem('rokbot.office.v1'));
+  assert.equal(saved.skin, 'classic');
+  assert.deepEqual(saved.outfits, { a: { hat: 'cap' } });
+  assert.equal(saved.style, 'warm');
+  assert.equal(rokOfficeSkin(rokCreateOfficeStore(disk).getSnapshot().skin), 'classic');
+});
+
+test('name plates go on plain messages only', () => {
+  const { rokOfficeFrom } = office();
+  assert.equal(rokOfficeFrom({ kind: 'message', role: 'user', message: { type: 'text' } }), 'user');
+  assert.equal(rokOfficeFrom({ kind: 'message', role: 'assistant', message: { type: 'text' } }), 'bot');
+  assert.equal(rokOfficeFrom({ kind: 'message', role: 'assistant' }), 'bot');
+  assert.equal(rokOfficeFrom({ kind: 'message', role: 'assistant', message: { type: 'widget' } }), null);
+  assert.equal(rokOfficeFrom({ kind: 'user-attachment' }), null);
+  assert.equal(rokOfficeFrom({ kind: 'tool-call' }), null);
+});
+
+test('the game window is scoped to its skin, calm and switchable from the office', () => {
+  const { ROK_OFFICE_RPG_CSS } = office(), source = read('office.js');
+  const rules = ROK_OFFICE_RPG_CSS.replace(/@keyframes [\w-]+\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, '').replace(/@media \(prefers-reduced-motion:reduce\)\{([^{}]*\{[^{}]*\})\}/g, '$1');
+  for (const [, selectors] of rules.matchAll(/([^{}]+)\{[^{}]*\}/g)) {
+    for (const selector of selectors.split(',')) assert.match(selector.trim(), /^\.rok-of\[data-skin="rpg"\]/, selector);
+  }
+  assert.doesNotMatch(ROK_OFFICE_RPG_CSS, /gradient\(|filter:|@import|font-family|url\(["']?https?:/);
+  // What blinks moves in steps and stops for people who asked for less motion.
+  for (const [, rule] of ROK_OFFICE_RPG_CSS.matchAll(/animation:([^;}]+)/g)) assert.ok(rule.includes('steps(') || rule.trim().startsWith('none'), rule);
+  assert.match(ROK_OFFICE_RPG_CSS, /@media \(prefers-reduced-motion:reduce\)\{[^}]*\.rok-of__say i[^}]*\.rok-of__mk::before\{animation:none/);
+  assert.match(source, /'data-skin': rokOfficeSkin\(state\.skin\)/);
+  assert.match(source, /rokOfficeText\('对话框样式', 'Dialog style'\)/);
+  for (const text of ['游戏窗口', '简洁', 'Game window', 'Simple', '对话框样式', 'Dialog style']) {
+    assert.ok(source.includes(text), text);
     for (const word of ux.BANNED_WORDS) assert.ok(!text.toLowerCase().includes(word.toLowerCase()), `${text} contains ${word}`);
   }
 });

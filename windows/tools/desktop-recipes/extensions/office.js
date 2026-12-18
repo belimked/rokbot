@@ -40,6 +40,14 @@ const ROK_OFFICE_HEADS = { blob: 'round', capsule: 'square', cylinder: 'square',
   hex: 'hex', gem: 'hex', crystal: 'hex', sparkle: 'hex', star: 'penta', wedge: 'penta', shield: 'penta', house: 'penta', dome: 'penta',
   cloud: 'cloud', clover: 'cloud', flower: 'cloud', heart: 'cloud', pumpkin: 'cloud', turkey: 'cloud', teardrop: 'drop', leaf: 'drop' };
 
+// How the drawer, the cards in it and the words over the heads look (`data-skin` of .rok-of): 'rpg'
+// is the window of an old handheld game, 'classic' the plain look the office had first. 'sticker'
+// is kept when saved by a later client but drawn as 'classic' until it exists here.
+const ROK_OFFICE_SKINS = [['rpg', '游戏窗口', 'Game window'], ['classic', '简洁', 'Simple']];
+const ROK_OFFICE_SKIN_DRAWN = { rpg: 'rpg', classic: 'classic', sticker: 'classic' };
+/** The skin drawn for a saved choice; nothing saved (or something unknown) is the game window. */
+const rokOfficeSkin = saved => (Object.hasOwn(ROK_OFFICE_SKIN_DRAWN, saved ?? '') ? ROK_OFFICE_SKIN_DRAWN[saved] : 'rpg');
+
 const rokOfficeText = (zh, en) => (typeof grokText === 'function' ? grokText(zh, en) : zh);
 
 function rokOfficeHash(value) {
@@ -91,6 +99,12 @@ function rokOfficeRecent(entries, asked, limit = ROK_OFFICE_TALK_LENGTH) {
   const last = shown.findLastIndex(isUser);
   // An older question the user has written past can no longer be answered.
   return { start, rows: shown.slice(start).map((entry, index) => ({ entry, isStale: entry.id !== asked && entry.message?.type === 'widget' && start + index < last })) };
+}
+
+/** Who wrote a plain message of the conversation ('user' | 'bot'); null for cards and the rest. */
+function rokOfficeFrom(entry) {
+  if (entry?.kind !== 'message' || (entry.message?.type ?? 'text') !== 'text') return null;
+  return entry.role === 'user' ? 'user' : 'bot';
 }
 
 function rokOfficeNeed(agent) {
@@ -289,16 +303,17 @@ function rokOfficeParse(raw) {
     if (Object.keys(kept).length) outfits[id] = kept;
   }
   return { outfits, seen: Array.isArray(value?.seen) ? value.seen.filter(id => typeof id === 'string') : null,
-    style: typeof value?.style === 'string' && ROK_OFFICE_ID.test(value.style) ? value.style : null };
+    style: typeof value?.style === 'string' && ROK_OFFICE_ID.test(value.style) ? value.style : null,
+    skin: typeof value?.skin === 'string' && Object.hasOwn(ROK_OFFICE_SKIN_DRAWN, value.skin) ? value.skin : null };
 }
 
 /** One office per window: whether it is open, the room and Bot shown, the roster and saved choices. */
 function rokCreateOfficeStore(storage) {
   const listeners = new Set(), saved = rokOfficeParse(storage?.getItem?.(ROK_OFFICE_STORAGE_KEY));
-  let state = { open: false, room: 'office', focus: null, night: null, folded: true, style: saved.style, agents: [], outfits: saved.outfits, arriving: [], finished: [], creating: false, talks: {}, drawer: false, gathered: false };
+  let state = { open: false, room: 'office', focus: null, night: null, folded: true, style: saved.style, skin: saved.skin, agents: [], outfits: saved.outfits, arriving: [], finished: [], creating: false, talks: {}, drawer: false, gathered: false };
   let seen = saved.seen, select = null, working = new Set(), opened = false;
   const set = patch => { state = { ...state, ...patch }; for (const listener of [...listeners]) listener(); };
-  const save = () => { try { storage?.setItem?.(ROK_OFFICE_STORAGE_KEY, JSON.stringify({ outfits: state.outfits, seen, ...(state.style ? { style: state.style } : {}) })); } catch {} };
+  const save = () => { try { storage?.setItem?.(ROK_OFFICE_STORAGE_KEY, JSON.stringify({ outfits: state.outfits, seen, ...(state.style ? { style: state.style } : {}), ...(state.skin ? { skin: state.skin } : {}) })); } catch {} };
   // Bots added since the office was last open walk in through the lift; the first visit has none.
   const greet = () => {
     const ids = state.agents.filter(agent => agent.isGroup !== true).map(agent => agent.id);
@@ -352,6 +367,7 @@ function rokCreateOfficeStore(storage) {
     // The office starts with the list folded; unfolded, it folds again once a Bot is picked.
     fold(folded) { set({ folded }); },
     setStyle(style) { set({ style }); save(); },
+    setSkin(skin) { if (Object.hasOwn(ROK_OFFICE_SKIN_DRAWN, skin)) { set({ skin }); save(); } },
     // The dialog of office-create.js. Opened from the list, cancelling goes back to the chat.
     create() { opened = !state.open; store.open(); set({ creating: true, focus: null }); },
     cancelCreate() { if (opened) store.close(); else set({ creating: false }); },
@@ -425,6 +441,126 @@ function RokOfficeButton() {
     className: 'rokbot-office-toggle', onClick: () => rokOfficeStore().toggle(), style: B5.newButton,
     glyph: Q.jsx('span', { 'aria-hidden': true, className: ROK_OFFICE_ICON_CLASS, 'data-size': 'lg', children: rokOfficeIcon(ROK_OFFICE_ICONS.bot, { size: 16, width: 2 }) }) }) });
 }
+
+// The game window skin (data-skin="rpg"): every rule is under .rok-of[data-skin="rpg"], so the classic
+// look above stays as it was. Windows are drawn with shadows only: an outer line, a light rim and an
+// inner line, no drop shadow, no round corners. One small stepped triangle in gold marks what is
+// chosen. Day takes the green walls of the scene, night its sky and lamps; both follow data-night.
+// The official cards keep their structure: their colors come from the app's variables, set here, and
+// where those are fixed (corners, frames) a few !important rules square them; a renamed class just
+// leaves the card as it is drawn elsewhere.
+const ROK_OFFICE_RPG_CSS = `
+.rok-of[data-skin="rpg"]{--rp-paper:#e9f1e1;--rp-paper2:#d3e4d2;--rp-ink:#18322f;--rp-mut:#48655f;--rp-line:#18322f;--rp-rim:#f9fcef;--rp-inner:#62a394;--rp-pri:#18322f;--rp-on:#f6faea;--rp-prim:#62a394;--rp-pcur:#f2c75c;--rp-tcur:#f2c75c;--rp-cur:#d98a1f;--rp-ok:#2c8a57;--rp-warn:#b9650f;--rp-me:#cfe3f0;--rp-amber:#ffd98a;--rp-amberink:#4a2c00;--rp-amberrim:#fff1c2;--rp-press:rgba(0,0,0,.28);
+--rp-edge:0 -2px 0 0 var(--rp-line),0 2px 0 0 var(--rp-line),-2px 0 0 0 var(--rp-line),2px 0 0 0 var(--rp-line);--rp-win:inset 0 0 0 2px var(--rp-rim),inset 0 0 0 4px var(--rp-inner),var(--rp-edge);--rp-btn:inset 0 0 0 2px var(--rp-rim),var(--rp-edge);
+--rp-tri-r:polygon(0 0,33.4% 0,33.4% 20%,66.7% 20%,66.7% 40%,100% 40%,100% 60%,66.7% 60%,66.7% 80%,33.4% 80%,33.4% 100%,0 100%);--rp-tri-d:polygon(0 0,100% 0,100% 33.4%,80% 33.4%,80% 66.7%,60% 66.7%,60% 100%,40% 100%,40% 66.7%,20% 66.7%,20% 33.4%,0 33.4%)}
+.rok-of[data-skin="rpg"][data-night="true"]{--rp-paper:#1b2748;--rp-paper2:#263560;--rp-ink:#f1f4de;--rp-mut:#aab6d4;--rp-line:#0a0f20;--rp-rim:#f1f4de;--rp-inner:#5b6ca6;--rp-pri:#f2c75c;--rp-on:#1b2748;--rp-prim:#fff1c2;--rp-pcur:#1b2748;--rp-tcur:#a8740f;--rp-cur:#f2c75c;--rp-ok:#59d68c;--rp-warn:#ffb357;--rp-me:#31406b;--rp-amber:#b8862c;--rp-amberink:#1c1200;--rp-amberrim:#d6ae5c;--rp-press:rgba(0,0,0,.45)}
+.rok-of[data-skin="rpg"] .rok-of__drawer{padding:4px;border:0;border-radius:0;background:var(--rp-paper);color:var(--rp-ink);box-shadow:var(--rp-win)}
+.rok-of[data-skin="rpg"] .rok-of__title button,.rok-of[data-skin="rpg"] .rok-of__tabs button,.rok-of[data-skin="rpg"] .rok-of__drawer .rok-of__chips button{position:relative}
+.rok-of[data-skin="rpg"] .rok-of__title{gap:10px;padding:10px 10px 10px 12px}
+.rok-of[data-skin="rpg"] .rok-of__pf{flex:none;display:flex;justify-content:center;width:48px;height:48px;overflow:hidden;background:var(--rp-paper2);box-shadow:0 0 0 2px var(--rp-line)}
+.rok-of[data-skin="rpg"] .rok-of__pf canvas{flex:none;width:44px;height:52px;image-rendering:pixelated}
+.rok-of[data-skin="rpg"] .rok-of__title h2{font-size:16px;line-height:22px;font-weight:700}
+.rok-of[data-skin="rpg"] .rok-of__title small{display:flex;align-items:center;gap:6px;font-size:12px;line-height:18px;color:var(--rp-mut)}
+.rok-of[data-skin="rpg"] .rok-of__dot{flex:none;width:8px;height:8px;background:var(--rp-ok)}
+.rok-of[data-skin="rpg"] .rok-of__dot[data-kind="wait"]{background:var(--rp-warn)}
+.rok-of[data-skin="rpg"] .rok-of__dot[data-kind="idle"]{background:var(--rp-mut)}
+.rok-of[data-skin="rpg"] .rok-of__title button,.rok-of[data-skin="rpg"] .rok-of__face button{height:30px;min-width:30px;margin:2px;padding:0 10px;border-radius:0;background:var(--rp-paper);color:var(--rp-ink);font-size:12px;font-weight:700;box-shadow:var(--rp-btn)}
+.rok-of[data-skin="rpg"] .rok-of__title button:not(.rok-of__full){padding:0}
+.rok-of[data-skin="rpg"] .rok-of__title button::after,.rok-of[data-skin="rpg"] .rok-of__face button::after{content:"";position:absolute;inset:-7px -4px}
+.rok-of[data-skin="rpg"] .rok-of__face button{width:30px;padding:0}
+.rok-of[data-skin="rpg"] .rok-of__tabs{gap:0;margin:0;padding:0;border-radius:0;background:var(--rp-paper2);border-top:2px solid var(--rp-inner);border-bottom:2px solid var(--rp-inner)}
+.rok-of[data-skin="rpg"] .rok-of__tabs button{display:flex;align-items:center;justify-content:center;gap:7px;height:34px;border-radius:0;color:var(--rp-mut)}
+.rok-of[data-skin="rpg"] .rok-of__tabs button::after{content:"";position:absolute;inset:-5px 0}
+.rok-of[data-skin="rpg"] .rok-of__tabs button[aria-selected="true"]{background:var(--rp-ink);color:var(--rp-paper);font-weight:700;box-shadow:none}
+.rok-of[data-skin="rpg"] .rok-of__tabs button[aria-selected="true"]::before{content:"";flex:none;width:6px;height:10px;background:var(--rp-tcur);clip-path:var(--rp-tri-r)}
+.rok-of[data-skin="rpg"] .rok-of__card{padding:16px 14px 14px;color:var(--rp-ink);--sand-transcript-bubble-agent-fill:var(--rp-paper);--sand-transcript-bubble-user-fill:var(--rp-me);--sand-transcript-bubble-user-text:var(--rp-ink);--sand-transcript-prose-bubble-radius:0px;--sand-text-primary:var(--rp-ink);--sand-text-secondary:var(--rp-mut);--sand-specular-secondary:transparent;--sand-specular-tertiary:transparent;--sand-specular-quaternary:transparent;--sand-shadow-card:transparent;--sand-shadow-secondary:transparent}
+.rok-of[data-skin="rpg"] .rok-of__card p.rok-of__hint{color:var(--rp-mut)}
+.rok-of[data-skin="rpg"] .rok-of__row{padding:6px 2px}
+.rok-of[data-skin="rpg"] .rok-of__row[data-from]{position:relative;padding-top:16px}
+.rok-of[data-skin="rpg"] .rok-of__np{position:absolute;left:10px;top:5px;z-index:1;max-width:60%;height:18px;padding:0 7px;overflow:hidden;background:var(--rp-ink);color:var(--rp-paper);font-size:11px;line-height:18px;font-weight:700;white-space:nowrap;text-overflow:ellipsis;pointer-events:none}
+.rok-of[data-skin="rpg"] .rok-of__row[data-from="user"] .rok-of__np{left:auto;right:10px}
+.rok-of[data-skin="rpg"] .rok-of__row .sand-message[data-role]{border-radius:0!important;background-image:none!important;box-shadow:var(--rp-edge)!important}
+.rok-of[data-skin="rpg"] .rok-of__row[data-from] .sand-message[data-role]{padding-top:12px!important}
+.rok-of[data-skin="rpg"] .rok-of__row[data-asked]{margin-top:8px;padding:10px 2px 4px;border-top:2px solid var(--rp-cur)}
+.rok-of[data-skin="rpg"] .rok-of__row[data-asked]>strong{color:var(--rp-warn)}
+.rok-of[data-skin="rpg"] .rok-of__card .sand-message-card{padding:6px;border-radius:0!important;background:var(--rp-paper)!important;box-shadow:var(--rp-win)!important}
+.rok-of[data-skin="rpg"] .rok-of__card .sand-message-card>*{border-radius:0!important;background-color:transparent!important;background-image:none!important;box-shadow:none!important}
+.rok-of[data-skin="rpg"] .rok-of__card .sand-message-card button:not([aria-label]){border-radius:0!important;box-shadow:var(--rp-edge)!important}
+.rok-of[data-skin="rpg"] .rok-of__tasks{gap:16px;padding:16px 14px 14px;color:var(--rp-ink)}
+.rok-of[data-skin="rpg"] .rok-of__tasks h3{font-weight:700}
+.rok-of[data-skin="rpg"] .rok-of__tasks ul{gap:2px;margin:0 -6px}
+.rok-of[data-skin="rpg"] .rok-of__tasks li{position:relative;padding:3px 6px 3px 26px;color:var(--rp-mut)}
+.rok-of[data-skin="rpg"] .rok-of__tasks li[data-state="done"]{color:var(--rp-ink)}
+.rok-of[data-skin="rpg"] .rok-of__tasks li[data-state="in_progress"],.rok-of[data-skin="rpg"] .rok-of__tasks li[data-state="for_review"]{color:var(--rp-ink);font-weight:700;background:var(--rp-paper2)}
+.rok-of[data-skin="rpg"] .rok-of__tasks li p,.rok-of[data-skin="rpg"] .rok-of__tasks li small{font-weight:400;color:var(--rp-mut)}
+.rok-of[data-skin="rpg"] .rok-of__tasks [data-warn]{color:var(--rp-warn)}
+.rok-of[data-skin="rpg"] .rok-of__mk{position:absolute;left:6px;top:7px;display:grid;place-items:center;width:12px;height:12px}
+.rok-of[data-skin="rpg"] .rok-of__mk::before{content:"";width:4px;height:4px;background:var(--rp-mut)}
+.rok-of[data-skin="rpg"] [data-state="done"]>.rok-of__mk::before{width:12px;height:12px;background:var(--rp-ok);-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 6 6' shape-rendering='crispEdges'%3E%3Cpath d='M5 1h1v2H5zM4 2h1v2H4zM3 3h1v2H3zM2 4h1v2H2zM1 3h1v2H1zM0 2h1v2H0z'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 6 6' shape-rendering='crispEdges'%3E%3Cpath d='M5 1h1v2H5zM4 2h1v2H4zM3 3h1v2H3zM2 4h1v2H2zM1 3h1v2H1zM0 2h1v2H0z'/%3E%3C/svg%3E") center/contain no-repeat}
+.rok-of[data-skin="rpg"] [data-state="in_progress"]>.rok-of__mk::before,.rok-of[data-skin="rpg"] [data-state="for_review"]>.rok-of__mk::before{width:6px;height:10px;background:var(--rp-cur);clip-path:var(--rp-tri-r);animation:rok-of-rp-cur 1s steps(2) infinite}
+.rok-of[data-skin="rpg"] [data-state="for_review"]>.rok-of__mk::before{background:var(--rp-warn);animation:none}
+@keyframes rok-of-rp-cur{50%{transform:translateX(2px)}}
+.rok-of[data-skin="rpg"] .rok-of__steps{display:none}
+.rok-of[data-skin="rpg"] .rok-of__exp{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--rp-mut)}
+.rok-of[data-skin="rpg"] .rok-of__exp b{flex:1;height:12px;margin:2px;background:var(--rp-paper2);box-shadow:0 0 0 2px var(--rp-line)}
+.rok-of[data-skin="rpg"] .rok-of__exp i{display:block;height:100%;background:var(--rp-ok);box-shadow:inset 0 2px 0 0 rgba(255,255,255,.35),inset 0 -4px 0 0 rgba(0,0,0,.18)}
+.rok-of[data-skin="rpg"] .rok-of__drawer .rok-of__bar{gap:8px;padding:10px 8px 8px;border-top:2px solid var(--rp-inner)}
+.rok-of[data-skin="rpg"] .rok-of__send{align-items:center;gap:10px;min-height:0;padding:0;border:0;border-radius:0;background:none;box-shadow:none;color:var(--rp-ink)}
+.rok-of[data-skin="rpg"]>.rok-of__bar .rok-of__send{padding:10px;background:var(--rp-paper);box-shadow:var(--rp-win)}
+.rok-of[data-skin="rpg"] .rok-of__send textarea{min-height:40px;margin:2px;padding:10px 12px;border-radius:0;background:var(--rp-paper2);color:var(--rp-ink);box-shadow:var(--rp-edge)}
+.rok-of[data-skin="rpg"] .rok-of__send textarea::placeholder{color:var(--rp-mut)}
+.rok-of[data-skin="rpg"] .rok-of__send textarea:focus-visible{box-shadow:var(--rp-edge),inset 0 0 0 2px var(--rp-inner)}
+.rok-of[data-skin="rpg"] .rok-of__send button,.rok-of[data-skin="rpg"] .rok-of__acts button,.rok-of[data-skin="rpg"] .rok-of__stop{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:8px;width:auto;min-width:40px;height:40px;margin:2px;padding:0 10px;border:0;border-radius:0;background:var(--rp-paper);color:var(--rp-ink);font-size:13px;font-weight:700;box-shadow:var(--rp-btn)}
+.rok-of[data-skin="rpg"] .rok-of__stop{min-width:88px;padding:0 16px}
+.rok-of[data-skin="rpg"] .rok-of__send button::after,.rok-of[data-skin="rpg"] .rok-of__acts button::after,.rok-of[data-skin="rpg"] .rok-of__stop::after{content:"";position:absolute;inset:-4px}
+.rok-of[data-skin="rpg"] .rok-of__send .rok-of__go,.rok-of[data-skin="rpg"] .rok-of__send .rok-of__go:hover{min-width:76px;padding:0 14px;background:var(--rp-pri);color:var(--rp-on);box-shadow:inset 0 0 0 2px var(--rp-prim),var(--rp-edge)}
+.rok-of[data-skin="rpg"] .rok-of__go::before{content:"";flex:none;width:6px;height:10px;background:var(--rp-pcur);clip-path:var(--rp-tri-r)}
+.rok-of[data-skin="rpg"] .rok-of__go svg{display:none}
+.rok-of[data-skin="rpg"] .rok-of__send button:hover:not(:disabled),.rok-of[data-skin="rpg"] .rok-of__acts button:hover:not(:disabled),.rok-of[data-skin="rpg"] .rok-of__stop:hover:not(:disabled){background:var(--rp-paper2)}
+.rok-of[data-skin="rpg"] .rok-of__send .rok-of__go:hover:not(:disabled){background:var(--rp-pri)}
+.rok-of[data-skin="rpg"] .rok-of__drawer button:active:not(:disabled),.rok-of[data-skin="rpg"] .rok-of__bar button:active:not(:disabled){transform:translateY(2px);box-shadow:inset 0 4px 0 0 var(--rp-press),var(--rp-edge)}
+.rok-of[data-skin="rpg"] .rok-of__tabs button:active:not(:disabled){transform:none;box-shadow:none}
+.rok-of[data-skin="rpg"] .rok-of__need{gap:12px;padding:6px 6px 6px 16px;border-radius:0;background:var(--rp-amber);color:var(--rp-amberink);font-weight:700;box-shadow:inset 0 0 0 2px var(--rp-amberrim),var(--rp-edge)}
+.rok-of[data-skin="rpg"] .rok-of__need button{position:relative;height:38px;margin:2px;padding:0 16px;border-radius:0;background:var(--rp-amberink);color:var(--rp-amber);box-shadow:var(--rp-edge)}
+.rok-of[data-skin="rpg"] .rok-of__need button::after{content:"";position:absolute;inset:-4px}
+.rok-of[data-skin="rpg"] .rok-of__doing,.rok-of[data-skin="rpg"] .rok-of__note{border:0;border-radius:0;background:var(--rp-paper);color:var(--rp-ink);box-shadow:var(--rp-btn)}
+.rok-of[data-skin="rpg"] .rok-of__doing small,.rok-of[data-skin="rpg"] .rok-of__note{color:var(--rp-mut)}
+.rok-of[data-skin="rpg"] .rok-of__note[data-error]{color:var(--rp-warn)}
+.rok-of[data-skin="rpg"] .rok-of__body{padding:16px 14px}
+.rok-of[data-skin="rpg"] .rok-of__body h2{font-weight:700}
+.rok-of[data-skin="rpg"] .rok-of__body h3{font-weight:700}
+.rok-of[data-skin="rpg"] .rok-of__body p{color:var(--rp-mut)}
+.rok-of[data-skin="rpg"] .rok-of__face{box-shadow:inset 0 -2px 0 0 var(--rp-inner)}
+.rok-of[data-skin="rpg"] .rok-of__tag{border-radius:0;background:var(--rp-ink);color:var(--rp-paper);font-weight:700}
+.rok-of[data-skin="rpg"] .rok-of__drawer .rok-of__chips{gap:10px;padding:2px}
+.rok-of[data-skin="rpg"] .rok-of__drawer .rok-of__chips button{height:34px;border-radius:0;background:var(--rp-paper2);color:var(--rp-ink);box-shadow:var(--rp-edge)}
+.rok-of[data-skin="rpg"] .rok-of__drawer .rok-of__chips button::after{content:"";position:absolute;inset:-5px -4px}
+.rok-of[data-skin="rpg"] .rok-of__drawer .rok-of__chips button[aria-pressed="true"]{background:var(--rp-ink);color:var(--rp-paper);font-weight:700}
+.rok-of[data-skin="rpg"] .rok-of__acts{gap:12px;padding:10px 8px 8px;border-top:2px solid var(--rp-inner)}
+.rok-of[data-skin="rpg"] .rok-of__acts button{flex:1}
+.rok-of[data-skin="rpg"] .rok-of__waits{padding:14px 8px 8px;border:0;border-radius:0;background:var(--rp-paper);color:var(--rp-ink);box-shadow:var(--rp-win)}
+.rok-of[data-skin="rpg"] .rok-of__waits h2{font-weight:700}
+.rok-of[data-skin="rpg"] .rok-of__waits button{border-radius:0}
+.rok-of[data-skin="rpg"] .rok-of__waits button:hover{background:var(--rp-paper2)}
+.rok-of[data-skin="rpg"] .rok-of__waits small{color:var(--rp-mut)}
+.rok-of[data-skin="rpg"] .rok-of__waits i{border-radius:0;background:var(--rp-warn)}
+.rok-of[data-skin="rpg"] .rok-of__waits i[data-kind="busy"]{background:var(--rp-ok)}
+.rok-of[data-skin="rpg"] .rok-of__waits i[data-kind="queued"]{background:var(--rp-mut)}
+.rok-of[data-skin="rpg"] .rok-of__pill{height:24px;padding:0 8px;border-radius:0;background:var(--rp-paper);color:var(--rp-ink);box-shadow:var(--rp-btn)}
+.rok-of[data-skin="rpg"] .rok-of__bot[data-status="busy"] .rok-of__pill{background:var(--rp-pri);color:var(--rp-on);box-shadow:inset 0 0 0 2px var(--rp-prim),var(--rp-edge)}
+.rok-of[data-skin="rpg"] .rok-of__bot[data-queued] .rok-of__pill{background:var(--rp-paper2);color:var(--rp-mut)}
+.rok-of[data-skin="rpg"] .rok-of__bot[data-status="wait"] .rok-of__pill,.rok-of[data-skin="rpg"] .rok-of__say[data-wait]>span{background:var(--rp-amber);color:var(--rp-amberink);font-weight:700;box-shadow:inset 0 0 0 2px var(--rp-amberrim),var(--rp-edge)}
+.rok-of[data-skin="rpg"] .rok-of__bot[data-status="wait"] .rok-of__pill::before,.rok-of[data-skin="rpg"] .rok-of__say[data-wait]>span::before{content:"!";flex:none;width:14px;height:14px;background:var(--rp-amberink);color:var(--rp-amber);font-size:11px;line-height:14px;font-weight:700;text-align:center}
+.rok-of[data-skin="rpg"] .rok-of__say>span{padding:6px 10px;border-radius:0;background:var(--rp-paper);color:var(--rp-ink);font-size:12.5px;line-height:18px;box-shadow:var(--rp-btn)}
+.rok-of[data-skin="rpg"] .rok-of__say[data-wait]>span::before{float:left;margin:2px 6px 0 0}
+.rok-of[data-skin="rpg"] .rok-of__say[data-wait] b{font-weight:700}
+.rok-of[data-skin="rpg"] .rok-of__say>span::after{bottom:-8px;width:10px;height:6px;margin-left:-5px;background:var(--rp-line);transform:none;clip-path:var(--rp-tri-d)}
+.rok-of[data-skin="rpg"] .rok-of__say b+em{border-top:2px solid var(--rp-paper2)}
+.rok-of[data-skin="rpg"] .rok-of__say u,.rok-of[data-skin="rpg"][data-night="true"] .rok-of__say u{color:inherit;text-decoration:underline 2px var(--rp-cur);text-underline-offset:3px}
+.rok-of[data-skin="rpg"] .rok-of__say i{border-radius:0;background:currentColor;animation:rok-of-rp-dot 1.2s steps(1) infinite}
+@keyframes rok-of-rp-dot{0%{opacity:.25}33%{opacity:1}66%{opacity:.25}}
+@media (prefers-reduced-motion:reduce){.rok-of[data-skin="rpg"] .rok-of__say i,.rok-of[data-skin="rpg"] .rok-of__mk::before{animation:none!important}}
+`;
 
 // The window buttons of the Windows client are an opaque 51 px block in the theme's background
 // (mac/clients/desktop/platform.mjs), so the office uses the same backgrounds and stays below it;
@@ -566,6 +702,7 @@ html:not([data-rokbot-ux-admin="1"]) .rok-of__usage{display:none}
 .rok-of__duties{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px;font-size:13px;line-height:20px;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text}
 .rok-of--small .rok-of__side{width:230px}
 @media (max-height:700px),(max-width:900px){.rok-of__side{width:220px;gap:8px}.rok-of__waits{padding:8px 4px 4px}.rok-of__waits div{max-height:100px}}
+${ROK_OFFICE_RPG_CSS}
 html[data-rok-office] [data-needs-model-banner]{display:none!important}
 html[data-rok-office="wide"] .sand-agents-sidebar,html[data-rok-office] .sand-chat,html[data-rok-office] #sand-conversation-details{visibility:hidden}
 `;
@@ -799,7 +936,7 @@ function RokOffice({ state }) {
   };
   const inRoom = id => (layout ? [...layout.places.values()].filter(item => item.room === id).length : 0);
 
-  return rokOfficeEl('section', { ref: root, tabIndex: -1, className: `rok-of${windows ? ` rok-of--windows${night === (theme === 'dark') ? '' : ' rok-of--bar'}` : ' rok-of--mac'}${state.folded ? ' rok-of--wide' : ''}${compact ? ' rok-of--small' : ''}${beside ? ' rok-of--drawer' : ''}`, 'data-night': night,
+  return rokOfficeEl('section', { ref: root, tabIndex: -1, className: `rok-of${windows ? ` rok-of--windows${night === (theme === 'dark') ? '' : ' rok-of--bar'}` : ' rok-of--mac'}${state.folded ? ' rok-of--wide' : ''}${compact ? ' rok-of--small' : ''}${beside ? ' rok-of--drawer' : ''}`, 'data-night': night, 'data-skin': rokOfficeSkin(state.skin),
     'aria-label': rokOfficeText('办公室', 'Office'), style: { left: area.left, outline: 'none', '--of-drawer': `${wide}px` } },
     remote ? rokOfficeEl('iframe', { key: 'frame', ref: frame, className: 'rok-of__canvas rok-of__frame', sandbox: 'allow-scripts', referrerPolicy: 'no-referrer', tabIndex: -1, title: roomName(room), 'aria-hidden': true })
       : rokOfficeEl('canvas', { key: 'canvas', ref: canvas, className: 'rok-of__canvas', role: 'img', 'aria-label': roomName(room) }),
@@ -818,12 +955,12 @@ function RokOffice({ state }) {
       const agent = bots.find(item => item.id === bot.id), reply = drawer && state.drawer !== 'look' && bot.id === focused.id ? null : rokOfficeReply(agent, state.talks[bot.id]);
       const came = left.find(item => item.id === bot.id && item.to === room && bot.id === state.focus);
       if (reply === null && came) return rokOfficeEl('div', { key: `say-${bot.id}`, className: 'rok-of__say', 'data-bot': bot.id, 'data-say': '', role: 'status' }, rokOfficeEl('span', null, rokOfficeEl('em', null, rokOfficeText(`我到${roomName(room)}了`, `I'm in the ${roomName(room).toLowerCase()} now`))));
-      return reply === null ? null : rokOfficeEl('button', { key: `say-${bot.id}`, type: 'button', className: 'rok-of__say', 'data-bot': bot.id, 'data-say': '', onClick: () => store.visit(bot.id, 'talk'),
+      return reply === null ? null : rokOfficeEl('button', { key: `say-${bot.id}`, type: 'button', className: 'rok-of__say', 'data-bot': bot.id, 'data-say': '', 'data-wait': status.get(bot.id) === 'wait' ? '' : undefined, onClick: () => store.visit(bot.id, 'talk'),
         'aria-label': reply ? rokOfficeText(`${N_(agent)}说：${reply}。在右侧打开对话`, `${N_(agent)} says: ${reply}. Open chat`) : rokOfficeText(`${N_(agent)}正在回复，在右侧打开对话`, `${N_(agent)} is answering. Open chat`) },
         rokOfficeEl('span', null, reply ? rokOfficeEl('b', null, reply) : ['a', 'b', 'c'].map(key => rokOfficeEl('i', { key }))));
     }), focused ? null : left.filter(item => item.from === room && item.at && layout?.places.get(item.id)?.room === item.to).map(item => {
       const agent = bots.find(other => other.id === item.id), reply = agent && rokOfficeReply(agent, state.talks[item.id]);
-      return agent ? rokOfficeEl('button', { key: `bye-${item.key}`, ref: anchor(item.at), type: 'button', className: 'rok-of__say', 'data-bye': item.id, 'data-say': '', onClick: () => store.focus(item.id) },
+      return agent ? rokOfficeEl('button', { key: `bye-${item.key}`, ref: anchor(item.at), type: 'button', className: 'rok-of__say', 'data-bye': item.id, 'data-say': '', 'data-wait': status.get(item.id) === 'wait' ? '' : undefined, onClick: () => store.focus(item.id) },
         rokOfficeEl('span', null, reply ? rokOfficeEl('b', null, reply) : null, rokOfficeEl('em', { role: 'status' }, `${N_(agent)}${rokOfficeText('：', ': ')}${gone(item)} `, rokOfficeEl('u', null, rokOfficeText('去看看', 'Follow'))))) : null;
     })),
     rokOfficeEl('div', { className: 'rok-of__lead' },
@@ -859,7 +996,7 @@ function RokOffice({ state }) {
             [agent.activeProgress?.open > 1 ? rokOfficeText(`${agent.activeProgress.open} 个任务`, `${agent.activeProgress.open} tasks`) : null, rokOfficeDoing(agent) || rokOfficeText('工作中', 'Working')].filter(Boolean).join(rokOfficeText('，', ', ')))),
           rokOfficeIcon(ROK_OFFICE_ICONS.next, { size: 16 })))))) : null,
     focused && layout && (!drawer || state.drawer === 'look') ? rokOfficeEl(RokOfficeBar, { key: focused.id, agent: focused, status: status.get(focused.id), drawer: drawer ? state.drawer : false }) : null,
-    drawer && state.drawer !== 'look' ? rokOfficeEl(RokOfficeTalk, { key: `talk-${focused.id}`, agent: focused, status: status.get(focused.id), tab: state.drawer })
+    drawer && state.drawer !== 'look' ? rokOfficeEl(RokOfficeTalk, { key: `talk-${focused.id}`, agent: focused, status: status.get(focused.id), tab: state.drawer, look: layout?.looks.get(focused.id) ?? null, engine })
       : drawer && layout && engine ? rokOfficeEl(RokOfficeDrawer, { key: `drawer-${focused.id}`, agent: focused, look: layout.looks.get(focused.id), engine, status: status.get(focused.id), roomName: layout.places.has(focused.id) ? roomName(room) : '' }) : null,
     state.creating ? rokOfficeEl(RokOfficeCreate, { key: 'create', agents: state.agents, engine }) : null);
 }
@@ -887,7 +1024,7 @@ function RokOfficeBar({ agent, status, drawer }) {
     catch (error) { console.warn('[rokbot] office:', error); store.hush(agent.id); setFailed(true); }
     finally { setPending(false); field.current?.focus(); }
   };
-  const details = rokOfficeText('换装和更多', 'Outfit and more');
+  const details = rokOfficeText('换装和更多', 'Outfit and more'), rpg = rokOfficeSkin(store.getSnapshot().skin) === 'rpg';
   return rokOfficeEl('div', { className: 'rok-of__bar', role: 'group', 'aria-label': name },
     failed ? rokOfficeEl('span', { className: 'rok-of__note', role: 'alert', 'data-error': '' }, rokOfficeText('没有发出去，请重试。', 'Not sent. Try again.')) : null,
     status === 'wait' && (!drawer || drawer === 'look') ? rokOfficeEl('div', { className: 'rok-of__need' }, rokOfficeEl('span', null, rokOfficeNeed(agent)),
@@ -899,7 +1036,8 @@ function RokOfficeBar({ agent, status, drawer }) {
       rokOfficeEl('textarea', { ref: field, rows: 1, value: text, 'aria-label': rokOfficeText(`发消息给${name}`, `Message ${name}`), placeholder: rokOfficeText(`发消息给${rokOfficeCut(name, 16)}`, `Message ${rokOfficeCut(name, 16)}`), onChange: event => write(event.target.value),
         onKeyDown: event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } } }),
       rokOfficeEl('button', { ref: more, type: 'button', className: 'rok-of__more', 'aria-expanded': drawer === 'look', title: details, 'aria-label': details, onClick: () => store.setDrawer(drawer === 'look' ? false : 'look') }, rokOfficeIcon(ROK_OFFICE_ICONS.more, { width: 3 })),
-      rokOfficeEl('button', { type: 'button', className: 'rok-of__go', 'aria-label': rokOfficeText('发送', 'Send'), disabled: !text.trim() || pending, onClick: () => void send() }, rokOfficeIcon(ROK_OFFICE_ICONS.send, { width: 2 }))));
+      rokOfficeEl('button', { type: 'button', className: 'rok-of__go', 'aria-label': rokOfficeText('发送', 'Send'), disabled: !text.trim() || pending, onClick: () => void send() }, rokOfficeIcon(ROK_OFFICE_ICONS.send, { width: 2 }),
+        rpg ? rokOfficeEl('span', { className: 'rok-of__label', 'aria-hidden': true }, rokOfficeText('发送', 'Send')) : null)));
 }
 
 /**
@@ -907,8 +1045,11 @@ function RokOfficeBar({ agent, status, drawer }) {
  * approval, form, permission) keeps its own buttons and checks and stands below what led to it.
  * The second tab lists the Bot's tasks.
  */
-function RokOfficeTalk({ agent, status, tab }) {
+function RokOfficeTalk({ agent, status, tab, look = null, engine = null }) {
   const store = rokOfficeStore(), client = wf(), name = N_(agent), waiting = status === 'wait', waited = Z.useRef(waiting), open = agent.activeProgress?.open ?? 0;
+  const rpg = rokOfficeSkin(store.getSnapshot().skin) === 'rpg', face = Z.useRef(null);
+  // The game window shows the Bot of the scene in a frame next to its name.
+  Z.useEffect(() => { if (rpg && face.current && look && engine) engine.PixelOffice.portrait(face.current, { ...look, sk: `face|${look.id}|${look.color}|${look.shape}|${look.wear.hat}|${look.wear.kind}` }); });
   // Answered: what the Bot says next also shows over its head, as after a message from the field.
   Z.useEffect(() => { if (waited.current && !waiting) store.sent(agent.id); waited.current = waiting; }, [waiting]);
   // As in the chat, what is on view counts as read.
@@ -918,7 +1059,8 @@ function RokOfficeTalk({ agent, status, tab }) {
     : rokOfficeQueued(agent) ? rokOfficeDoing(agent) : status === 'busy' ? rokOfficeText('工作中', 'Working') : rokOfficeText('空闲', 'Idle');
   return rokOfficeEl('section', { className: 'rok-of__drawer', 'aria-label': name },
     rokOfficeEl('div', { className: 'rok-of__title' },
-      rokOfficeEl('h2', null, name, rokOfficeEl('small', { role: 'status' }, state)),
+      rpg ? rokOfficeEl('span', { className: 'rok-of__pf', 'aria-hidden': true }, rokOfficeEl('canvas', { ref: face, width: 44, height: 52 })) : null,
+      rokOfficeEl('h2', null, name, rokOfficeEl('small', { role: 'status' }, rpg ? rokOfficeEl('i', { className: 'rok-of__dot', 'data-kind': waiting ? 'wait' : status === 'busy' || rokOfficeQueued(agent) ? 'busy' : 'idle', 'aria-hidden': true }) : null, state)),
       rokOfficeEl('button', { type: 'button', className: 'rok-of__full', onClick: () => store.openChat(agent.id) }, rokOfficeText('完整对话', 'Full chat')),
       rokOfficeEl('button', { type: 'button', 'aria-label': rokOfficeText('收起', 'Close'), onClick: () => store.setDrawer(false) }, rokOfficeIcon(ROK_OFFICE_ICONS.close))),
     rokOfficeEl('div', { className: 'rok-of__tabs', role: 'tablist' }, tabs.map(([id, label]) => rokOfficeEl('button', { key: id, type: 'button', role: 'tab', 'aria-selected': id === tab, onClick: () => store.setDrawer(id) }, label))),
@@ -948,15 +1090,21 @@ function RokOfficeMessages({ agent }) {
   const lookup = Z.useMemo(() => ({ resolveEntry: id => entries.find(item => item.id === id), isEntryInScope: id => entries.some(item => item.id === id) }), [entries]);
   const recent = Z.useMemo(() => rokOfficeRecent(entries, asked), [entries, asked]), loaded = talk.loadState === 'ready' || talk.failure != null;
   const missing = asked !== null && loaded && !recent.rows.some(row => row.entry.id === asked), hint = text => rokOfficeEl('p', { className: 'rok-of__hint' }, text);
+  // The game window puts a name plate on every message, as in a dialogue of a game.
+  const plates = rokOfficeSkin(store.getSnapshot().skin) === 'rpg';
   return rokOfficeEl('div', { ref: box, className: 'rok-of__card', tabIndex: 0, role: 'log', 'aria-label': rokOfficeText(`和${name}的对话`, `Chat with ${name}`), onScroll: event => { const at = event.currentTarget; stick.current = at.scrollHeight - at.scrollTop - at.clientHeight < 48; } },
     rokOfficeEl('div', { ref: inner },
       recent.start > 0 ? hint(rokOfficeText('更早的内容在完整对话里。', 'Earlier messages are in the full chat.')) : null,
       !recent.rows.length ? hint(loaded ? rokOfficeText('还没有消息。', 'No messages yet.') : rokOfficeText('正在读取…', 'Loading…')) : null,
       rokOfficeEl(e1, { cards: Kyn }, rokOfficeEl(Pb, { interactions, lookup }, rokOfficeEl(ex, { entries }, rokOfficeEl(L1, { agentId: agent.id, entries, findEnabled: false },
-        recent.rows.map(({ entry, isStale }) => rokOfficeEl('div', { key: entry.id, className: 'rok-of__row', 'data-asked': entry.id === asked ? '' : undefined },
-          entry.id === asked ? rokOfficeEl('strong', null, rokOfficeNeed(agent)) : null,
-          rokOfficeEl(rokOfficeGuard(), { fallback: hint(rokOfficeText('这一项要在完整对话里查看。', 'This one has to be opened in the full chat.')) },
-            rokOfficeEl(Z.Suspense, { fallback: null }, rokOfficeEl(s1, { entry, adjacency: r1, isStale, isKeyboardTarget: false }))))))))),
+        recent.rows.map(({ entry, isStale }) => {
+          const from = plates && entry.id !== asked ? rokOfficeFrom(entry) : null;
+          return rokOfficeEl('div', { key: entry.id, className: 'rok-of__row', 'data-asked': entry.id === asked ? '' : undefined, 'data-from': from ?? undefined },
+            from ? rokOfficeEl('span', { className: 'rok-of__np', 'aria-hidden': true }, from === 'user' ? rokOfficeText('你', 'You') : rokOfficeCut(String(name ?? ''), 16)) : null,
+            entry.id === asked ? rokOfficeEl('strong', null, rokOfficeNeed(agent)) : null,
+            rokOfficeEl(rokOfficeGuard(), { fallback: hint(rokOfficeText('这一项要在完整对话里查看。', 'This one has to be opened in the full chat.')) },
+              rokOfficeEl(Z.Suspense, { fallback: null }, rokOfficeEl(s1, { entry, adjacency: r1, isStale, isKeyboardTarget: false }))));
+        }))))),
       missing ? hint(rokOfficeText('等你处理的那一项要在完整对话里打开。', 'What needs your attention has to be opened in the full chat.')) : null));
 }
 
@@ -989,10 +1137,12 @@ function RokUseOfficeTasks(agentId) {
 function RokOfficeTasks({ agent, status }) {
   const snapshot = RokUseOfficeTasks(agent.id), { stop, note, pending } = RokUseOfficeStop(agent), list = value => (Array.isArray(value) ? value : []);
   const tasks = list(snapshot?.tasks), done = list(snapshot?.recentDone), workers = list(snapshot?.workers).filter(worker => worker?.status === 'running' && worker.kind !== 'turn'), steps = list(snapshot?.activity).filter(item => item?.label).slice(-6).reverse();
-  const active = status === 'busy' || rokOfficeQueued(agent);
+  const active = status === 'busy' || rokOfficeQueued(agent), rpg = rokOfficeSkin(rokOfficeStore().getSnapshot().skin) === 'rpg';
+  // The game window ticks items off a list; a mark before each item tells done, at work and waiting.
+  const mark = rpg ? rokOfficeEl('i', { className: 'rok-of__mk', 'aria-hidden': true }) : null;
   const row = task => {
     const [step, zh, en] = ROK_OFFICE_STEPS[task.status] ?? ROK_OFFICE_STEPS.queued;
-    return rokOfficeEl('li', { key: task.key ?? task.title }, task.title,
+    return rokOfficeEl('li', { key: task.key ?? task.title, 'data-state': task.status }, mark, task.title,
       rokOfficeEl('div', { className: 'rok-of__steps', 'data-state': task.status, 'aria-hidden': true }, [1, 2, 3, 4].map(index => rokOfficeEl('i', { key: index, 'data-on': index <= step ? '' : undefined }))),
       rokOfficeEl('small', null, [rokOfficeText(zh, en), rokOfficeAgo(task.updatedAtMs) && rokOfficeText(`${rokOfficeAgo(task.updatedAtMs)}更新`, `updated ${rokOfficeAgo(task.updatedAtMs)}`)].filter(Boolean).join(rokOfficeText('，', ', '))),
       task.notes ? rokOfficeEl('p', null, rokOfficeCut(String(task.notes), 160)) : null);
@@ -1002,11 +1152,15 @@ function RokOfficeTasks({ agent, status }) {
     snapshot === undefined ? rokOfficeEl('p', null, rokOfficeText('正在读取…', 'Loading…'))
       : !tasks.length && !done.length && !workers.length && !steps.length ? rokOfficeEl('p', null, active ? rokOfficeText('正在处理，还没有列出任务。', 'At work; no tasks listed yet.') : rokOfficeText('现在没有任务。', 'No tasks right now.')) : null,
     rokOfficeQueued(agent) ? rokOfficeEl('p', { 'data-warn': '' }, rokOfficeDoing(agent)) : null,
+    // How far the list of today is, only where the Host told both what is open and what is done.
+    rpg && snapshot && (tasks.length || done.length) ? rokOfficeEl('div', { className: 'rok-of__exp' },
+      rokOfficeEl('b', { 'aria-hidden': true }, rokOfficeEl('i', { style: { width: `${Math.round(done.length / (tasks.length + done.length) * 100)}%` } })),
+      rokOfficeEl('span', null, rokOfficeText(`做完 ${done.length} 步，共 ${tasks.length + done.length} 步`, `${done.length} of ${tasks.length + done.length} steps done`))) : null,
     tasks.length ? part(rokOfficeText(`任务：${tasks.length} 个未完成${done.length ? `，今天完成 ${done.length} 个` : ''}`, `Tasks: ${tasks.length} open${done.length ? `, ${done.length} done today` : ''}`), rokOfficeEl('ul', null, tasks.map(row))) : null,
-    workers.length ? part(rokOfficeText('后台进行', 'In the background'), rokOfficeEl('ul', null, workers.map(worker => rokOfficeEl('li', { key: worker.workId ?? worker.title }, worker.title,
+    workers.length ? part(rokOfficeText('后台进行', 'In the background'), rokOfficeEl('ul', null, workers.map(worker => rokOfficeEl('li', { key: worker.workId ?? worker.title, 'data-state': 'in_progress' }, mark, worker.title,
       worker.lastActivity ? rokOfficeEl('p', null, rokOfficeCut(String(worker.lastActivity), 160)) : null,
       rokOfficeEl('small', worker.stalled ? { 'data-warn': '' } : null, worker.stalled ? rokOfficeText(`已经 ${rokOfficeSpan(Date.now() - worker.lastProgressAtMs)}没有进展`, `No progress for ${rokOfficeSpan(Date.now() - worker.lastProgressAtMs)}`) : rokOfficeText(`已进行 ${rokOfficeSpan(worker.elapsedMs)}`, `Running for ${rokOfficeSpan(worker.elapsedMs)}`)))))) : null,
-    active && steps.length ? part(rokOfficeText('最近的步骤', 'Latest steps'), rokOfficeEl('ul', null, steps.map((item, index) => rokOfficeEl('li', { key: item.id ?? index }, item.label, rokOfficeEl('small', null, rokOfficeAgo(item.atMs)))))) : null,
+    active && steps.length ? part(rokOfficeText('最近的步骤', 'Latest steps'), rokOfficeEl('ul', null, steps.map((item, index) => rokOfficeEl('li', { key: item.id ?? index, 'data-state': 'done' }, mark, item.label, rokOfficeEl('small', null, rokOfficeAgo(item.atMs)))))) : null,
     done.length ? part(rokOfficeText('今天完成', 'Done today'), rokOfficeEl('ul', null, done.map(row))) : null,
     active ? rokOfficeEl('button', { type: 'button', className: 'rok-of__stop', disabled: pending, onClick: () => void stop() }, rokOfficeText('停止任务', 'Stop')) : null,
     note ? rokOfficeEl('p', { role: note.error ? 'alert' : 'status', ...(note.error ? { 'data-warn': '' } : {}) }, note.text) : null);
@@ -1062,6 +1216,8 @@ function RokOfficeDrawer({ agent, look, engine, status, roomName }) {
           : rokOfficeEl('p', null, rokOfficeText('还在学，学完会列在这里', 'Still learning. It will be listed here once learned'))),
       chips(rokOfficeText('帽子', 'Hat'), ROK_OFFICE_HATS, look.wear.hat, hat => store.dress(agent.id, { hat })),
       chips(rokOfficeText('衣服', 'Clothes'), ROK_OFFICE_CLOTHES, look.wear.kind, cloth => store.dress(agent.id, { cloth })),
+      // For the whole office, not this Bot: how the drawer, its cards and the words over the heads look.
+      chips(rokOfficeText('对话框样式', 'Dialog style'), ROK_OFFICE_SKINS, rokOfficeSkin(store.getSnapshot().skin), skin => store.setSkin(skin)),
       rokOfficeEl('p', null, rokOfficeText('只保存在这台电脑上。在健身房里会换成运动服。', 'Kept on this computer only. In the gym everyone wears sportswear.')),
       note ? rokOfficeEl('span', { className: 'rok-of__note', role: note.error ? 'alert' : 'status', 'data-error': note.error ? '' : undefined }, note.text) : null),
     rokOfficeEl('div', { className: 'rok-of__acts' },
