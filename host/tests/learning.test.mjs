@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { rememberLearned } from '../runtime/learning-memory.mjs';
-import { botLearns, defaultLearningSettings, learningBatches, learningInterval, learningMessages, LearningService, parseFacts, parseUpdates, validateLearningSettings } from '../server/learning.mjs';
+import { botLearns, defaultLearningConnector, defaultLearningSettings, learningBatches, learningInterval, learningMessages, LearningService, parseFacts, parseUpdates, validateLearningSettings } from '../server/learning.mjs';
 
 const MINUTE = 60_000, DAY = 24 * 60 * MINUTE, T0 = Date.UTC(2026, 11, 15);
 const answer = (items, cursor = '') => ({ content: [{ type: 'text', text: JSON.stringify({ items, cursor }) }] });
@@ -233,4 +233,29 @@ test('a Bot that cannot ask now is tried again later', async t => {
   await service.save(on());
   await service.scan(); ok = true; await service.scan(); await service.scan();
   assert.equal(asks.length, 2);
+});
+
+test('until settings are saved, learning is on with the knowledge base for Bots added from then on', async t => {
+  const { service, make, clock, calls } = await setup(t, { agents: [
+    { id: 'old', name: '旧', title: 'HR', description: '招人', createdAt: T0 - DAY },
+    { id: 'new', name: '新', title: 'HR', description: '招人', createdAt: T0 + MINUTE }] });
+  const { settings } = await service.overview();
+  assert.equal(settings.enabled, true);
+  assert.equal(settings.connectorId, 'kb');
+  assert.equal(settings.scope, 'new');
+  clock.now = T0 + 2 * MINUTE;
+  await service.scan();
+  assert.deepEqual(calls.map(call => call.args.agent_id), ['new']);
+  // "Off" is kept once saved, also after a restart.
+  await service.save({ ...settings, enabled: false });
+  const again = await make();
+  await again.overview();
+  assert.equal(again.settings.enabled, false);
+});
+
+test('the default knowledge base is the one with the update tool, then one named so', () => {
+  const rows = [{ id: 'a', name: '爬虫', enabled: true, tools: [] }, { id: 'b', name: '知识库', enabled: true, tools: [] }, { id: 'c', name: '资料', enabled: true, tools: [{ name: 'learning_updates' }] }];
+  assert.equal(defaultLearningConnector(rows).id, 'c');
+  assert.equal(defaultLearningConnector(rows.slice(0, 2)).id, 'b');
+  assert.equal(defaultLearningConnector([{ ...rows[1], enabled: false }]), undefined);
 });

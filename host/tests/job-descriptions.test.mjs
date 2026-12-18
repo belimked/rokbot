@@ -44,6 +44,10 @@ async function setup(t, { reply, files = { 'j1/raw/text/1.txt': DUTIES }, waitMs
 test('Bots see the tool only while it is switched on', async t => {
   const { jobs, connectors } = await setup(t, { reply: () => done([row(1)]) });
   const visible = () => connectors.effective().some(item => item.name === 'Job descriptions');
+  // On by default with the crawler as the source, until the admin saves the settings.
+  assert.equal(visible(), true);
+  assert.deepEqual(await jobs.overview(), { ok: true, enabled: true, connectorId: 'crawler', problem: '', connectors: [{ id: 'crawler', name: 'Crawler' }] });
+  await jobs.save({ enabled: false, connectorId: '' });
   assert.equal(visible(), false);
   assert.deepEqual(await jobs.overview(), { ok: true, enabled: false, connectorId: '', problem: 'no-connector', connectors: [{ id: 'crawler', name: 'Crawler' }] });
   await assert.rejects(jobs.save({ enabled: true, connectorId: '' }), /资料来源/);
@@ -124,4 +128,12 @@ test('page texts: sign-in pages are dropped and long pages start near the duties
   assert.equal(isJobText(DUTIES), true);
   const long = jobExcerpt(`${'菜单 '.repeat(3000)}${DUTIES}`);
   assert.ok(long.length <= 4000 && long.includes('负责分析'));
+});
+
+test('a crawler added later becomes the default source; saved settings stay', async t => {
+  const { jobs, connectors } = await setup(t, { reply: () => done([]) });
+  await jobs.save({ enabled: false, connectorId: '' });
+  await connectors.store.save({ id: 'crawler2', name: '爬虫', description: '', url: `${ORIGIN}/mcp2`, auth: { type: 'none' }, enabled: true });
+  await jobs.autoConfigure({ fetchTools: true });
+  assert.equal((await jobs.overview()).enabled, false);
 });

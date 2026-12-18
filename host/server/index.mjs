@@ -764,6 +764,7 @@ export async function createSelfHostServer(options = {}) {
   const clientFeatures = await new ClientFeatures({ dataDir,
     users: () => auth.users().map((user) => ({ id: user.id, name: user.displayName || user.username || user.id })) }).load();
   const jobDescriptions = await new JobDescriptions({ dataDir, connectors, applications, ...options.jobDescriptionOptions }).load();
+  jobDescriptions.start();
   // A copy of an expert is a new Bot of the account that asked: the same permission and the same
   // limit as "New Bot", and the owner is on record before the Bot exists.
   const experts = await new Experts({ dataDir, hostCall: internalHostClient(hostUrl, internalToken),
@@ -3330,6 +3331,7 @@ export async function createSelfHostServer(options = {}) {
       await network.close();
       desktopCapabilities.close(); browserProviders.close(); localExecProxy.close();
       learning.stop();
+      jobDescriptions.stop();
       if (modelContextSyncTimer) clearInterval(modelContextSyncTimer);
       await models.close();
       await voice.close(); await synthesis.close(); await voiceConfig.close();

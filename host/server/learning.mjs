@@ -34,6 +34,17 @@ export function defaultLearningSettings() {
     tiers: [{ untilDays: 3, everyMinutes: 30 }, { untilDays: 7, everyMinutes: 120 }, { untilDays: null, everyMinutes: 360 }], bots: {} };
 }
 
+/**
+ * The knowledge base a Host that never saved learning settings starts with: an enabled application
+ * that offers the update tool, otherwise one named like a knowledge base. Undefined when there is none.
+ */
+export function defaultLearningConnector(rows, toolName = DEFAULT_LEARNING_TOOL) {
+  const usable = (rows ?? []).filter(row => row?.id && row.enabled !== false && row.installed !== false && !row.builtin);
+  return usable.find(row => (row.tools ?? []).some(tool => tool.name === toolName))
+    ?? usable.find(row => String(row.name ?? '').trim() === '知识库')
+    ?? usable.find(row => /知识库|knowledge/i.test(String(row.name ?? '')));
+}
+
 function integer(value, label, min, max) {
   const number = Number(value);
   check(Number.isInteger(number) && number >= min && number <= max, 400, `${label}必须是 ${min}–${max} 的整数`);
@@ -178,6 +189,7 @@ export class LearningService {
 
   async load() {
     const stored = await readJson(this.settingsPath, null), state = await readJson(this.statePath, null);
+    this.stored = Boolean(stored);
     if (stored) {
       try { this.settings = { ...validateLearningSettings(stored, stored, this.now()), enabledAt: stored.enabledAt ?? null }; }
       catch (error) { console.warn(`[learning] settings ignored: ${error.message}`); }
@@ -198,8 +210,22 @@ export class LearningService {
     if (next.connectorId) check(this.connectors.store.data.connectors.some(row => row.id === next.connectorId), 400, '所选知识库不存在');
     await writePrivate(this.settingsPath, JSON.stringify(next, null, 2));
     this.settings = next;
+    this.stored = true;
     this.toolsAt = undefined;
     return next;
+  }
+
+  /**
+   * Learning is on by default: until the admin saves settings once, the first knowledge base that
+   * appears is chosen and learning is switched on for Bots added from then on. Saved settings,
+   * including "off", are never changed here.
+   */
+  async #autoConfigure() {
+    if (this.stored) return;
+    const row = defaultLearningConnector(this.connectors.store.data.connectors);
+    if (!row) return;
+    try { await this.save({ ...defaultLearningSettings(), enabled: true, connectorId: row.id }); }
+    catch (error) { console.warn(`[learning] default settings not saved: ${error.message}`); }
   }
 
   async #owned() {
@@ -236,7 +262,9 @@ export class LearningService {
 
   /** One Bot after the other; a missed slot is made up once, not once per slot. */
   async scan() {
-    if (this.scanning || this.stopped || !this.settings.enabled) return;
+    if (this.scanning || this.stopped) return;
+    await this.#autoConfigure();
+    if (!this.settings.enabled) return;
     this.scanning = true;
     try {
       await this.#discover(60 * MINUTE_MS);
@@ -337,6 +365,7 @@ export class LearningService {
   }
 
   async overview() {
+    await this.#autoConfigure();
     await this.#discover(5000);
     const connectors = this.connectors.store.data.connectors.map(row => ({ id: row.id, name: row.name ?? row.id, enabled: row.enabled !== false, tools: (row.tools ?? []).map(tool => tool.name) }));
     const agents = await this.#agents().catch(() => []);

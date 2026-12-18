@@ -92,12 +92,44 @@ export class JobDescriptions {
 
   async load() {
     const stored = await readJson(this.settingsPath, null);
+    this.stored = Boolean(stored);
     if (typeof stored?.connectorId === 'string') this.connectorId = stored.connectorId;
     this.applications.addBuiltin(jobDescriptionsApp, (_name, args) =>
       this.find(args).catch(error => ({ status: 'failed', error: String(error.message).slice(0, 300), next: NEXT.none })));
     // A row of an earlier start gets the current tool definition; without one Bots see no new app.
     if (this.#app()) await this.applications.saveBuiltin(JOB_DESCRIPTIONS_ID, {});
+    await this.autoConfigure();
     return this;
+  }
+
+  /** Looks again for a crawler while none was chosen by default; stops once settings exist. */
+  start(everyMs = 5 * 60_000) {
+    if (this.stored) return this;
+    this.timer ??= setInterval(() => void this.autoConfigure({ fetchTools: true }).then(() => { if (this.stored) this.stop(); }), everyMs);
+    this.timer.unref?.();
+    return this;
+  }
+  stop() { clearInterval(this.timer); this.timer = undefined; }
+
+  /**
+   * On by default: until the admin saves these settings once, the first crawler application with the
+   * search tool becomes the source and the lookup is switched on. Saved settings are left alone.
+   */
+  async autoConfigure({ fetchTools = false } = {}) {
+    if (this.stored || this.configuring) return;
+    this.configuring = true;
+    try {
+      const rows = () => this.connectors.store.data.connectors.filter(row => row.enabled !== false && row.installed !== false && !row.builtin);
+      const named = row => /爬虫|crawler/i.test(`${row.name ?? ''} ${row.id}`);
+      if (fetchTools) {
+        const unread = rows().filter(row => named(row) && !row.tools?.length);
+        await Promise.race([Promise.allSettled(unread.map(row => this.connectors.mcp.tools(row.id))), sleep(8000)]);
+      }
+      const usable = rows().filter(row => this.#usable(row) && !(row.disabledTools ?? []).includes(CRAWLER_TOOL));
+      const row = usable.find(named) ?? usable[0];
+      if (row && !this.stored) await this.save({ enabled: true, connectorId: row.id });
+    } catch (error) { console.warn(`[job-descriptions] default settings not saved: ${error.message}`); }
+    finally { this.configuring = false; }
   }
 
   #app() { return this.connectors.store.data.connectors.find(row => row.id === JOB_DESCRIPTIONS_ID); }
@@ -118,6 +150,7 @@ export class JobDescriptions {
     check(!enabled || connectorId, 400, '请先选择资料来源');
     if (connectorId) check(this.#usable(this.connectors.store.data.connectors.find(row => row.id === connectorId)), 400, '所选应用不能查询岗位资料');
     await writePrivate(this.settingsPath, JSON.stringify({ version: 1, connectorId }, null, 2));
+    this.stored = true;
     if (connectorId !== this.connectorId) this.searches.clear();
     this.connectorId = connectorId;
     if (enabled || this.#app()) await this.applications.saveBuiltin(JOB_DESCRIPTIONS_ID, { enabled });
@@ -127,6 +160,7 @@ export class JobDescriptions {
     // An application that was just added has no tool list until it is asked for the first time.
     const unread = this.connectors.store.data.connectors.filter(row => row.enabled && row.installed && !row.builtin && !row.tools?.length);
     await Promise.race([Promise.allSettled(unread.map(row => this.connectors.mcp.tools(row.id))), sleep(8000)]);
+    await this.autoConfigure();
     return { ok: true, enabled: this.#app()?.enabled === true, connectorId: this.connectorId, problem: this.problem(),
       connectors: this.connectors.store.data.connectors.filter(row => this.#usable(row)).map(row => ({ id: row.id, name: row.name ?? row.id })) };
   }
