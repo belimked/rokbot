@@ -203,3 +203,40 @@ test('group-create desktop files contain no emoji and no legacy brand strings', 
     assert.doesNotMatch(src, emojiRe, `${file} must not contain emoji`);
   }
 });
+
+// docs/client-ux-v2.md section 15: the dialog puts apprentices in a group, in plain words.
+const ux = require(path.join(DESKTOP, 'apprentice-ux.cjs'));
+
+test('the group dialog speaks of apprentices, with no word people should not have to learn', () => {
+  const zh = groupCreate.STRINGS.zh, en = groupCreate.STRINGS.en;
+  assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort());
+  assert.equal(zh.title, '把几个学徒拉进一个群');
+  assert.equal(zh.search, '找人');
+  assert.equal(zh.autoName, '选择学徒后自动生成名称');
+  assert.equal(zh.counter(3), '已选 3 个');
+  assert.equal(zh.limit(groupCreate.MAX_GROUP_BOTS), '一个群最多 6 个');
+  assert.equal(zh.descLabel, '群组说明（可选）');
+  assert.equal(zh.descPlaceholder, '这个群主要用来干什么（可不填）');
+  assert.equal(zh.intro, '一个群里可以同时叫几个学徒干活，它们都能看到群里的对话。');
+  assert.equal(zh.footnote, '进群只是让它们在这个群里说话、接活，不会多给它们任何权限。');
+  for (const [language, table] of Object.entries(groupCreate.STRINGS)) {
+    for (const [key, value] of Object.entries(table)) {
+      const text = typeof value === 'function' ? value(6) : value;
+      for (const word of ux.BANNED_WORDS) assert.ok(!text.toLowerCase().includes(word.toLowerCase()), `${language} ${key}: "${text}" contains "${word}"`);
+    }
+  }
+  const src = fs.readFileSync(path.join(DESKTOP, 'group-create.cjs'), 'utf8');
+  assert.doesNotMatch(src, /t\(zh, '[^']*Bot/, 'no shown Chinese text names a Bot');
+  assert.doesNotMatch(src, /rokbot-group-create__subtitle';\n/, 'the member list shows names only');
+});
+
+test('the member list and the group name use names without titles, the same rule as the apprentice interface', () => {
+  for (const name of ['老张-PA', '老张（运营助理）', '张三 | Skill Expert', 'GPT-4', '小李', 'Mary-Jane', 'PA', '', '老王·设计师-PA']) {
+    assert.equal(groupCreate.plainName(name), ux.plainName(name), name);
+  }
+  const [bot] = groupCreate.eligibleBots([{ id: 'a', name: '老张-PA', title: '运营' }]);
+  assert.equal(bot.name, '老张-PA', 'searching still finds the whole name');
+  assert.equal(bot.label, '老张');
+  assert.deepEqual(groupCreate.filterBots([bot], 'PA').map(b => b.id), ['a']);
+  assert.equal(groupCreate.autoGroupName([{ name: '老张-PA' }, { name: '小李（文员助理）' }], true), '老张和小李');
+});

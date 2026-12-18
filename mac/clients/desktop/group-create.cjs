@@ -101,6 +101,65 @@
     return zh ? zhText : enText;
   }
 
+  // The words of the dialog (docs/client-ux-v2.md section 15): people put apprentices in a group;
+  // nothing here names a technical concept (the same banned words as apprentice-ux.cjs, unit-tested).
+  const STRINGS = {
+    zh: {
+      title: '把几个学徒拉进一个群',
+      intro: '一个群里可以同时叫几个学徒干活，它们都能看到群里的对话。',
+      footnote: '进群只是让它们在这个群里说话、接活，不会多给它们任何权限。',
+      search: '找人',
+      autoName: '选择学徒后自动生成名称',
+      selectHeading: '选择成员',
+      counter: n => `已选 ${n} 个`,
+      limit: n => `一个群最多 ${n} 个`,
+      descLabel: '群组说明（可选）',
+      descPlaceholder: '这个群主要用来干什么（可不填）',
+      loading: '正在加载学徒…',
+      none: '没有可加入群组的学徒',
+      noMatch: '没有匹配的学徒',
+      refresh: '刷新学徒列表',
+      loadFailed: detail => `加载学徒列表失败：${detail}`,
+    },
+    en: {
+      title: 'Put a few apprentices in one group',
+      intro: 'In a group you can have several apprentices work at once, and they all see the conversation in it.',
+      footnote: 'Joining a group only lets them talk and take on work in it. It gives them no extra permissions.',
+      search: 'Find someone',
+      autoName: 'Named after the apprentices you choose',
+      selectHeading: 'Choose members',
+      counter: n => `${n} selected`,
+      limit: n => `A group can have up to ${n}`,
+      descLabel: 'Group description (optional)',
+      descPlaceholder: 'What this group is mainly for (optional)',
+      loading: 'Loading apprentices…',
+      none: 'No apprentices can join a group',
+      noMatch: 'No matching apprentices',
+      refresh: 'Refresh the apprentices',
+      loadFailed: detail => `Could not load the apprentices: ${detail}`,
+    },
+  };
+  const words = zh => (zh ? STRINGS.zh : STRINGS.en);
+
+  // The end of a name that is a title, not a name. The same function as apprentice-ux.cjs plainName
+  // (unit-tested to agree); copied because this module loads first and also stands alone.
+  const TITLE_TAIL = /(专家|助理|助手|顾问|工程师|经理|主管|总监|设计师|专员|秘书|Expert|Assistant|Manager|Engineer|Specialist|Lead)$/i;
+  const titleLike = tail => tail.length > 0 && tail.length <= 16 && (/^[A-Z]{1,5}$/.test(tail) || TITLE_TAIL.test(tail));
+
+  /** The name without a title after it: "老张-PA" and "老张（运营助理）" are "老张"; never an empty name. */
+  function plainName(name) {
+    const original = String(name ?? '').replace(/\s+/g, ' ').trim();
+    let value = original;
+    for (let round = 0; round < 2; round++) {
+      const bracket = value.match(/^(.+?)\s*[（(]([^（）()]+)[）)]$/);
+      if (bracket && titleLike(bracket[2].trim())) { value = bracket[1].trim(); continue; }
+      const dash = value.match(/^(.+?)\s*[-–—|｜·・]\s*([^-–—|｜·・]+)$/);
+      if (dash && titleLike(dash[2].trim())) { value = dash[1].trim(); continue; }
+      break;
+    }
+    return value || original;
+  }
+
   function normalizeGroupName(raw) {
     if (typeof raw !== 'string') return '';
     const collapsed = raw.trim().replace(/\s+/g, ' ');
@@ -124,6 +183,8 @@
       out.push({
         id,
         name: rawName || id,
+        // What the list and the group's name show: the name without a title after it.
+        label: plainName(rawName) || id,
         title: typeof raw.title === 'string' ? raw.title.trim() : '',
         description: typeof raw.description === 'string' ? raw.description.trim() : '',
         avatarDataUrl: typeof raw.avatarDataUrl === 'string' ? raw.avatarDataUrl.trim() : '',
@@ -169,7 +230,7 @@
         if (bot.trim()) names.push(bot.trim());
       } else if (bot && typeof bot === 'object') {
         const label = (typeof bot.name === 'string' && bot.name.trim())
-          ? bot.name.trim()
+          ? plainName(bot.name)
           : (typeof bot.id === 'string' ? bot.id.trim() : '');
         if (label) names.push(label);
       }
@@ -553,6 +614,17 @@ html[data-theme*="dark"] .rokbot-group-create__backdrop,
 
 .rokbot-group-create__hint {
   color: var(--rgc-text-muted);
+}
+
+.rokbot-group-create__note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--rgc-text-muted);
+}
+
+.rokbot-group-create__note--foot {
+  font-size: 12px;
 }
 
 .rokbot-group-create__error {
@@ -1342,16 +1414,17 @@ html.rokbot-phone .rokbot-group-create__btn--primary {
       const zh = zhNow();
       const selectedBots = selectedBotsList();
       const autoName = autoGroupName(selectedBots, zh);
-      els.nameInput.placeholder = autoName || t(zh, '选择 Bot 后自动生成名称', 'Auto-named from selected Bots');
+      const W = words(zh);
+      els.nameInput.placeholder = autoName || W.autoName;
       els.nameInput.disabled = submitting;
       els.descInput.disabled = submitting;
       els.searchInput.disabled = submitting;
 
       const count = selectedBots.length;
-      els.counterDesktop.textContent = t(zh, `已选 ${count}/${MAX_GROUP_BOTS}`, `${count}/${MAX_GROUP_BOTS} selected`);
-      els.counterMobile.textContent = t(zh, `已选 ${count} 个`, `${count} selected`);
+      els.counterDesktop.textContent = W.counter(count);
+      els.counterMobile.textContent = W.counter(count);
       els.hint.textContent = count >= MAX_GROUP_BOTS
-        ? t(zh, `一个群组最多 ${MAX_GROUP_BOTS} 个 Bot`, `A group can have up to ${MAX_GROUP_BOTS} Bots`)
+        ? W.limit(MAX_GROUP_BOTS)
         : '';
 
       const errMsg = submitError || loadError;
@@ -1388,7 +1461,7 @@ html.rokbot-phone .rokbot-group-create__btn--primary {
       if (loading) {
         const msg = doc.createElement('div');
         msg.className = 'rokbot-group-create__state';
-        msg.textContent = t(zh, '正在加载 Bot…', 'Loading Bots…');
+        msg.textContent = words(zh).loading;
         container.appendChild(msg);
         return;
       }
@@ -1396,7 +1469,7 @@ html.rokbot-phone .rokbot-group-create__btn--primary {
       if (bots.length === 0) {
         const msg = doc.createElement('div');
         msg.className = 'rokbot-group-create__state';
-        msg.textContent = t(zh, '没有可加入群组的 Bot', 'No Bots available');
+        msg.textContent = words(zh).none;
         container.appendChild(msg);
         return;
       }
@@ -1405,7 +1478,7 @@ html.rokbot-phone .rokbot-group-create__btn--primary {
       if (visible.length === 0) {
         const msg = doc.createElement('div');
         msg.className = 'rokbot-group-create__state';
-        msg.textContent = t(zh, '没有匹配的 Bot', 'No matching Bots');
+        msg.textContent = words(zh).noMatch;
         container.appendChild(msg);
         return;
       }
@@ -1455,16 +1528,8 @@ html.rokbot-phone .rokbot-group-create__btn--primary {
         info.className = 'rokbot-group-create__info';
         const nameEl = doc.createElement('span');
         nameEl.className = 'rokbot-group-create__name';
-        nameEl.textContent = bot.name;
+        nameEl.textContent = bot.label || bot.name;
         info.appendChild(nameEl);
-
-        const subtitle = bot.title || bot.description;
-        if (subtitle) {
-          const subEl = doc.createElement('span');
-          subEl.className = 'rokbot-group-create__subtitle';
-          subEl.textContent = subtitle;
-          info.appendChild(subEl);
-        }
 
         row.append(checkbox, avatar, info);
         container.appendChild(row);
@@ -1498,7 +1563,7 @@ html.rokbot-phone .rokbot-group-create__btn--primary {
         if (destroyed || token !== sessionToken) return;
         const zh = zhNow();
         const detail = err?.message ? String(err.message) : t(zh, '请稍后重试', 'Please try again');
-        loadError = t(zh, `加载 Bot 列表失败：${detail}`, `Failed to load Bots: ${detail}`);
+        loadError = words(zh).loadFailed(detail);
       } finally {
         if (!destroyed && token === sessionToken) {
           loading = false;
@@ -1579,16 +1644,16 @@ html.rokbot-phone .rokbot-group-create__btn--primary {
       title.className = 'rokbot-group-create__title';
       const titleDesktop = doc.createElement('span');
       titleDesktop.className = 'rokbot-group-create__desktop-only';
-      titleDesktop.textContent = t(zh, '新建群组', 'New group');
+      titleDesktop.textContent = words(zh).title;
       const titleMobile = doc.createElement('span');
       titleMobile.className = 'rokbot-group-create__mobile-only';
-      titleMobile.textContent = t(zh, '新建群组', 'New Group');
+      titleMobile.textContent = words(zh).title;
       title.append(titleDesktop, titleMobile);
 
       const refreshBtn = doc.createElement('button');
       refreshBtn.type = 'button';
       refreshBtn.className = 'rokbot-group-create__refresh';
-      refreshBtn.setAttribute('aria-label', t(zh, '刷新 Bot 列表', 'Refresh Bots'));
+      refreshBtn.setAttribute('aria-label', words(zh).refresh);
       refreshBtn.innerHTML = ICON_REFRESH;
       refreshBtn.addEventListener('click', () => {
         if (!loading && !submitting) void loadBots(sessionToken);
@@ -1605,6 +1670,10 @@ html.rokbot-phone .rokbot-group-create__btn--primary {
       // Body
       const body = doc.createElement('div');
       body.className = 'rokbot-group-create__body';
+
+      const intro = doc.createElement('p');
+      intro.className = 'rokbot-group-create__note';
+      intro.textContent = words(zh).intro;
 
       const infoHeading = doc.createElement('div');
       infoHeading.className = 'rokbot-group-create__section-label';
@@ -1647,13 +1716,13 @@ html.rokbot-phone .rokbot-group-create__btn--primary {
       const descLabel = doc.createElement('label');
       descLabel.className = 'rokbot-group-create__label';
       descLabel.setAttribute('for', 'rokbot-group-create-desc');
-      descLabel.textContent = t(zh, '群组说明（可选）', 'Group description (optional)');
+      descLabel.textContent = words(zh).descLabel;
       const descInput = doc.createElement('textarea');
       descInput.id = 'rokbot-group-create-desc';
       descInput.className = 'rokbot-group-create__textarea';
       descInput.rows = 3;
       descInput.maxLength = MAX_GROUP_DESC_LENGTH;
-      descInput.placeholder = t(zh, '描述群组用途或协作目标', 'Describe the group purpose or goals');
+      descInput.placeholder = words(zh).descPlaceholder;
       descInput.addEventListener('input', () => {
         groupDescInput = descInput.value;
       });
@@ -1669,8 +1738,8 @@ html.rokbot-phone .rokbot-group-create__btn--primary {
       const searchInput = doc.createElement('input');
       searchInput.type = 'search';
       searchInput.className = 'rokbot-group-create__input rokbot-group-create__search';
-      searchInput.placeholder = t(zh, '搜索 Bot', 'Search Bots');
-      searchInput.setAttribute('aria-label', t(zh, '搜索 Bot', 'Search Bots'));
+      searchInput.placeholder = words(zh).search;
+      searchInput.setAttribute('aria-label', words(zh).search);
       searchInput.autocomplete = 'off';
       searchInput.addEventListener('input', () => {
         searchQuery = searchInput.value;
@@ -1682,7 +1751,7 @@ html.rokbot-phone .rokbot-group-create__btn--primary {
       meta.className = 'rokbot-group-create__meta';
       const selectHeading = doc.createElement('span');
       selectHeading.className = 'rokbot-group-create__section-label';
-      selectHeading.textContent = t(zh, '选择成员 Bot', 'Select Member Bots');
+      selectHeading.textContent = words(zh).selectHeading;
       const counter = doc.createElement('span');
       counter.className = 'rokbot-group-create__counter';
       const counterDesktop = doc.createElement('span');
@@ -1692,6 +1761,8 @@ html.rokbot-phone .rokbot-group-create__btn--primary {
       counter.append(counterDesktop, counterMobile);
       const hint = doc.createElement('span');
       hint.className = 'rokbot-group-create__hint';
+      hint.setAttribute('role', 'status');
+      hint.setAttribute('aria-live', 'polite');
       meta.append(selectHeading, counter, hint);
 
       const errorBox = doc.createElement('div');
@@ -1712,7 +1783,11 @@ html.rokbot-phone .rokbot-group-create__btn--primary {
       const list = doc.createElement('div');
       list.className = 'rokbot-group-create__list';
 
-      body.append(infoHeading, infoCard, meta, searchWrap, errorBox, list);
+      const footnote = doc.createElement('p');
+      footnote.className = 'rokbot-group-create__note rokbot-group-create__note--foot';
+      footnote.textContent = words(zh).footnote;
+
+      body.append(intro, infoHeading, infoCard, meta, searchWrap, errorBox, list, footnote);
 
       // Footer
       const footer = doc.createElement('div');
@@ -1864,6 +1939,8 @@ html.rokbot-phone .rokbot-group-create__btn--primary {
     canSubmit,
     createGroupBody,
     groupIdFromReply,
+    plainName,
+    STRINGS,
     installGroupCreate,
   };
 });
