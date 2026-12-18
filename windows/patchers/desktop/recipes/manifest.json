@@ -132,9 +132,9 @@
       "source": "dist/renderer/assets/index.eager-app-BDcuaw5P.js",
       "newFile": false,
       "recipe": "014.gbp.gz",
-      "sha256": "de675524b98a39e1e159b699f21f694e4604abd9ec82d8cd61b2f38acd7dffef",
-      "targetBytes": 3841792,
-      "addedBytes": 229069
+      "sha256": "8e7b5593fa6c54e78c9cdb23964a0bf65951a7457a715ca3e7b1e1e2bd6101f8",
+      "targetBytes": 3845107,
+      "addedBytes": 232384
     },
     {
       "path": "dist/renderer/assets/index.eager-common-Cl8fOArH.js",
