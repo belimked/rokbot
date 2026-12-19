@@ -21,11 +21,15 @@ export function maxTokensParameter(model, dropped = new Set()) {
   return !dropped.has(preferred) ? preferred : !dropped.has(other) ? other : undefined;
 }
 
-/** Chat reasoning parameters: reasoning_effort, plus DeepSeek's thinking switch. */
+/**
+ * Chat reasoning parameters: reasoning_effort, plus DeepSeek's thinking switch. DeepSeek turns thinking
+ * off with `thinking: disabled` alone; its gateways reject reasoning_effort "none" with HTTP 400.
+ */
 export function chatReasoning(model, effort) {
   const level = explicitEffort(effort);
   if (!level) return {};
-  return { reasoning_effort: level, ...(/deepseek/i.test(model) ? { thinking: { type: level === 'none' ? 'disabled' : 'enabled' } } : {}) };
+  if (!/deepseek/i.test(model)) return { reasoning_effort: level };
+  return level === 'none' ? { thinking: { type: 'disabled' } } : { reasoning_effort: level, thinking: { type: 'enabled' } };
 }
 
 function contentPart(part, role) {

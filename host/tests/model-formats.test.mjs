@@ -4,7 +4,7 @@ import { createModelSession } from '../runtime/model-session.mjs';
 import { rejectedOption, deletePath, reasoningOrigin, reasoningProviderOptions } from '../runtime/model-common.mjs';
 import { anthropicCacheControl, anthropicEndpoint, anthropicOptions, anthropicUsage, convertAnthropicMessages, convertAnthropicTools } from '../runtime/anthropic-messages.mjs';
 import { convertResponsesInput, responsesOptions } from '../runtime/openai-responses.mjs';
-import { convertChatMessages, maxTokensParameter } from '../runtime/openai-chat.mjs';
+import { chatReasoning, convertChatMessages, maxTokensParameter } from '../runtime/openai-chat.mjs';
 import { effortLevels, MAX_CATALOG_MODELS, MAX_POLICY_MODELS, validatePolicy } from '../runtime/model-policy.mjs';
 
 const anthropicTag = model => ({ providerOptions: reasoningProviderOptions({ format: 'anthropic', model }) });
@@ -313,6 +313,13 @@ test('chat skips malformed historical tool calls and their results', () => {
     { role: 'assistant', content: null, tool_calls: [{ id: 'good_call', type: 'function', function: { name: 'get_weather', arguments: '{}' } }] },
     { role: 'tool', tool_call_id: 'good_call', content: 'kept' },
   ]);
+});
+
+test('chat reasoning: DeepSeek turns thinking off without reasoning_effort "none"', () => {
+  assert.deepEqual(chatReasoning('deepseek-v4-flash', 'none'), { thinking: { type: 'disabled' } });
+  assert.deepEqual(chatReasoning('deepseek-v4-flash', 'low'), { reasoning_effort: 'low', thinking: { type: 'enabled' } });
+  assert.deepEqual(chatReasoning('gpt-fast', 'none'), { reasoning_effort: 'none' });
+  assert.deepEqual(chatReasoning('deepseek-v4-flash', 'default'), {});
 });
 
 test('chat stream reads reasoning_content, reasoning and refusal deltas', async () => {
