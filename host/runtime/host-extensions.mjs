@@ -268,7 +268,7 @@ export function createExtensionStarter(library, modelConfig, { boxRouter = null,
   };
   return async ({ host }) => {
     const extensionDir = process.env.ROKBOT_DATA_DIR ?? process.env.GROKBOT_DATA_DIR ?? process.env.ROKBOT_STATE_DIR ?? process.env.GROKBOT_STATE_DIR ?? '/research/state';
-    capabilities = await createLocalCapabilities(extensionDir);
+    capabilities = await createLocalCapabilities(extensionDir, { log: message => host.log(message) });
     // harness-settings.json is re-read here so a change applies to the very next card answer.
     const showWidgetAnswerBubble = async () => {
       try { await capabilities.refresh(); } catch {}

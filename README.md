@@ -70,6 +70,7 @@
 | `ROKBOT_LISTEN_ADDRESS` | `127.0.0.1` | 局域网其他设备要连时改成服务器的局域网 IP；经防火墙暴露可以用 `0.0.0.0`，但 Docker 发布的端口会绕过 ufw |
 | `ROKBOT_BOX_SHM_SIZE` | `1gb` | Bot 在桌面里跑浏览器等重负载时调大，否则 Chrome 容易崩 |
 | `ROKBOT_BOX_MEM_LIMIT` | `0`（不限） | 机器上还跑别的东西时给执行桌面设上限，比如 `4g`，防止它吃掉整台机器 |
+| `ROKBOT_DESKTOP_IDLE_MINUTES` | `30` | 每个 Bot 用过电脑后会留一个桌面分身（:2、:3…）。没在跑任务、没人在看的分身空闲这么多分钟后停放（关掉进程、保留 Chrome 登录态，下次用电脑自动拉起）；内存紧张时空闲 `ROKBOT_DESKTOP_PRESSURE_IDLE_MINUTES`（`5`）分钟就停放。`ROKBOT_DESKTOP_IDLE_PARK=0` 关闭 |
 | `ROKBOT_PUBLIC_URL` | 空 | 客户端要填的对外地址，`init --public-url` 写入 |
 | `ROKBOT_WEB_PUBLIC_URL` | 空 | 网页版自己的对外地址，必须和 `ROKBOT_PUBLIC_URL` 不同，`--public-url` 不会写入它。经 HTTPS 反向代理（包括 Tailscale Serve）打开网页版时，要设成浏览器里网页版的地址（不带路径，`init` 时用 `--web-public-url` 写入），否则网页版登录会返回 403「请从网页版登录页操作」 |
 | `TZ` | `Asia/Singapore` | 改成自己的时区，例如 `Asia/Shanghai` |
