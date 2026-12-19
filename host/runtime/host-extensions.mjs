@@ -28,6 +28,7 @@ import { installOwnWriteSecretStatus } from './agent-bound-cards.mjs';
 import { startLocalContentSearch } from './content-search.mjs';
 import { installLocalGroups } from './local-groups.mjs';
 import { readAgentUserPolicySync } from '../server/tenants.mjs';
+import { currentRunScenario, runScenarioFromOptions } from './run-scenario.mjs';
 
 const unsubscribe = () => () => {};
 export function unavailable(capability) {
@@ -96,13 +97,31 @@ function inferenceAgentId(options) {
   return typeof id === 'string' && id ? id : undefined;
 }
 
-export function scenarioForSessionOptions(options) {
+/**
+ * The scenario of a model session. The shipped Harness passes isSummarizationSession, the memory
+ * model id and isSubagent itself; whether the run is a proactive check-in or a routine comes from
+ * its requestSource or from the run (see run-scenario.mjs), since those run options never reach here.
+ */
+export function scenarioForSessionOptions(options, runScenario = currentRunScenario(options)) {
   if (options?.isSummarizationSession) return 'summarization';
   if (options?.modelId === 'sand-memory-extraction') return 'memoryExtraction';
   if (options?.isSubagent) return 'subagent';
-  if (options?.isProactiveCheckIn) return 'proactive';
-  if (options?.inAutomationRun) return 'automation';
-  return null;
+  return runScenarioFromOptions(options) ?? runScenario ?? null;
+}
+
+/**
+ * Whether a session's Anthropic requests mark the conversation for the prompt cache: 'always', or
+ * 'after-first' to leave it unmarked on the first request (tools and system are marked either way).
+ * A cache write costs 1.25x input and only pays off when a later request within the TTL reads it.
+ * A proactive check-in comes after hours idle and almost always ends in one silent request (62,
+ * 2026-12-19: 56 of 56, ~3.3M tokens written a day on Opus, none read back); memory extraction is
+ * one request. A summary right after the turn reads the turn's warm cache when it runs on the same
+ * model, so it keeps its marks then; on another model nothing of it is cached and it is one request.
+ */
+export function messageCacheForScenario(scenario, { sameModelAsChat = true } = {}) {
+  if (scenario === 'proactive' || scenario === 'memoryExtraction') return 'after-first';
+  if (scenario === 'summarization' && !sameModelAsChat) return 'after-first';
+  return 'always';
 }
 
 const USAGE_KIND_BY_SCENARIO = {
@@ -140,7 +159,10 @@ export function createInference(config, library, services, { fetchImpl, sessionF
           const userRoute = userPolicy?.model?.profileId ? userPolicy.model : undefined;
           const scenario = scenarioForSessionOptions(options);
           const scenarioRoute = explicitScenarioRoute(scenario, agentId, userRoute);
-          const route = scenarioRoute ?? (config.modelRouting ? modelRouteForAgent(config.modelRouting, agentId, { userRoute }) : undefined);
+          const chatRoute = config.modelRouting ? modelRouteForAgent(config.modelRouting, agentId, { userRoute }) : undefined;
+          const route = scenarioRoute ?? chatRoute;
+          const messageCache = messageCacheForScenario(scenario, {
+            sameModelAsChat: !scenarioRoute || (scenarioRoute.model === chatRoute?.model && scenarioRoute.baseUrl === chatRoute?.baseUrl) });
           const sessionConfig = route ? { ...config, ...route } : { ...config, ...contextPolicyFor(config, config.model) };
           const usageKind = (scenario && USAGE_KIND_BY_SCENARIO[scenario]) || 'chat';
           let selectRequest;
@@ -161,6 +183,7 @@ export function createInference(config, library, services, { fetchImpl, sessionF
           }
           return sessionFactory({ ...sessionConfig, onRequestId,
             voiceStreamEnabled: scenario === null,
+            messageCache,
             contextCachePath: contextCacheFilePath(config.dataDirectory),
             selectRequest,
             onFallback: event => recordRouting(config.routingDirectory, { kind: 'model-fallback', status: 'fallback', agentId,

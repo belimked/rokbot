@@ -216,7 +216,7 @@ function placeMessageBreakpoints(output, cacheControl, budget) {
  * accepts, instead of sending a history with blocks missing from the middle.
  */
 export function convertAnthropicMessages(messages, { model, providerId, stripThinking = false,
-  hasTools = false, cacheControl, cacheTtl, env } = {}) {
+  hasTools = false, cacheControl, cacheTtl, env, cacheMessages = true } = {}) {
   const resolvedCacheControl = cacheControl ?? anthropicCacheControl({ cacheTtl, env });
   const reasoningParts = messages.filter(message => message.role === 'assistant' && Array.isArray(message.content))
     .flatMap(message => message.content.filter(part => (part.type === 'reasoning' || part.type === 'redacted-reasoning') && anthropicReasoning(part, providerId)));
@@ -282,7 +282,9 @@ export function convertAnthropicMessages(messages, { model, providerId, stripThi
   if (resolvedCacheControl) {
     if (system.length) system.at(-1).cache_control = { ...resolvedCacheControl };
     const remainingBudget = MAX_CACHE_BREAKPOINTS - (hasTools ? 1 : 0) - (system.length ? 1 : 0);
-    messageBreakpoints = placeMessageBreakpoints(output, resolvedCacheControl, remainingBudget);
+    // Tools and system are the same on every request of every Bot; the conversation is marked only
+    // when a later request is expected to read it back (cacheMessages, from model-session.mjs).
+    if (cacheMessages) messageBreakpoints = placeMessageBreakpoints(output, resolvedCacheControl, remainingBudget);
   }
   return { system, messages: output, replayedThinking: replayThinking && reasoningParts.length > 0, messageBreakpoints };
 }
@@ -337,7 +339,7 @@ function mergeUsageObjects(target, source) {
 /** One streamed Messages API turn; yields Harness stream parts and returns the assembled message. */
 export async function* anthropicTurn(context) {
   const { fetchImpl, endpoint, apiKey, headers, model, messages, tools, effort, maxTokens, signal, waitForIO, state,
-    providerId, notifyRequest, onModel, onId, onUsage, onToken, requestOptions, cacheTtl, env,
+    providerId, notifyRequest, onModel, onId, onUsage, onToken, requestOptions, cacheTtl, env, cacheMessages = true,
     log = message => console.info(message) } = context;
   const cacheControl = anthropicCacheControl({ cacheTtl: cacheTtl ?? requestOptions?.cache_ttl ?? requestOptions?.cacheTtl, env });
   const anthropicTools = convertAnthropicTools(tools, { cacheControl });
@@ -352,12 +354,12 @@ export async function* anthropicTurn(context) {
     fallbacks: [{ name: 'retry without replayed thinking', applies: error => replayed && replayRejected(error), apply: () => { state.stripReasoning = true; } }],
     build: () => {
       const converted = convertAnthropicMessages(messages, { model, providerId, stripThinking: state.stripReasoning,
-        hasTools: anthropicTools.length > 0, cacheControl });
+        hasTools: anthropicTools.length > 0, cacheControl, cacheMessages });
       replayed = converted.replayedThinking;
       if (!loggedCache) {
         loggedCache = true;
         const breakpoints = (anthropicTools.length ? 1 : 0) + (converted.system.length ? 1 : 0) + converted.messageBreakpoints;
-        log(`[anthropic-messages] cache_control ttl=${cacheControl.ttl ?? '5m'} breakpoints=${breakpoints}`);
+        log(`[anthropic-messages] cache_control ttl=${cacheControl.ttl ?? '5m'} breakpoints=${breakpoints}${cacheMessages ? '' : ' messages=uncached'}`);
       }
       return { model, ...anthropicOptions(model, { effort, maxTokens }), stream: true,
         ...(converted.system.length ? { system: converted.system } : {}), messages: converted.messages,

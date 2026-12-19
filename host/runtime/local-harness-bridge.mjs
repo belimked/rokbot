@@ -54,6 +54,7 @@ import { createTaskProgressHub, isStopTaskPrompt } from './task-progress.mjs';
 import { publishAutomationsForSession } from './local-state-tools.mjs';
 import { createProactiveEngine } from './proactive-engine.mjs';
 import { installRunLimit } from './run-limit.mjs';
+import { withRunScenario } from './run-scenario.mjs';
 import { describeTurnFailure } from './turn-failure-notice.mjs';
 import { isSummarizingAgent } from './host-summarize.mjs';
 import { Models } from '../server/models.mjs';
@@ -1455,7 +1456,8 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
       const userText = typeof typedText === 'string'
         ? typedText
         : (typeof prompt === 'string' ? prompt : '');
-      return turnProvenance.run({
+      // Sessions this run creates read its kind (proactive check-in, routine) for scenario routing.
+      return withRunScenario(options, () => turnProvenance.run({
         hidden: options?.hidden === true,
         requestSource: options?.requestSource,
         inAutomationRun: options?.inAutomationRun === true,
@@ -1487,7 +1489,7 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
           if (!aborted && !result?.pausedForUpgrade) tm.rokbotTaskProgress?.clearFailure?.(agentId);
           tm.rokbotTaskProgress?.invalidateAndEmit?.(agentId);
         }
-      });
+      }));
     };
   }
   tm.rokbotBackgroundRecovery?.attachRunner(runner, agentId);

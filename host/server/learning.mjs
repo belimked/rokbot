@@ -353,6 +353,8 @@ export class LearningService {
     const signal = AbortSignal.timeout(this.timeoutMs);
     const session = createModelSession({ ...route, fetchImpl: this.fetchImpl ?? globalThis.fetch,
       selectRequest: async () => ({ ...route, requestOptions: reasoningOptions(route.model, route.effort), fallbacks: [] }),
+      // One request per visit, hours apart: caching the material would be written and never read.
+      messageCache: 'after-first',
       onUsage: usage => recordUsage(this.usageDirectory, { ...usage, kind: 'memory', agentId: agent.id }).catch(() => {}) });
     const stream = session.getExecutor(learningMessages(agent, items, known)).stream({ signal }, 'bot-learning', [], { maxTokens: MAX_OUTPUT_TOKENS });
     let output = '';

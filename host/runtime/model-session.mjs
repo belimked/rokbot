@@ -29,6 +29,8 @@ export const MAX_ROUTE_COOLDOWN_MS = 5 * 60 * 1000;
 const MAX_ROUTE_COOLDOWNS = 256;
 const DEFAULT_ROUTE_COOLDOWNS = new Map();
 const DEFAULT_CONTEXT_CACHE_TRACKER = new ContextCacheTracker();
+/** Whether Anthropic requests mark the conversation for the prompt cache: on every request, or from the second. */
+export const MESSAGE_CACHE_MODES = Object.freeze(['always', 'after-first']);
 
 export function clearRouteCooldowns() {
   DEFAULT_ROUTE_COOLDOWNS.clear();
@@ -301,7 +303,8 @@ export function createModelSession({ baseUrl, apiKey, model, onRequestId, apiFor
   summaryThresholdTokens = 0, contextMode, effortsMode, mapError = error => error, onUsage = async () => {}, selectRequest,
   onFallback = async () => {}, idleTimeoutMs = 300_000, profileId, providerId, effort, efforts, imageContext, contextPruning,
   observedCeilings = DEFAULT_OBSERVED_CEILINGS, routeCooldowns = DEFAULT_ROUTE_COOLDOWNS,
-  contextCacheTracker = DEFAULT_CONTEXT_CACHE_TRACKER, contextCachePath, voiceStreamEnabled = true } = {}) {
+  contextCacheTracker = DEFAULT_CONTEXT_CACHE_TRACKER, contextCachePath, voiceStreamEnabled = true,
+  messageCache = 'always' } = {}) {
   if (typeof model !== 'string' || !model.trim() || model !== model.trim() || model.length > 256 || /[\r\n\0]/.test(model)) {
     throw new TypeError('model must be an explicitly selected, nonempty model ID');
   }
@@ -314,6 +317,10 @@ export function createModelSession({ baseUrl, apiKey, model, onRequestId, apiFor
     throw new TypeError('contextWindowTokens must be a nonnegative integer');
   }
   if (!FORMATS[apiFormat]) throw new TypeError(`apiFormat must be one of ${API_FORMATS.join(', ')}`);
+  if (!MESSAGE_CACHE_MODES.includes(messageCache)) throw new TypeError(`messageCache must be one of ${MESSAGE_CACHE_MODES.join(', ')}`);
+  // Requests started in this session; with messageCache 'after-first' the first one leaves the
+  // conversation out of the prompt cache (see messageCacheForScenario in host-extensions.mjs).
+  let requestsStarted = 0;
   // Adaptive routing may select models with different parameter and replay support.
   const adaptations = new Map();
   // Once a fallback accepts a call, keep using it for the rest of this session.
@@ -355,6 +362,8 @@ export function createModelSession({ baseUrl, apiKey, model, onRequestId, apiFor
       };
       const messages = this.getMessages();
       const trackModel = this.trackModel;
+      const cacheMessages = messageCache === 'always' || (messageCache === 'after-first' && requestsStarted > 0);
+      requestsStarted += 1;
       async function* produce() {
         let notified = false;
         let recordedUsage, reportedModel = model, reportedId, selectedEffort, reportedCandidate;
@@ -535,7 +544,7 @@ export function createModelSession({ baseUrl, apiKey, model, onRequestId, apiFor
                 effort: resolvedEffort,
                 efforts: resolvedEfforts, maxTokens: options.maxTokens,
                 requestOptions: attemptRequestOptions, signal: attemptSignal, waitForIO: attemptWaitForIO,
-                state: adaptations.get(adaptationKey), notifyRequest,
+                state: adaptations.get(adaptationKey), notifyRequest, cacheMessages,
                 providerId: candidate.providerId,
                 onModel: value => { reportedModel = value; }, onId: value => { reportedId = value; },
                 onUsage: value => { recordedUsage = value; },

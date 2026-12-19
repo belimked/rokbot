@@ -1135,6 +1135,8 @@ export class SuggestionsService {
       const session = createModelSession({
         ...route,
         fetchImpl: this.fetchImpl ?? globalThis.fetch,
+        // One request; its messages are built for it, so a cached copy would never be read back.
+        messageCache: 'after-first',
         selectRequest: async ({ signal: inner } = {}) => {
           inner?.throwIfAborted();
           return { ...route, requestOptions: reasoningOptions(route.model, route.effort), fallbacks: [] };
