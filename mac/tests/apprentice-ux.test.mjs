@@ -293,3 +293,14 @@ test('the system assistant: its id comes with the switches, and its menus leave 
   assert.match(source, /function syncFixedMenus\(\)[\s\S]*?iconOf\(item\) === MENU_ICONS\.remove[\s\S]*?fixedBot\(menuAgent \|\| getViewingAgentId\(\) \|\| ''\)/);
   assert.match(source, /doc\.addEventListener\('contextmenu', onPointerCapture, true\)/);
 });
+
+test('"Feedback" in the account menu: both languages, asked every two minutes, through the shared bridge', () => {
+  assert.equal(ux.TEXT.zh['feedback.title'], '我要反馈/吐槽');
+  assert.equal(ux.TEXT.en['feedback.title'], 'Feedback');
+  assert.equal(ux.FEEDBACK_POLL_MS, 2 * 60_000);
+  const source = fs.readFileSync(path.join(DESKTOP, 'apprentice-ux.cjs'), 'utf8');
+  assert.match(source, /const reply = await call\('feedback-unread'\);/);
+  assert.match(source, /const opening = call\('feedback'\);/);
+  assert.match(source, /syncFeedbackItem\(popup, items\.find\(item => iconOf\(item\) === MENU_ICONS\.settings\)\)/);
+  assert.match(source, /if \(entry\.nextElementSibling !== settings\) settings\.parentNode\.insertBefore\(entry, settings\);/);
+});

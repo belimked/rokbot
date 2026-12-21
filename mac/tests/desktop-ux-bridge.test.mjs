@@ -2,13 +2,13 @@
 // client (mac/clients/desktop/ux-bridge.mjs).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { APPRENTICE_NAMES, createUxBridge, listedAgent, newLook } from '../clients/desktop/ux-bridge.mjs';
+import { APPRENTICE_NAMES, createUxBridge, feedbackUrl, listedAgent, newLook } from '../clients/desktop/ux-bridge.mjs';
 import { APPRENTICE_PLACEHOLDER_NAMES } from '../../host/runtime/local-onboarding.mjs';
 
 const REQUEST = '3f2b8a1c-4d5e-4f60-8a7b-9c0d1e2f3a4b';
 const notFound = () => Object.assign(new Error('Not found'), { httpStatus: 404 });
 
-function harness({ routes = {}, commands = {}, localExec = null, version = '' } = {}) {
+function harness({ routes = {}, commands = {}, localExec = null, version = '', openFeedback } = {}) {
   const requests = [], sent = [], opened = [];
   const bridge = createUxBridge({
     request: async (endpoint, body, signal, method) => {
@@ -26,6 +26,7 @@ function harness({ routes = {}, commands = {}, localExec = null, version = '' } 
     openAgent: id => opened.push(id),
     localExec: () => localExec,
     version: () => version,
+    ...(openFeedback === undefined ? {} : { openFeedback }),
     timeout: () => undefined,
   });
   return { bridge, requests, sent, opened };
@@ -194,4 +195,43 @@ test('the cost from a Host before /local/usage/cost: read off the usage report',
 test('anything else is refused', async () => {
   await assert.rejects(harness().bridge.handle({ action: 'createAgent' }), /Unsupported request/);
   await assert.rejects(harness().bridge.handle(null), /Unsupported request/);
+});
+
+test('"Feedback": the window is opened at once with the address still on its way, then sent to the signed address', async () => {
+  const opened = [];
+  let answer;
+  const { bridge, requests } = harness({
+    routes: { 'GET /local/help/ticket': () => new Promise(done => { answer = done; }) },
+    openFeedback: address => { opened.push(address); return address.then(url => opened.push(url)); },
+  });
+  const reply = bridge.handle({ action: 'feedback' });
+  assert.equal(opened.length, 1, 'called before the Host answered (the Web opens its tab within the click)');
+  assert.ok(opened[0] instanceof Promise);
+  assert.equal(requests[0].endpoint, '/local/help/ticket');
+  assert.equal(requests[0].method, 'GET');
+  answer({ url: 'https://help.example.com/w/?t=abc.def' });
+  assert.deepEqual(await reply, { available: true });
+  assert.equal(opened[1], 'https://help.example.com/w/?t=abc.def');
+});
+
+test('"Feedback": a Host without a help center gives no address; an odd address is not opened', async () => {
+  const urls = [];
+  const openFeedback = async address => { urls.push(await address); };
+  assert.deepEqual(await harness({ openFeedback }).bridge.handle({ action: 'feedback' }), { available: false });
+  for (const url of ['javascript:alert(1)', 'file:///etc/passwd', 'https://user:pw@help.example.com/w/', 7, '']) {
+    await assert.rejects(harness({ routes: { 'GET /local/help/ticket': { url } }, openFeedback }).bridge.handle({ action: 'feedback' }), /No feedback address/);
+  }
+  assert.deepEqual(urls, [null]);
+  assert.equal(feedbackUrl('https://help.example.com/w/?t=a.b'), 'https://help.example.com/w/?t=a.b');
+  assert.equal(feedbackUrl('data:text/html,x'), null);
+  await assert.rejects(harness().bridge.handle({ action: 'feedback' }), /Unsupported request/, 'no window to open it in');
+});
+
+test('"Feedback" unread replies: a count, available only where there is a help center and a window', async () => {
+  const openFeedback = async () => {};
+  assert.deepEqual(await harness({ routes: { 'GET /local/help/unread': { unread: 3 } }, openFeedback }).bridge.handle({ action: 'feedback-unread' }), { available: true, unread: 3 });
+  assert.deepEqual(await harness({ routes: { 'GET /local/help/unread': { unread: -1 } }, openFeedback }).bridge.handle({ action: 'feedback-unread' }), { available: true, unread: 0 });
+  assert.deepEqual(await harness({ routes: { 'GET /local/help/unread': { unread: '2x' } }, openFeedback }).bridge.handle({ action: 'feedback-unread' }), { available: true, unread: 0 });
+  assert.deepEqual(await harness({ openFeedback }).bridge.handle({ action: 'feedback-unread' }), { available: false, unread: 0 }, 'an older Host or no help center: 404');
+  assert.deepEqual(await harness({ routes: { 'GET /local/help/unread': { unread: 3 } } }).bridge.handle({ action: 'feedback-unread' }), { available: false, unread: 3 });
 });

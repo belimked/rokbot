@@ -571,6 +571,12 @@ test('Host routes: sign-in, cookie API, sign-out, VNC bridge and admin upload', 
     assert.equal(reply.status, 200, path);
     await reply.arrayBuffer();
   }
+  // "Feedback" is routed on the web listener too; without a help center the Host says so.
+  for (const path of ['/local/help/ticket', '/local/help/unread']) {
+    const reply = await web(path, { cookie: browser, headers: { 'x-rokbot-web': '1' } });
+    assert.equal(reply.status, 404, path);
+    assert.equal((await reply.json()).error, '帮助中心未配置', path);
+  }
   assert.equal((await web('/local/experts/0123456789abcdef/use', { method: 'POST', cookie: browser, headers: json, body: '{}' })).status, 400, 'routed: the request id is checked');
   assert.equal((await web('/local/experts/../use', { method: 'POST', cookie: browser, headers: json, body: '{}' })).status, 404);
   // Kernel replies that carry secret values never reach the browser (device-secret-methods.mjs).

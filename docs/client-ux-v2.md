@@ -248,6 +248,8 @@ Host 侧完全复用现有逻辑：没有岗位和职责的新成员，`local-on
 | `use-expert` | `POST /local/experts/<id>/use`，成功后 `openAgent` |
 | `hire` | `createAgent`，成功后 `openAgent` |
 | `notify-get` / `notify-set` | `notifications.getPreferences` / `setPreferences` |
+| `feedback` | `GET /local/help/ticket`，把带票据的地址交给 `openFeedback`（见 16.2）；404 回 `{ available: false }` |
+| `feedback-unread` | `GET /local/help/unread`；404 回 `{ available: false, unread: 0 }` |
 
 `ux-bridge.mjs` 是纯逻辑（注入 `request`、`command`、`openAgent`），有单测。Web 端 `bridge.js` 用同一个 `createUxBridge` 直接走 `gateway`（没有系统通知开关，`notify-get` 回 `supported: false`）；Web 自己的监听只放行白名单里的路径（`host/server/web-routes.mjs` 的 `WEB_DEVICE_PATHS`），`/local/features`、`/local/run-limit`、`/local/experts`、`/local/experts/<id>/use` 已加进去。
 
@@ -461,3 +463,32 @@ Host 侧完全复用现有逻辑：没有岗位和职责的新成员，`local-on
 | `host/server/client-features.mjs`、`host/server/public/client-features.js`、`locales-en.js` | `show.fullProfile`；管理页一行；办公室功能名改词 |
 | `windows/tools/desktop-recipes/extensions/office.js`、`office-create.js` | 改词；`rokOfficeDuties`、`rokOfficeLearning`；用量只给管理员；抽屉里的「我会做的事」和「学习中」 |
 | 测试 | `mac/tests/apprentice-ux.test.mjs`、`desktop-group-create.test.mjs`、`desktop-tasks-proactive.test.mjs`；`host/tests/client-features.test.mjs`；`windows/tools/desktop-recipes-office.test.mjs` |
+
+## 16. 帮助中心：系统助手与「我要反馈/吐槽」（12-21）
+
+Host 配了帮助中心（`ROKBOT_HELP_*`，见 [部署指南 §5](deployment.md)）后，每个账号多一个「系统助手」，账户菜单多一项「我要反馈/吐槽」。两样都不改 recipe，和 §14 一样在界面模块和主进程里做。
+
+### 16.1 系统助手
+
+- Host 的 `/local/features` 在 `interface.systemAssistants` 里给出本账号系统助手的 id（最多 8 个，客户端照 `normalizeInterface` 校验）；
+- 官方的删除菜单项图标是 `trash`。名单行右键或打开菜单时模块记下是哪一行（捕获 `pointerdown`、`contextmenu`），菜单里有 `trash` 且对象是系统助手时，整个菜单加 `data-rokbot-ux-fixed-menu`、删除项加 `data-rokbot-ux-hidden`；方向键只在看得见的项之间移动（同 14.1）；
+- 这只是不显示。真正的保护在 Host：设备 RPC 的 `deleteAgents` / `deleteAgent` / `updateAgent`（改名字、岗位、职责、头像）和 App Intents 一律 403，提示「系统助手不能删除」或「……不能修改」；运行时的 `AgentLifecycle` 上再拦一层（其他 Bot、管理员、核心自己都过不去）。旧客户端看得到删除项，点了会收到这条提示。
+
+### 16.2 「我要反馈/吐槽」
+
+- 在账户菜单里放在「设置」上面：复制官方「设置」一行（去掉 id 和快捷键），换成自己的图标（`data-icon-name="rokbot-feedback"`）和文字，点击、Enter、空格都打开；打开时向菜单发一个 Esc，让官方菜单关掉；
+- `feedback-unread` 每 2 分钟问一次（页面隐藏时不问）。回 `available: false`（Host 404：没配帮助中心或旧 Host）时这一项不出现；
+- 有未读回复时，左下头像按钮（`[data-sidebar-account] button`）和这一项都显示红点。打开窗口时记下当时的未读数，之后只有比它多时才再亮；未读数变少时，记下的数跟着降下来；
+- 桌面：主进程的 `feedback-window.mjs` 开一个 420×680 的独立窗口，标题「我要反馈/吐槽」。`nodeIntegration` 关，`contextIsolation` 和 `sandbox` 开，没有 preload，用独立会话分区 `rokbot-feedback`（拒绝一切权限）。同站链接留在窗口里，其他网址交给系统浏览器；再点一次复用这个窗口并换新票据；
+- Web：在点击当下 `window.open('', '_blank')` 开一个空标签页（之后再开会被当成弹窗拦掉）并断开 `opener`，Host 回地址后再跳过去；没有地址就关掉；
+- 票据由 Host 签：`GET /local/help/ticket` 用设备所属账号的 id、显示名和角色签一张 10 分钟有效的票据，回 `{ url: <PUBLIC>/w/?t=<ticket> }`。`GET /local/help/unread` 由 Host 带密钥去问帮助中心，帮助中心出错时回 `{ unread: 0 }`。两个路径都在 `WEB_DEVICE_PATHS` 里。
+
+### 16.3 新旧版本混用
+
+旧客户端没有这一项，也没有红点；系统助手照样出现在名单里，删除和改名会被 Host 拒绝并提示。新客户端连旧 Host 时，两个接口返回 404，这一项不出现。
+
+### 16.4 测试
+
+- Host：`host/tests/help-center.test.mjs`（票据固定向量、compose 默认值、搜索与未读）、`system-assistant.test.mjs`、`system-assistant-http.test.mjs`（含两个接口和网页版路由）；
+- 客户端：`mac/tests/desktop-ux-bridge.test.mjs`、`desktop-feedback-window.test.mjs`、`apprentice-ux.test.mjs`；
+- 浏览器里的行为测试：`web/tests/feedback-menu.browser.test.mjs`，需要设置 `ROKBOT_TEST_PLAYWRIGHT_CORE`。

@@ -97,6 +97,9 @@
       'decide.ask': '允许它这样做吗？',
       'about.version': '版本 {version}',
       'settings.title': '设置',
+      'feedback.title': '我要反馈/吐槽',
+      'feedback.unread': '有新回复',
+      'feedback.failed': '暂时打不开，请稍后再试',
       'local.title': '允许操作本机已安装的软件',
       'local.hint': '关着的时候学徒不会打开你电脑上的任何软件',
       'local.failed': '没有保存上，请稍后再试',
@@ -163,6 +166,9 @@
       'decide.ask': 'Allow it to do this?',
       'about.version': 'Version {version}',
       'settings.title': 'Settings',
+      'feedback.title': 'Feedback',
+      'feedback.unread': 'new reply',
+      'feedback.failed': 'That cannot be opened right now. Try again later.',
       'local.title': 'Allow using the software installed on this computer',
       'local.hint': 'While it is off, apprentices open no software on your computer',
       'local.failed': 'That was not saved. Try again later.',
@@ -320,6 +326,8 @@
   // The official account menu, told by its icons (the same in every language): Settings and Sign
   // out stay; Support and "Account & connection" (windows/tools/desktop-recipes/spec.mjs) go.
   const MENU_ICONS = Object.freeze({ settings: 'gear', signOut: 'arrow-bracket-from-left', hidden: Object.freeze(['book', 'person-add']), remove: 'trash' });
+  // How often the account menu asks whether support replied (docs/client-ux-v2.md).
+  const FEEDBACK_POLL_MS = 2 * 60_000;
   const SIGN_OUT_LABELS = new Set(['退出登录', 'Sign out', 'Sign Out', 'Log out', 'Log Out']);
 
   /** The few-rows settings page unless this account is an administrator or the Host opened the full one to all. */
@@ -590,6 +598,14 @@ html[data-rokbot-ux-empty="1"] main.sand-chat > .sand-chat-stage { visibility: h
 /* ---- account menu: Settings, a divider, Sign out with the version in small type ---- */
 [data-rokbot-ux-account-menu] [data-rokbot-ux-hidden] { display: none !important; }
 [data-rokbot-ux-fixed-menu] [data-rokbot-ux-hidden] { display: none !important; }
+/* "Feedback" above Settings, and a red dot on it and on the account button while a reply is unread */
+[data-rokbot-ux-feedback] { cursor: pointer; }
+[data-rokbot-ux-feedback]:hover, [data-rokbot-ux-feedback]:focus-visible { background: var(--sand-bg-hover, rgba(28, 28, 28, .06)); outline: none; }
+.rokbot-ux-feedback__mark { display: inline-flex; align-items: center; justify-content: center; }
+.rokbot-ux-feedback__dot { display: none; flex: none; width: 8px; height: 8px; margin-inline-start: 8px; border-radius: 50%; background: var(--sand-bg-danger-primary, #e72e3b); }
+[data-rokbot-ux-unread] .rokbot-ux-feedback__dot { display: inline-block; }
+[data-rokbot-ux-unread-dot] { position: relative; }
+[data-rokbot-ux-unread-dot]::after { content: ''; position: absolute; top: 1px; inset-inline-start: 1px; width: 8px; height: 8px; border-radius: 50%; background: var(--sand-bg-danger-primary, #e72e3b); box-shadow: 0 0 0 2px var(--rokbot-chrome, var(--sand-bg-sidebar, #f4f4f4)); pointer-events: none; }
 .rokbot-ux-menu-version { flex: none; margin-inline-start: 16px; color: var(--sand-text-tertiary, rgba(28, 28, 28, .56)); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
 
 /* ---- "spent this month", one line of text above the account button ---- */
@@ -686,6 +702,8 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
     let version = '';               // of this app, '' until known or where there is none to show
     let cost = null;                // the Host's amounts (ux-bridge.mjs costView), 'failed', or null before the first answer
     let local = null;               // { supported, allowed }: using the software of this computer
+    let feedback = null;            // { available, unread }: the help center's feedback window, null until known
+    let feedbackSeen = 0;           // unread replies when the window was last opened: those no longer show a dot
     let localBusy = false, localError = false, contactOpen = false, copied = false;
     let costPage = null, wantCost = 0, settingsLayout = null;
     const generalTries = new WeakMap();
@@ -774,6 +792,14 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
     const loadLocal = () => load('local', async () => {
       try { local = await call('local-get'); } catch (error) { local = local ?? { supported: false }; throw error; }
     });
+
+    const loadFeedback = () => load('feedback', async () => {
+      const reply = await call('feedback-unread');
+      const unread = Number(reply?.unread);
+      feedback = { available: reply?.available === true, unread: Number.isInteger(unread) && unread > 0 ? unread : 0 };
+      if (feedback.unread < feedbackSeen) feedbackSeen = feedback.unread;
+    });
+    const feedbackUnread = () => feedback?.available === true && feedback.unread > feedbackSeen;
 
     let stateTimer = null, roomAt = 0;
     function stateSoon() { if (stateTimer === null) stateTimer = later(() => { stateTimer = null; void loadState(); }, 350); }
@@ -1252,11 +1278,72 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
         if (!signOut || !items.some(item => iconOf(item) === MENU_ICONS.settings)) continue;
         setAttr(popup, 'data-rokbot-ux-account-menu', '');
         for (const item of items) setAttr(item, 'data-rokbot-ux-hidden', MENU_ICONS.hidden.includes(iconOf(item)) ? '' : null);
+        syncFeedbackItem(popup, items.find(item => iconOf(item) === MENU_ICONS.settings));
         let tag = signOut.querySelector(':scope > .rokbot-ux-menu-version');
         if (!version) { tag?.remove(); continue; }
         if (!tag) { tag = el('span', 'rokbot-ux-menu-version'); tag.setAttribute('aria-hidden', 'true'); signOut.appendChild(tag); }
         setText(tag, version);
       }
+    }
+
+    // ---- "Feedback": the help center's window, above Settings in the account menu ----
+
+    const ICON_FEEDBACK = svg('<path d="M20 12a8 8 0 0 1-11.6 7.1L4 20l1-4.2A8 8 0 1 1 20 12z"/><path d="M9 11h.01M12 11h.01M15 11h.01"/>', 16);
+    /** A copy of the official Settings row with its own icon and words, so it looks like the rest of the menu. */
+    function feedbackItem(settings) {
+      const entry = settings.cloneNode(true);
+      for (const node of [entry, ...entry.querySelectorAll('*')]) {
+        for (const name of ['id', 'data-highlighted', 'aria-describedby', 'aria-labelledby', 'aria-keyshortcuts']) node.removeAttribute?.(name);
+      }
+      entry.setAttribute('data-rokbot-ux-feedback', '');
+      entry.setAttribute('tabindex', '-1');
+      const icon = entry.querySelector('[data-icon-name]');
+      const mark = el('span', `rokbot-ux-feedback__mark ${icon?.getAttribute('class') ?? ''}`.trim());
+      mark.setAttribute('data-icon-name', 'rokbot-feedback');
+      mark.setAttribute('aria-hidden', 'true');
+      mark.innerHTML = ICON_FEEDBACK;
+      if (icon) icon.replaceWith(mark);
+      // The first words are the label; anything after them (a shortcut) goes.
+      const words = [...entry.querySelectorAll('*')].filter(node => !node.closest('[data-icon-name]') && ownText(node));
+      const label = words.shift() ?? entry.appendChild(el('span'));
+      for (const node of words) node.remove();
+      label.classList.add('rokbot-ux-feedback__label');
+      const dot = el('span', 'rokbot-ux-feedback__dot');
+      dot.setAttribute('aria-hidden', 'true');
+      label.after(dot);
+      entry.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); openFeedback(entry); });
+      entry.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault(); event.stopPropagation(); openFeedback(entry);
+      });
+      return entry;
+    }
+    function syncFeedbackItem(popup, settings) {
+      let entry = popup.querySelector('[data-rokbot-ux-feedback]');
+      if (feedback?.available !== true || !settings?.parentNode) { entry?.remove(); return; }
+      if (!entry) entry = feedbackItem(settings);
+      if (entry.nextElementSibling !== settings) settings.parentNode.insertBefore(entry, settings);
+      setText(entry.querySelector('.rokbot-ux-feedback__label'), text('feedback.title'));
+      const unread = feedbackUnread();
+      setAttr(entry, 'data-rokbot-ux-unread', unread ? '' : null);
+      setAttr(entry, 'aria-label', unread ? `${text('feedback.title')} (${text('feedback.unread')})` : null);
+    }
+    function openFeedback(from) {
+      // Asked first, while the click still counts: the Web opens its window right away.
+      const opening = call('feedback');
+      feedbackSeen = feedback?.unread ?? 0;
+      const popup = from?.closest?.('[role="menu"]');
+      popup?.dispatchEvent?.(new (win?.KeyboardEvent ?? KeyboardEvent)('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      scheduleSync();
+      Promise.resolve(opening).then(reply => {
+        if (reply?.available === false) { feedback = { available: false, unread: 0 }; scheduleSync(); }
+      }, () => toast(text('feedback.failed')));
+    }
+    /** The red dot on the account button: a reply from support not yet read. */
+    function syncFeedbackDot() {
+      const button = doc.querySelector('.sand-agents-sidebar [data-sidebar-account] button, .sand-agents-sidebar .sand-agents-sidebar__account button');
+      for (const node of doc.querySelectorAll('[data-rokbot-ux-unread-dot]')) if (node !== button) node.removeAttribute('data-rokbot-ux-unread-dot');
+      setAttr(button, 'data-rokbot-ux-unread-dot', feedbackUnread() ? '' : null);
     }
 
     // ---- the system assistant cannot be deleted: its menus leave out "Delete" ----
@@ -1608,6 +1695,7 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
       syncLearning(main, agent);
       syncDecisions(main);
       syncAccountMenu();
+      syncFeedbackDot();
       syncFixedMenus();
       syncCostLine();
       syncSettings();
@@ -1633,13 +1721,14 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
     doc.addEventListener('visibilitychange', onVisible);
     const stopProgress = typeof onProgress === 'function' ? onProgress(() => { stateSoon(); roomSoon(); }) : null;
     const every = (fn, ms) => { const id = setInterval(() => { if (!destroyed && doc.visibilityState !== 'hidden') fn(); }, ms); id.unref?.(); return id; };
-    const intervals = [every(() => { void loadState(); void loadRoom(); }, 30_000), every(() => { void loadInterface(); void loadExperts(); void loadCost(); }, 5 * 60_000)];
+    const intervals = [every(() => { void loadState(); void loadRoom(); }, 30_000), every(() => { void loadInterface(); void loadExperts(); void loadCost(); }, 5 * 60_000),
+      every(() => { void loadFeedback(); }, FEEDBACK_POLL_MS)];
 
-    void loadInterface(); void loadState(); void loadRoom(); void loadExperts(); void loadAccount(); void loadAbout(); void loadCost();
+    void loadInterface(); void loadState(); void loadRoom(); void loadExperts(); void loadAccount(); void loadAbout(); void loadCost(); void loadFeedback();
     try { sync(); } catch {}
 
     return {
-      refresh: () => Promise.all([loadInterface(), loadState(), loadRoom(), loadExperts(), loadAccount(), loadAbout(), loadCost(true)]).then(() => { try { sync(); } catch {} }),
+      refresh: () => Promise.all([loadInterface(), loadState(), loadRoom(), loadExperts(), loadAccount(), loadAbout(), loadCost(true), loadFeedback()]).then(() => { try { sync(); } catch {} }),
       hire,
       openExperts: () => openExperts(null),
       openCost,
@@ -1656,8 +1745,8 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
         for (const id of timers) clearTimeout(id);
         closeMenu(); closeExperts(); closeCostPage(false); toastEl?.remove();
         syncHeading(doc.querySelector('.sand-settings-layout'), false);
-        for (const node of doc.querySelectorAll('.rokbot-ux-dot, .rokbot-ux-badge, .rokbot-ux-preview, .rokbot-ux-room, .rokbot-ux-down, .rokbot-ux-learning, .rokbot-ux-empty, .rokbot-ux-cost-line, .rokbot-ux-settings-card, .rokbot-ux-menu-version')) node.remove();
-        for (const name of ['data-rokbot-ux-hidden', 'data-rokbot-ux-keep', 'data-rokbot-ux-account-menu', 'data-rokbot-ux-fixed-menu']) for (const node of doc.querySelectorAll(`[${name}]`)) node.removeAttribute(name);
+        for (const node of doc.querySelectorAll('.rokbot-ux-dot, .rokbot-ux-badge, .rokbot-ux-preview, .rokbot-ux-room, .rokbot-ux-down, .rokbot-ux-learning, .rokbot-ux-empty, .rokbot-ux-cost-line, .rokbot-ux-settings-card, .rokbot-ux-menu-version, [data-rokbot-ux-feedback]')) node.remove();
+        for (const name of ['data-rokbot-ux-hidden', 'data-rokbot-ux-keep', 'data-rokbot-ux-account-menu', 'data-rokbot-ux-fixed-menu', 'data-rokbot-ux-unread-dot']) for (const node of doc.querySelectorAll(`[${name}]`)) node.removeAttribute(name);
         for (const name of ['data-rokbot-ux-settings', 'data-rokbot-ux-admin', 'data-rokbot-ux-profile', 'data-rokbot-ux-desktop']) doc.documentElement?.removeAttribute?.(name);
       },
     };
@@ -1665,7 +1754,7 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
 
   return {
     INTERFACE_DEFAULTS, BANNED_WORDS, TEXT, CACHE_KEY, LEARNING_WAIT_MS, LEARNING_SHOWN_MS, PLUS_SELECTOR, OFFICE_ADD_SELECTOR,
-    ACCOUNT_CACHE_KEY, MENU_ICONS,
+    ACCOUNT_CACHE_KEY, MENU_ICONS, FEEDBACK_POLL_MS,
     normalizeInterface, isZh, textOf, learningState, rowState, previewOf, plusChoice, approvalWords, uuid,
     simpleSettings, displayVersion, formatMoney, costLine, memberRows, plainName, dutiesOf, fullProfile,
     installApprenticeUx,

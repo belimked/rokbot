@@ -562,7 +562,19 @@ globalThis.RokBotGroupCreate?.installGroupCreate?.({
 // "Take on an apprentice", the state of each member and whether there is room
 // (mac/clients/desktop/apprentice-ux.cjs), through the same requests as the desktop main process.
 // No software of this computer is used here, so Settings has no switch for it.
-const uxBridge = createUxBridge({ request: gateway.request, command: gateway.command, openAgent, version: () => androidBoot.appVersion || '' });
+// "Feedback" opens the help center's page in a new tab. The tab is opened during the click (a
+// later one would be blocked as a pop-up) and sent to the signed address once the Host answers;
+// it gets no handle on this page.
+function openFeedback(address) {
+  const tab = window.open('', '_blank');
+  if (tab) tab.opener = null;
+  return address.then(url => {
+    if (!url) { tab?.close(); return; }
+    if (tab && !tab.closed) tab.location.replace(url);
+    else window.open(url, '_blank', 'noopener,noreferrer');
+  }, error => { tab?.close(); throw error; });
+}
+const uxBridge = createUxBridge({ request: gateway.request, command: gateway.command, openAgent, version: () => androidBoot.appVersion || '', openFeedback });
 globalThis.__rokbotApprenticeUx = globalThis.RokBotApprenticeUx?.installApprenticeUx?.({
   document,
   window,

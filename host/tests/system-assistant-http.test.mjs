@@ -155,3 +155,42 @@ test('without the help center there is no system assistant and no help search', 
     body: JSON.stringify({ agentId: 'x', query: 'q' }) });
   assert.equal(res.status, 403);
 });
+
+test('"Feedback": a signed window address for the device\'s own account, and its unread replies', { skip }, async t => {
+  const { helpTicketSignature } = await import('../server/help-center.mjs');
+  const host = await helpHost(t);
+  const { admin, pair, device } = host;
+  const bob = await admin('POST', '/admin/api/users', { username: 'bob', displayName: '小明', password: 'bob-password-123', role: 'member' });
+  const bobToken = await pair(bob.json.user.id), adminToken = await pair(PRIMARY_USER_ID);
+  const before = Math.floor(Date.now() / 1000);
+  const reply = await device(bobToken, 'GET', '/local/help/ticket');
+  assert.equal(reply.status, 200);
+  const url = new URL(reply.json.url);
+  assert.equal(`${url.origin}${url.pathname}`, 'https://help.example.com/w/');
+  const [payload, sig] = url.searchParams.get('t').split('.');
+  assert.equal(helpTicketSignature(SECRET, payload), sig);
+  const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+  assert.deepEqual(Object.keys(claims), ['v', 'h', 'u', 'n', 'r', 'iat', 'exp']);
+  assert.equal(claims.h, 'vm-61');
+  assert.equal(claims.u, bob.json.user.id);
+  assert.equal(claims.n, bob.json.user.displayName || 'bob');
+  assert.equal(claims.r, 'member');
+  assert.ok(claims.iat >= before && claims.exp === claims.iat + 600);
+  const adminClaims = JSON.parse(Buffer.from(new URL((await device(adminToken, 'GET', '/local/help/ticket')).json.url).searchParams.get('t').split('.')[0], 'base64url'));
+  assert.equal(adminClaims.r, 'admin');
+
+  assert.deepEqual((await device(adminToken, 'GET', '/local/help/unread')).json, { unread: 2 });
+  assert.deepEqual((await device(bobToken, 'GET', '/local/help/unread')).json, { unread: 0 });
+  assert.ok(host.centerCalls.some(([method, path, auth]) => method === 'GET' && path === `/api/host/unread?user=${PRIMARY_USER_ID}` && auth === `Bearer ${SECRET}`));
+  assert.equal((await fetch(`${host.origin}/local/help/ticket`)).status, 401, 'a signed-in device only');
+});
+
+test('"Feedback" without the help center, or without its public address: 404; a center that fails: no unread', { skip }, async t => {
+  const off = await helpHost(t, { helpEnv: {} });
+  const token = await off.pair(PRIMARY_USER_ID);
+  for (const path of ['/local/help/ticket', '/local/help/unread']) assert.equal((await off.device(token, 'GET', path)).status, 404);
+  const noPublic = await helpHost(t, { helpEnv: { ROKBOT_HELP_API_URL: 'http://127.0.0.1:9', ROKBOT_HELP_HOST_ID: 'vm-61', ROKBOT_HELP_SECRET: SECRET } });
+  assert.equal((await noPublic.device(await noPublic.pair(PRIMARY_USER_ID), 'GET', '/local/help/ticket')).status, 404);
+  const down = await helpHost(t, { centerDown: true });
+  assert.deepEqual((await down.device(await down.pair(PRIMARY_USER_ID), 'GET', '/local/help/unread')).json, { unread: 0 });
+});

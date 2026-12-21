@@ -71,11 +71,24 @@ export function listedAgent(agent) {
   };
 }
 
+/** The help center's feedback window address the Host signed, or null for anything that is not one. */
+export function feedbackUrl(value) {
+  if (typeof value !== 'string' || value.length > 4096) return null;
+  try {
+    const url = new URL(value);
+    return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password ? url.href : null;
+  } catch { return null; }
+}
+
 /**
  * `version`: the version of this app, shown next to "Sign out". `localExec`: the handlers of
  * local-exec.mjs on the desktop (null on the Web, which has no software of this computer to use).
+ * `openFeedback(address)`: opens the help center's feedback window. It is called at once, while
+ * the click still counts (the Web opens its window then), with a promise of the address, which is
+ * null when the Host has no help center.
  */
-export function createUxBridge({ request, command, openAgent = () => {}, version = () => '', localExec = () => null, timeout = ms => AbortSignal.timeout(ms) }) {
+export function createUxBridge({ request, command, openAgent = () => {}, version = () => '', localExec = () => null, openFeedback = null,
+  timeout = ms => AbortSignal.timeout(ms) }) {
   const hiring = new Map();
   const absent = async (work, fallback) => {
     try { return await work(); } catch (error) { if (error?.httpStatus === 404) return fallback; throw error; }
@@ -135,53 +148,75 @@ export function createUxBridge({ request, command, openAgent = () => {}, version
     return { agentId: reply.agentId, name: String(reply.name ?? '') };
   }
 
-  return {
-    async handle(payload) {
-      switch (payload?.action) {
-        case 'interface':
-          return absent(async () => (await request('/local/features', null, timeout(15000), 'GET'))?.interface ?? null, null);
-        case 'state': {
-          const [agents, overview] = await Promise.all([
-            command('listAgents', {}, timeout(15000)),
-            absent(() => request('/local/tasks/overview', null, timeout(15000), 'GET'), null).catch(() => null),
-          ]);
-          return { agents: listOf(agents).map(listedAgent).filter(agent => agent.id),
-            items: Array.isArray(overview?.items) ? overview.items : [] };
-        }
-        case 'room': {
-          const reply = await absent(() => request('/local/run-limit', null, timeout(15000), 'GET'), null);
-          return { room: ['free', 'queue'].includes(reply?.room) ? reply.room : 'unknown' };
-        }
-        case 'experts': {
-          const reply = await absent(() => request('/local/experts', null, timeout(15000), 'GET'), null);
-          return { items: Array.isArray(reply?.items) ? reply.items : [] };
-        }
-        case 'use-expert': return useExpert(payload);
-        case 'hire': return hire(payload);
-        // Who is signed in, for which settings page to show; display only, the Host checks every request.
-        case 'account': {
-          const status = await request('/local/status', null, timeout(15000), 'GET');
-          return { admin: status?.role === 'admin' || status?.isAdmin === true };
-        }
-        case 'about': return { version: String(version() ?? '').slice(0, 40) };
-        case 'cost': return cost(payload);
-        // "Allow using the software installed on this computer": the local-exec permission, on unless 'never'.
-        case 'local-get': {
-          const handlers = localExec();
-          if (typeof handlers?.getLocalToolPermission !== 'function') return { supported: false };
-          return { supported: true, allowed: (await handlers.getLocalToolPermission()) !== 'never' };
-        }
-        case 'local-set': {
-          const handlers = localExec();
-          if (typeof handlers?.setLocalToolPermission !== 'function' || typeof payload?.allowed !== 'boolean') throw new Error('Invalid choice');
-          const current = await handlers.getLocalToolPermission();
-          // On: ask each time unless it was already "always"; off: never.
-          const next = !payload.allowed ? 'never' : current === 'always' ? 'always' : 'ask';
-          const saved = next === current ? current : await handlers.setLocalToolPermission({ permission: next });
-          return { supported: true, allowed: saved !== 'never' };
-        }
-        default: throw new Error('Unsupported request');
+  function feedback() {
+    if (typeof openFeedback !== 'function') return Promise.reject(new Error('Unsupported request'));
+    const address = absent(async () => {
+      const url = feedbackUrl((await request('/local/help/ticket', null, timeout(15000), 'GET'))?.url);
+      if (!url) throw new Error('No feedback address');
+      return url;
+    }, null);
+    return Promise.resolve(openFeedback(address)).then(async () => ({ available: (await address) !== null }));
+  }
+
+  async function answer(payload) {
+    switch (payload?.action) {
+      case 'interface':
+        return absent(async () => (await request('/local/features', null, timeout(15000), 'GET'))?.interface ?? null, null);
+      case 'state': {
+        const [agents, overview] = await Promise.all([
+          command('listAgents', {}, timeout(15000)),
+          absent(() => request('/local/tasks/overview', null, timeout(15000), 'GET'), null).catch(() => null),
+        ]);
+        return { agents: listOf(agents).map(listedAgent).filter(agent => agent.id),
+          items: Array.isArray(overview?.items) ? overview.items : [] };
       }
+      case 'room': {
+        const reply = await absent(() => request('/local/run-limit', null, timeout(15000), 'GET'), null);
+        return { room: ['free', 'queue'].includes(reply?.room) ? reply.room : 'unknown' };
+      }
+      case 'experts': {
+        const reply = await absent(() => request('/local/experts', null, timeout(15000), 'GET'), null);
+        return { items: Array.isArray(reply?.items) ? reply.items : [] };
+      }
+      case 'use-expert': return useExpert(payload);
+      case 'hire': return hire(payload);
+      // Who is signed in, for which settings page to show; display only, the Host checks every request.
+      case 'account': {
+        const status = await request('/local/status', null, timeout(15000), 'GET');
+        return { admin: status?.role === 'admin' || status?.isAdmin === true };
+      }
+      case 'about': return { version: String(version() ?? '').slice(0, 40) };
+      case 'cost': return cost(payload);
+      // Replies from support not yet read; available: false when the Host has no help center.
+      case 'feedback-unread': {
+        const reply = await absent(() => request('/local/help/unread', null, timeout(15000), 'GET'), null);
+        const unread = Number(reply?.unread);
+        return { available: reply !== null && typeof openFeedback === 'function', unread: Number.isInteger(unread) && unread > 0 ? Math.min(unread, 9999) : 0 };
+      }
+      // "Allow using the software installed on this computer": the local-exec permission, on unless 'never'.
+      case 'local-get': {
+        const handlers = localExec();
+        if (typeof handlers?.getLocalToolPermission !== 'function') return { supported: false };
+        return { supported: true, allowed: (await handlers.getLocalToolPermission()) !== 'never' };
+      }
+      case 'local-set': {
+        const handlers = localExec();
+        if (typeof handlers?.setLocalToolPermission !== 'function' || typeof payload?.allowed !== 'boolean') throw new Error('Invalid choice');
+        const current = await handlers.getLocalToolPermission();
+        // On: ask each time unless it was already "always"; off: never.
+        const next = !payload.allowed ? 'never' : current === 'always' ? 'always' : 'ask';
+        const saved = next === current ? current : await handlers.setLocalToolPermission({ permission: next });
+        return { supported: true, allowed: saved !== 'never' };
+      }
+      default: throw new Error('Unsupported request');
+    }
+  }
+
+  return {
+    handle(payload) {
+      // Not async before this point: "feedback" must reach openFeedback within the click.
+      if (payload?.action === 'feedback') return feedback();
+      return answer(payload);
     },
   };
 }

@@ -2767,6 +2767,21 @@ export async function createSelfHostServer(options = {}) {
       const handled = await experts.handleDevice({ request, response, path, user: found });
       if (handled !== false) return handled;
     }
+    if (request.method === "GET" && (path === "/local/help/ticket" || path === "/local/help/unread")) {
+      // 「我要反馈/吐槽」: a signed address of the help center's feedback window, and the number of
+      // replies there the user has not read. 404 while the help center is not set up: the clients
+      // then leave the entry out.
+      const found = device(request, web);
+      const ticket = path === "/local/help/ticket";
+      limiter.check(`help:${found.id}`, ticket ? 30 : 120);
+      const config = helpCenter();
+      check(config.enabled && config.publicUrl, 404, "帮助中心未配置");
+      if (!ticket) return sendJson(response, 200, { unread: await helpCenterUnread(config, found.userId) });
+      const user = auth.user(found.userId);
+      const url = helpWindowUrl(config, { userId: found.userId, name: user?.displayName || user?.username || "", role: user?.role });
+      response.setHeader("cache-control", "no-store");
+      return sendJson(response, 200, { url });
+    }
     if (request.method === "GET" && path === "/local/run-limit") {
       const found = device(request, web);
       limiter.check(`run-limit:${found.id}`, 120);
