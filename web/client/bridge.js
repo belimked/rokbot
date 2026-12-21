@@ -120,7 +120,17 @@ const gateway = createGateway({
   onUnauthorized: () => { void native('unauthorized').catch(() => {}); },
   onConnected: () => { reportFocus(); void refreshRole(); },
   onStateChanged: () => reportConnection(),
+  onRefused: text => showRefusal(text),
 });
+// A rename or removal the Host refused: the interface would say nothing. Once per message, after
+// the reply has gone back to the interface.
+let lastRefusal = { text: '', at: 0 };
+function showRefusal(text) {
+  const now = Date.now();
+  if (text === lastRefusal.text && now - lastRefusal.at < 3000) return;
+  lastRefusal = { text, at: now };
+  setTimeout(() => alert(text), 0);
+}
 async function refreshRole() {
   try {
     const status = await gateway.request('/local/status', null, timeout(10000), 'GET');

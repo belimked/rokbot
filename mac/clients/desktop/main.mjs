@@ -306,6 +306,15 @@ function updateMenu() {
         { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
       { role: 'fileMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]));
 }
+// A rename or removal the Host refused (gateway.mjs onRefused): the interface would say nothing.
+// The same message once, even when the interface sends the call twice.
+let lastRefusal = { text: '', at: 0 };
+function showRefusal(text) {
+  const now = Date.now();
+  if (!text || !mainWindow || mainWindow.isDestroyed() || (text === lastRefusal.text && now - lastRefusal.at < 3000)) return;
+  lastRefusal = { text, at: now };
+  void dialog.showMessageBox(mainWindow, { type: 'info', message: text, buttons: [localText('知道了', 'OK')] }).catch(() => {});
+}
 async function showWorkspace() {
   const pairingWindow = connectWindow;
   disposeWorkspace();
@@ -320,7 +329,7 @@ async function showWorkspace() {
     } else if (channel === 'automations' && mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('rokbot-local:automations', payload);
     }
-  });
+  }, showRefusal);
   // The Host lists unnamed desktop clients as Macs; Windows and Linux report themselves once per session.
   if (isWindows || isLinux) void gateway.request('/local/device', { kind: 'desktop', clientKind: isWindows ? 'windows' : 'linux', appVersion: app.getVersion() },
     AbortSignal.timeout(15000), 'PUT').catch(() => {});
@@ -1064,7 +1073,8 @@ await mkdir(profile, { recursive: true, mode: 0o700 });
 const registerIntegration = await canRegisterDesktopIntegration({ isolatedProfile });
 if (registerIntegration && (!isWindows || !app.getApplicationNameForProtocol('rokbot-local://'))) app.setAsDefaultProtocolClient('rokbot-local');
 // Official update and account network code is never started. Renderer traffic
-// is restricted to the current Host; credentials stay in this main process.
+// is restricted to the current Host; credentials stay in this main process. The feedback window's
+// own session may also reach the help center it opened (feedback-window.mjs).
 const restrict = target => target.webRequest.onBeforeRequest((details, callback) => {
   try {
     if (details.url === 'about:blank') { callback({ cancel: false }); return; }
@@ -1072,7 +1082,7 @@ const restrict = target => target.webRequest.onBeforeRequest((details, callback)
     const isAsset = ['file:', 'data:', 'blob:', 'devtools:', `${CANVAS_SCHEME}:`, `${HTML_PREVIEW_SCHEME}:`].includes(url.protocol);
     const hostOrigin = ['ws:', 'wss:'].includes(url.protocol) ? url.origin.replace(/^ws/, 'http') : url.origin;
     const expected = serverOrigin(config?.server);
-    callback({ cancel: !(isAsset || (expected && hostOrigin === expected)) });
+    callback({ cancel: !(isAsset || (expected && hostOrigin === expected) || feedbackWindow.allows(target, details.url)) });
   } catch { callback({ cancel: true }); }
 });
 restrict(session.defaultSession); app.on('session-created', restrict);

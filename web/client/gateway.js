@@ -163,7 +163,15 @@ export function searchAnswer(answer) {
   return { matches, coverage: coverage === 'recent' || coverage === 'resumable' ? answer.coverage : { kind: 'complete' } };
 }
 
-export function createGateway({ onUnauthorized, onConnected, onStateChanged, streamIdleTimeoutMs = 45000 } = {}) {
+// The interface renames and removes a Bot before the Host answers, and says nothing when the Host
+// refuses (「系统助手不能删除」, a member's limits): the refusal is shown (onRefused) and the Host
+// sends the roster again so the list is right. Same as the desktop gateway.
+const REFUSAL_SHOWN = new Set(['updateAgent', 'deleteAgent', 'deleteAgents']);
+export const refusalToShow = (method, error) =>
+  REFUSAL_SHOWN.has(method) && error?.httpStatus === 403 && typeof error.message === 'string' && error.message.trim()
+    ? error.message.trim() : null;
+
+export function createGateway({ onUnauthorized, onConnected, onStateChanged, onRefused, streamIdleTimeoutMs = 45000 } = {}) {
   const lifetime = new AbortController();
   const streams = new Set();
   const reconnectors = new Set();
@@ -390,6 +398,8 @@ export function createGateway({ onUnauthorized, onConnected, onStateChanged, str
             outcome: { status: 'ok', value } });
         } catch (error) {
           const transportKind = call.signal.aborted ? undefined : classifyTransportKind(error);
+          const refusal = call.signal.aborted ? null : refusalToShow(frame.method, error);
+          if (refusal) { try { onRefused?.(refusal); } catch {} }
           send({ kind: 'reply', requestId: frame.requestId, outcome: { status: 'failed', failure: {
             code: call.signal.aborted ? 'cancelled' : error instanceof SyntaxError ? 'gateway-malformed-reply' : 'gateway-command-failed',
             message: error.message,

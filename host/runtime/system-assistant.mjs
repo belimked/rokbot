@@ -49,30 +49,40 @@ export function systemAssistantDirectiveFor(agentId, dataDir) {
   return isSystemAssistant(agentId, dataDir) ? SYSTEM_ASSISTANT_DIRECTIVE : null;
 }
 
-/** Refuse deleting a system assistant and changing its fixed profile at the core's agent lifecycle. */
+/**
+ * Refuse deleting a system assistant and changing its fixed profile at the core's agent lifecycle.
+ * The interface renames and removes a Bot before the Host answers and keeps that when the call
+ * fails, so a refusal first sends the roster again (the true name, the Bot still there).
+ */
 export function installSystemAssistantGuard(AgentLifecycle, { isProtected = id => isSystemAssistant(id) } = {}) {
   const proto = AgentLifecycle?.prototype;
   if (!proto || proto.__rokbotSystemAssistantGuard) return false;
   // Markers other patches left on the methods (__rokbotRunnerEvict) stay, so they do not wrap twice.
   const keep = (wrapper, original) => Object.assign(wrapper, original);
+  const refuse = async (resend, message) => {
+    try { await resend(); } catch {}
+    throw new Error(message);
+  };
   if (typeof proto.deleteAgents === 'function') {
     const original = proto.deleteAgents;
     proto.deleteAgents = keep(async function deleteAgents(agentIds, ...rest) {
-      if (Array.isArray(agentIds) && agentIds.some(id => isProtected(id))) throw new Error(SYSTEM_ASSISTANT_DELETE_REFUSAL);
+      if (Array.isArray(agentIds) && agentIds.some(id => isProtected(id)))
+        return refuse(() => this.tm?.roster?.emitAgents?.(), SYSTEM_ASSISTANT_DELETE_REFUSAL);
       return original.call(this, agentIds, ...rest);
     }, original);
   }
   if (typeof proto.deleteAgent === 'function') {
     const original = proto.deleteAgent;
     proto.deleteAgent = keep(async function deleteAgent(agentId, ...rest) {
-      if (isProtected(agentId)) throw new Error(SYSTEM_ASSISTANT_DELETE_REFUSAL);
+      if (isProtected(agentId)) return refuse(() => this.tm?.roster?.emitAgents?.(), SYSTEM_ASSISTANT_DELETE_REFUSAL);
       return original.call(this, agentId, ...rest);
     }, original);
   }
   if (typeof proto.updateAgent === 'function') {
     const original = proto.updateAgent;
     proto.updateAgent = keep(async function updateAgent(agentId, profile, ...rest) {
-      if (isProtected(agentId) && changesSystemAssistantProfile(profile)) throw new Error(SYSTEM_ASSISTANT_EDIT_REFUSAL);
+      if (isProtected(agentId) && changesSystemAssistantProfile(profile))
+        return refuse(() => this.tm?.roster?.emitAgentUpdate?.(agentId), SYSTEM_ASSISTANT_EDIT_REFUSAL);
       return original.call(this, agentId, profile, ...rest);
     }, original);
   }

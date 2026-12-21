@@ -26,7 +26,15 @@ export function classifyTransportKind(error) {
   return 'network';
 }
 
-export function createGateway(config, onUnauthorized, onConnected, onStateChanged, onChannelEvent) {
+// The interface renames and removes a Bot before the Host answers, and says nothing when the Host
+// refuses (「系统助手不能删除」, a member's limits): the refusal is shown here (onRefused) and the
+// Host sends the roster again so the list is right.
+const REFUSAL_SHOWN = new Set(['updateAgent', 'deleteAgent', 'deleteAgents']);
+export const refusalToShow = (method, error) =>
+  REFUSAL_SHOWN.has(method) && error?.httpStatus === 403 && typeof error.message === 'string' && error.message.trim()
+    ? error.message.trim() : null;
+
+export function createGateway(config, onUnauthorized, onConnected, onStateChanged, onChannelEvent, onRefused) {
   const lifetime = new AbortController();
   const streams = new Set();
   let state = 'connecting';
@@ -146,6 +154,8 @@ export function createGateway(config, onUnauthorized, onConnected, onStateChange
         }
         catch (error) {
           const transportKind = call.signal.aborted ? undefined : classifyTransportKind(error);
+          const refusal = call.signal.aborted ? null : refusalToShow(frame.method, error);
+          if (refusal) { try { onRefused?.(refusal); } catch {} }
           send({ kind: 'reply', requestId: frame.requestId, outcome: { status: 'failed', failure: {
             code: call.signal.aborted ? 'cancelled' : error instanceof SyntaxError ? 'gateway-malformed-reply' : 'gateway-command-failed',
             message: error.message,

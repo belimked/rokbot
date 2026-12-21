@@ -769,3 +769,17 @@ test('real bridge.js + services.js + boot-data.js + model-bridge.mjs against liv
   assert.equal(revoked401.canConfigureModel, false);
   assert.deepEqual(redirects, ['/web/login?expired=1']);
 });
+
+test('gateway.js shows a rename or removal the Host refuses, and nothing else (same as the desktop)', async t => {
+  const { clientStage } = await stageClientDir(t);
+  const { refusalToShow } = await import(pathToFileURL(path.join(clientStage, 'gateway.js')).href);
+  const desktop = await import(pathToFileURL(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../mac/clients/desktop/gateway.mjs')).href);
+  for (const show of [refusalToShow, desktop.refusalToShow]) {
+    assert.equal(show('updateAgent', { httpStatus: 403, message: ' 系统助手的名字、岗位和职责是固定的，不能修改 ' }), '系统助手的名字、岗位和职责是固定的，不能修改');
+    assert.equal(show('deleteAgents', { httpStatus: 403, message: '系统助手不能删除' }), '系统助手不能删除');
+    assert.equal(show('deleteAgent', { httpStatus: 403, message: '系统助手不能删除' }), '系统助手不能删除');
+    assert.equal(show('deleteAgents', { httpStatus: 500, message: 'busy' }), null);
+    assert.equal(show('sendPrompt', { httpStatus: 403, message: '不能发' }), null);
+    assert.equal(show('updateAgent', { httpStatus: 403, message: '  ' }), null);
+  }
+});

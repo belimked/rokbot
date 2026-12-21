@@ -166,16 +166,20 @@ export function dutyLines(description) {
   return out;
 }
 
-/** The message that ends the period. */
+/**
+ * The message that ends the period. A blank line ends the list, or Markdown reads the closing lines
+ * as part of the last duty.
+ */
 export function learningSummary({ title, description, learned = 0 }) {
   const job = String(title ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
   const duties = dutyLines(description);
   const intro = job ? `学完了。我是${job}` : '学完了';
-  const lines = [duties.length ? `${intro}，我会做这些事：` : `${intro}。`];
-  duties.forEach((item, index) => lines.push(`${index + 1}. ${item}`));
-  if (learned > 0) lines.push(`从知识库记下了 ${learned} 条资料。`);
-  lines.push('有活直接交给我；哪里不对也直接告诉我。');
-  return lines.join('\n');
+  const head = [duties.length ? `${intro}，我会做这些事：` : `${intro}。`];
+  duties.forEach((item, index) => head.push(`${index + 1}. ${item}`));
+  const tail = [];
+  if (learned > 0) tail.push(`从知识库记下了 ${learned} 条资料。`);
+  tail.push('有活直接交给我；哪里不对也直接告诉我。');
+  return head.join('\n') + (duties.length ? '\n\n' : '\n') + tail.join('\n');
 }
 
 /** The hidden prompt of the one turn that takes the messages kept while learning. */

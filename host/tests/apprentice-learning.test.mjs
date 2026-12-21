@@ -55,7 +55,7 @@ test('the learning state: started once, messages kept on disk, handed over once 
 test('what the apprentice says when it is done, and the turn that takes the kept messages', () => {
   assert.deepEqual(dutyLines('职责：\n1. 跟进订单\n- 核对单据。\n- 核对单据\n\n'), ['跟进订单', '核对单据']);
   assert.equal(learningSummary({ title: '外贸跟单', description: '跟进订单\n核对单据', learned: 3 }),
-    '学完了。我是外贸跟单，我会做这些事：\n1. 跟进订单\n2. 核对单据\n从知识库记下了 3 条资料。\n有活直接交给我；哪里不对也直接告诉我。');
+    '学完了。我是外贸跟单，我会做这些事：\n1. 跟进订单\n2. 核对单据\n\n从知识库记下了 3 条资料。\n有活直接交给我；哪里不对也直接告诉我。');
   assert.equal(learningSummary({ title: '文员', description: '' }), '学完了。我是文员。\n有活直接交给我；哪里不对也直接告诉我。');
   assert.doesNotMatch(learningSummary({ title: '文员', description: 'a', learned: 0 }), /知识库/);
   const prompt = pendingPrompt([{ text: '做报价' }, { text: '', files: [{ path: '/data/a.png', name: 'a.png' }] }]);
@@ -178,7 +178,7 @@ test('learning a job: description lookup, duties written and saved, a knowledge-
   assert.deepEqual(run.calls.find(([method]) => method === 'updateAgent')[1], { id: 'bot-1', profile: { name: '小李', description: '跟进订单\n核对单据\n联系货代' } });
   assert.equal(run.visits[0].description, '跟进订单\n核对单据\n联系货代', 'the visit reads the new duties');
   assert.deepEqual(run.finished(), [{ action: 'rokbot.apprentice.finish', agentId: 'bot-1',
-    message: '学完了。我是外贸跟单，我会做这些事：\n1. 跟进订单\n2. 核对单据\n3. 联系货代\n从知识库记下了 2 条资料。\n有活直接交给我；哪里不对也直接告诉我。' }]);
+    message: '学完了。我是外贸跟单，我会做这些事：\n1. 跟进订单\n2. 核对单据\n3. 联系货代\n\n从知识库记下了 2 条资料。\n有活直接交给我；哪里不对也直接告诉我。' }]);
   assert.equal(run.apprentices.isLearning('bot-1'), true, 'known from the last list');
   await run.apprentices.items();
   assert.equal(run.apprentices.isLearning('bot-1'), false);
@@ -197,7 +197,7 @@ test('a failed step is left out, duties given at hiring are kept, and other acco
   await given.apprentices.run('bot-1', 0);
   assert.equal(given.drafts.length, 0);
   assert.equal(given.visits.length, 0);
-  assert.equal(given.finished()[0].message, '学完了。我是文员，我会做这些事：\n1. 整理文件\n有活直接交给我；哪里不对也直接告诉我。');
+  assert.equal(given.finished()[0].message, '学完了。我是文员，我会做这些事：\n1. 整理文件\n\n有活直接交给我；哪里不对也直接告诉我。');
 });
 
 test('learning ends within its limit, also after a restart', async () => {

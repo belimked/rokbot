@@ -237,3 +237,24 @@ test('a Host without the device status endpoint gets the original prompt to pair
   assert.notEqual(gw.getState(), 'disconnected');
   assert.equal(port.replies.find(f => f.requestId === 'legacy')?.outcome.failure.httpStatus, 401);
 });
+
+test('a rename or removal the Host refuses is shown once; the reply still goes back to the interface', async t => {
+  const shown = [];
+  const gw = createGateway(config, () => {}, null, null, null, text => shown.push(text));
+  t.after(() => gw.close());
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/api/updateAgent')) return Response.json({ error: '系统助手的名字、岗位和职责是固定的，不能修改' }, { status: 403 });
+    if (url.endsWith('/api/deleteAgents')) return Response.json({ error: '系统助手不能删除' }, { status: 403 });
+    if (url.endsWith('/api/sendPrompt')) return Response.json({ error: '不能发' }, { status: 403 });
+    return Response.json({ error: 'busy' }, { status: 500 });
+  });
+  const port = attach(gw);
+  port.send({ kind: 'request', requestId: 'rename', method: 'updateAgent', args: { id: 'a', profile: { name: 'x' } } });
+  port.send({ kind: 'request', requestId: 'remove', method: 'deleteAgents', args: { ids: ['a'] } });
+  port.send({ kind: 'request', requestId: 'other', method: 'sendPrompt', args: {} });
+  port.send({ kind: 'request', requestId: 'broken', method: 'deleteAgent', args: { id: 'b' } });
+  for (let i = 0; i < 6; i++) await turn();
+  assert.deepEqual(shown, ['系统助手的名字、岗位和职责是固定的，不能修改', '系统助手不能删除'], 'only refused renames and removals');
+  const failed = Object.fromEntries(port.replies.filter(f => f.kind === 'reply').map(f => [f.requestId, f.outcome.failure.httpStatus]));
+  assert.deepEqual(failed, { rename: 403, remove: 403, other: 403, broken: 500 });
+});

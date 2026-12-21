@@ -32,6 +32,7 @@ async function service(t, { enabled = true, users = USERS, fail = null } = {}) {
       return { agent: { id: args.agentId, name: args.recipe.profile.name }, imported: true };
     }
     if (method === 'deleteAgents') { for (const id of args.ids) { const at = agents.findIndex(agent => agent.id === id); if (at >= 0) agents.splice(at, 1); } return {}; }
+    if (method === 'updateAgent') return { id: args.id };
     throw new Error(`unexpected ${method}`);
   };
   const list = [...users];
@@ -110,6 +111,13 @@ test('the Host refuses deleting a system assistant and changing its name, title 
   assistants.guardRpc('deleteAgents', { ids: ['other-bot'] });
   assistants.guardRpc('updateAgent', { id: 'other-bot', profile: { name: 'x' } });
   assert.equal(changesSystemAssistantProfile({ notify: true }), false);
+  // Each refusal saves the fixed profile again after a moment (the interface already shows the
+  // new name or no Bot); calls that pass save nothing.
+  const restored = () => assistants.calls.filter(([method]) => method === 'updateAgent');
+  assert.equal(restored().length, 0, 'not before the refusal has been answered');
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.equal(restored().length, 6);
+  for (const [, args] of restored()) assert.deepEqual(args, { id, profile: { ...SYSTEM_ASSISTANT_PROFILE } });
 });
 
 test('the runtime guard refuses at the agent lifecycle, for every caller', async t => {
@@ -118,8 +126,11 @@ test('the runtime guard refuses at the agent lifecycle, for every caller', async
   await writeFile(join(dataDir, SYSTEM_ASSISTANT_FILE), JSON.stringify({ version: 1, users: { bob: { agentId: 'helper-1' } } }));
   assert.equal(isSystemAssistant('helper-1', dataDir), true);
   assert.equal(isSystemAssistant('other', dataDir), false);
-  const seen = [];
+  const seen = [], resent = [];
   class AgentLifecycle {
+    constructor() {
+      this.tm = { roster: { emitAgents: async () => { resent.push('all'); }, emitAgentUpdate: async id => { resent.push(id); } } };
+    }
     async deleteAgents(ids) { seen.push(['deleteAgents', ids]); return ids; }
     async deleteAgent(id) { return this.deleteAgents([id]); }
     async updateAgent(id, profile) { seen.push(['updateAgent', id, profile]); return { id }; }
@@ -132,9 +143,15 @@ test('the runtime guard refuses at the agent lifecycle, for every caller', async
   await assert.rejects(life.deleteAgents(['x', 'helper-1']), { message: '系统助手不能删除' });
   await assert.rejects(life.deleteAgent('helper-1'), { message: '系统助手不能删除' });
   await assert.rejects(life.updateAgent('helper-1', { description: '别的' }), /固定/);
+  // The interface already shows the new name or no Bot: each refusal sends the roster again.
+  assert.deepEqual(resent, ['all', 'all', 'helper-1']);
   await life.updateAgent('helper-1', { avatarShape: SYSTEM_ASSISTANT_PROFILE.avatarShape });
   await life.deleteAgents(['x']);
   assert.deepEqual(seen.map(item => item[0]), ['updateAgent', 'deleteAgents']);
+  assert.equal(resent.length, 3, 'nothing is sent again for a call that goes through');
+  // Sending the roster again cannot fail the refusal.
+  life.tm.roster.emitAgentUpdate = async () => { throw new Error('closed'); };
+  await assert.rejects(life.updateAgent('helper-1', { name: '改名' }), /固定/);
   // Taken off the map (the account's data is being cleared): the removal goes through.
   await writeFile(join(dataDir, SYSTEM_ASSISTANT_FILE), JSON.stringify({ version: 1, users: {} }) + ' ');
   await life.deleteAgent('helper-1');

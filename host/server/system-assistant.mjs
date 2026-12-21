@@ -22,6 +22,8 @@ import {
 } from './system-assistant-profile.mjs';
 
 export const SYSTEM_ASSISTANT_INTERVAL_MS = 10 * 60_000;
+// After the refusal has reached the interface, so the roster event is the last word.
+const RESTORE_DELAY_MS = 300;
 const AGENT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 /** The recipe every system assistant is made from: the fixed profile and nothing else. */
@@ -52,15 +54,32 @@ export class SystemAssistants {
   /**
    * Throws for a device or App Intent call that would delete a system assistant or change its
    * fixed profile. `input` is the call's JSON body.
+   *
+   * The interface renames or removes the Bot before the Host answers and keeps that when the call
+   * fails, so right after the refusal the fixed profile is saved again: the roster event that
+   * follows puts the true name (and a Bot taken off the list) back.
    */
   guardRpc(method, input) {
     const ids = this.ids();
     if (ids.size === 0) return;
+    const refuse = (agentIds, message) => {
+      const timer = setTimeout(() => void this.restore(agentIds), RESTORE_DELAY_MS);
+      timer.unref?.();
+      throw new HttpError(403, message);
+    };
     if (method === 'deleteAgents' && Array.isArray(input?.ids) && input.ids.some(id => ids.has(id)))
-      throw new HttpError(403, SYSTEM_ASSISTANT_DELETE_REFUSAL);
-    if (method === 'deleteAgent' && ids.has(input?.id)) throw new HttpError(403, SYSTEM_ASSISTANT_DELETE_REFUSAL);
+      refuse(input.ids.filter(id => ids.has(id)), SYSTEM_ASSISTANT_DELETE_REFUSAL);
+    if (method === 'deleteAgent' && ids.has(input?.id)) refuse([input.id], SYSTEM_ASSISTANT_DELETE_REFUSAL);
     if (method === 'updateAgent' && ids.has(input?.id) && changesSystemAssistantProfile(input?.profile))
-      throw new HttpError(403, SYSTEM_ASSISTANT_EDIT_REFUSAL);
+      refuse([input.id], SYSTEM_ASSISTANT_EDIT_REFUSAL);
+  }
+
+  /** Save the fixed profile again; the runtime lets an unchanged profile through and sends the roster. */
+  async restore(agentIds) {
+    for (const id of agentIds) {
+      await this.hostCall('updateAgent', { id, profile: { ...SYSTEM_ASSISTANT_PROFILE } })
+        .catch(error => this.log(`could not restore ${id}: ${error?.message ?? error}`));
+    }
   }
 
   /**

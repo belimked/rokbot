@@ -87,3 +87,31 @@ test('main.mjs opens it from the "apprentice" interface; the Web opens a tab dur
   assert.match(web, /function openFeedback\(address\) \{\n  const tab = window\.open\('', '_blank'\);\n  if \(tab\) tab\.opener = null;/);
   assert.match(web, /createUxBridge\(\{[^\n]*openFeedback \}\)/);
 });
+
+test('the app\'s request filter lets the feedback window\'s own session reach its help center, nothing else', async () => {
+  const fake = electron();
+  const own = {}, other = {};
+  fake.session.fromPartition = name => { fake.partitions.push(name); return Object.assign(own, {
+    setPermissionRequestHandler: () => {}, setPermissionCheckHandler: () => {} }); };
+  const feedback = createFeedbackWindow(fake);
+  assert.equal(feedback.allows(own, 'https://help.example.com/w/'), false, 'nothing before it opens');
+  await feedback.open('https://help.example.com/w/?t=abc.def');
+  assert.equal(feedback.allows(own, 'https://help.example.com/w/?t=abc.def'), true);
+  assert.equal(feedback.allows(own, 'https://help.example.com/api/w/events?since=0'), true);
+  assert.equal(feedback.allows(own, 'data:image/png;base64,AA=='), true);
+  assert.equal(feedback.allows(own, 'https://help.example.com:8443/w/'), false, 'another port is another site');
+  assert.equal(feedback.allows(own, 'https://evil.example.net/'), false);
+  assert.equal(feedback.allows(other, 'https://help.example.com/w/'), false, 'the app\'s own sessions stay on the Host');
+  assert.equal(feedback.allows(own, 'not a url'), false);
+});
+
+test('main.mjs asks the feedback window before cancelling a request, and shows refusals', () => {
+  const main = fs.readFileSync(path.join(DESKTOP, 'main.mjs'), 'utf8');
+  // Every session gets the filter (session-created), the feedback window's too: without this the
+  // window stays blank.
+  assert.match(main, /restrict\(session\.defaultSession\); app\.on\('session-created', restrict\);/);
+  assert.match(main, /callback\(\{ cancel: !\(isAsset \|\| \(expected && hostOrigin === expected\) \|\| feedbackWindow\.allows\(target, details\.url\)\) \}\);/);
+  assert.match(main, /createGateway\(activeConfig, unauthorized, reportFocus, reportConnection, \(channel, payload\) => \{[\s\S]*?\}, showRefusal\);/);
+  const web = fs.readFileSync(path.join(DESKTOP, '../../../web/client/bridge.js'), 'utf8');
+  assert.match(web, /onRefused: text => showRefusal\(text\),/);
+});
