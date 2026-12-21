@@ -142,13 +142,15 @@ test('an apprentice that is learning passes in its groups', async () => {
 });
 
 /** The Host service's steps over fakes of the runtime, the job descriptions and regular learning. */
-function service({ agent = { id: 'bot-1', title: '外贸跟单', description: '' }, items = { 'bot-1': { state: 'learning', startedAt: 0 } },
+function service({ agent = { id: 'bot-1', name: '小李', title: '外贸跟单', description: '' }, items = { 'bot-1': { state: 'learning', startedAt: 0 } },
   jobs = { available: () => true, find: async () => ({ status: 'found', pages: [{ title: 'p', text: '负责订单' }] }) },
   learning = {}, now = () => 1000, limitMs = 60_000 } = {}) {
   const calls = [];
   const hostCall = async (method, args) => {
     calls.push([method, args]);
     if (method === 'listAgents') return [agent];
+    // Like the Host: a profile change without the name is refused.
+    if (method === 'updateAgent' && typeof args?.profile?.name !== 'string') throw new Error('updateAgent: args.profile.name: must be string, got undefined');
     if (method === 'localApplicationRpc' && args.action === 'rokbot.apprentice.list') return { items };
     if (method === 'localApplicationRpc' && args.action === 'rokbot.apprentice.finish') { items[args.agentId] = { state: 'done', startedAt: 0 }; return { ok: true }; }
     return { ok: true };
@@ -173,7 +175,7 @@ test('learning a job: description lookup, duties written and saved, a knowledge-
   await run.apprentices.running.get('bot-1');
   assert.equal(asked, 2, 'a search still running is asked for again');
   assert.deepEqual(run.drafts[0].pages, [{ title: 'p', text: '负责订单' }], 'the duties are written from what was found');
-  assert.deepEqual(run.calls.find(([method]) => method === 'updateAgent')[1], { id: 'bot-1', profile: { description: '跟进订单\n核对单据\n联系货代' } });
+  assert.deepEqual(run.calls.find(([method]) => method === 'updateAgent')[1], { id: 'bot-1', profile: { name: '小李', description: '跟进订单\n核对单据\n联系货代' } });
   assert.equal(run.visits[0].description, '跟进订单\n核对单据\n联系货代', 'the visit reads the new duties');
   assert.deepEqual(run.finished(), [{ action: 'rokbot.apprentice.finish', agentId: 'bot-1',
     message: '学完了。我是外贸跟单，我会做这些事：\n1. 跟进订单\n2. 核对单据\n3. 联系货代\n从知识库记下了 2 条资料。\n有活直接交给我；哪里不对也直接告诉我。' }]);

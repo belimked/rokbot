@@ -119,7 +119,8 @@ export class ApprenticeLearning {
       const duties = await step('duties', signal => this.learning.draftDuties({ ...agent, title }, pages, { signal }));
       if (duties !== FAILED && duties?.length) {
         const text = duties.join('\n');
-        const saved = await step('saving the duties', () => this.hostCall('updateAgent', { id: agentId, profile: { description: text } }));
+        // The Host's updateAgent wants the name with every profile change; the title stays as it is.
+        const saved = await step('saving the duties', () => this.hostCall('updateAgent', { id: agentId, profile: { name: String(agent.name ?? ''), description: text } }));
         if (saved !== FAILED) description = text;
       }
     }
