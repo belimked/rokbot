@@ -274,3 +274,12 @@ test('"What I can do": the duties as at most eight plain lines', () => {
   assert.equal([...long].length, 80);
   assert.ok(long.endsWith('…'));
 });
+
+test('the Host desktop switch hides the computer entry of the Bot page, display only', () => {
+  assert.equal(ux.normalizeInterface({ desktop: false }).desktop, false);
+  for (const raw of [null, {}, { desktop: true }, { desktop: 'no' }]) assert.equal('desktop' in ux.normalizeInterface(raw), false);
+  const source = fs.readFileSync(path.join(DESKTOP, 'apprentice-ux.cjs'), 'utf8');
+  assert.match(source, /setAttr\(rootEl, 'data-rokbot-ux-desktop', iface\.desktop === false \? '0' : null\)/);
+  const profile = fs.readFileSync(path.join(DESKTOP, 'bot-profile.cjs'), 'utf8');
+  assert.match(profile, /html\[data-rokbot-ux-desktop="0"\] \.\$\{ROOT_CLASS\} \[data-bot-action="computer"\] \{ display: none !important; \}/);
+});

@@ -41,10 +41,11 @@ services:
       ROKBOT_TTS_VOICE: ${ROKBOT_TTS_VOICE:-}
       ROKBOT_TTS_FORMAT: ${ROKBOT_TTS_FORMAT:-}
       ROKBOT_UPDATE_DIR: ${ROKBOT_UPDATE_DIR:-/data/updates}
-      # Desktop of the box: ROKBOT_REMOTE_BOX_DESKTOP=0 hides the computer tools. Idle fork desktops
+      # Desktop of the box: off by default (the Bot gets no screen tools and the clients no computer view);
+      # ROKBOT_REMOTE_BOX_DESKTOP=1 in .env turns it on. Idle fork desktops
       # are parked (Chrome profile kept) after ROKBOT_DESKTOP_IDLE_MINUTES (30), or after
       # ROKBOT_DESKTOP_PRESSURE_IDLE_MINUTES (5) under memory pressure; ROKBOT_DESKTOP_IDLE_PARK=0 turns it off.
-      ROKBOT_REMOTE_BOX_DESKTOP: ${ROKBOT_REMOTE_BOX_DESKTOP:-}
+      ROKBOT_REMOTE_BOX_DESKTOP: ${ROKBOT_REMOTE_BOX_DESKTOP:-0}
       ROKBOT_DESKTOP_IDLE_PARK: ${ROKBOT_DESKTOP_IDLE_PARK:-}
       ROKBOT_DESKTOP_IDLE_MINUTES: ${ROKBOT_DESKTOP_IDLE_MINUTES:-}
       ROKBOT_DESKTOP_PRESSURE_IDLE_MINUTES: ${ROKBOT_DESKTOP_PRESSURE_IDLE_MINUTES:-}

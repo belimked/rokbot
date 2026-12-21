@@ -61,6 +61,8 @@ python3 deploy.py setup-key  # 读取一次性初始化密钥
 
 ## 4. Bot 的电脑（VNC）
 
+**默认关闭**：三个 compose 文件都把 `ROKBOT_REMOTE_BOX_DESKTOP` 默认成 `0`。Bot 仍能在 `box` 里用终端和文件，但没有截屏、点按等屏幕工具；Host 把所有账号当作「虚拟电脑权限已关闭」处理，客户端的「电脑」入口隐藏，管理页的权限开关显示为关闭。要打开，在 `.env` 里写 `ROKBOT_REMOTE_BOX_DESKTOP=1` 并重建 Host（`python3 deploy.py update`）。下面的说明只在打开后适用。
+
 「Bot 的电脑」的实时画面由 Host 转发到 `box` 容器里的 noVNC。`box` 里有两个 noVNC 实例，**只能指向第二个**：
 
 | 端口 | 是什么 | 能否切换显示 |

@@ -4,7 +4,7 @@
 
 ## Bot 的电脑与实时接管
 
-- Host 自带一台 Linux 桌面执行容器（`box`）。Bot 在里面用浏览器、终端和文件完成任务，主目录和工作区保存在单独的数据卷里。
+- Host 自带一台 Linux 桌面执行容器（`box`）。Bot 在里面用终端和文件完成任务，主目录和工作区保存在单独的数据卷里。Bot 的桌面（浏览器等图形界面、客户端里的「电脑」画面）默认关闭，`.env` 里 `ROKBOT_REMOTE_BOX_DESKTOP=1` 打开。
 - 客户端可以打开 Bot 电脑的实时 VNC 画面，直接用鼠标、键盘或触摸接管操作。
 - Bot 也可以通过 Host 操作你自己的电脑：Mac 支持命令和图形界面控制，Windows 支持本机命令。由客户端主动连接 Host，电脑不需要开放端口。
 - 读取文件、列目录和复制到 Bot 的电脑不限于某个目录，只有一份固定的敏感路径清单不能读（SSH/GPG 密钥、云服务和 GitHub 命令行凭据、钥匙串、浏览器密码与 Cookie、`auth.json`、`credentials.json`、`secrets.json`、`model.env`、`setup-key`、`android-signing.json` 等凭据文件，以及 RokBot 自己的数据目录；经符号链接指过去也不行）。写入、删除和复制到你电脑上的文件仍先经审批或自动审核；从 Bot 的电脑复制过来的文件保存在 RokBot 的本机工作区。

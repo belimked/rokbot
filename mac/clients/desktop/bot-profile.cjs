@@ -1435,6 +1435,8 @@ html.light .${ROOT_CLASS} {
 .${ROOT_CLASS} [data-bot-simple][hidden],
 .${ROOT_CLASS} [data-bot-duties][hidden],
 .${ROOT_CLASS} [data-bot-missing][hidden] { display: none !important; }
+/* The Host's desktop is off (apprentice-ux.cjs reads it from the interface switches): no computer to open. */
+html[data-rokbot-ux-desktop="0"] .${ROOT_CLASS} [data-bot-action="computer"] { display: none !important; }
 .${ROOT_CLASS}__tag { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 11px; background: color-mix(in srgb, currentColor 7%, transparent); font-size: 12px; line-height: 16px; opacity: 0.8; }
 .${ROOT_CLASS}__duties { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 12px 14px 12px 30px; border-radius: 12px; background: color-mix(in srgb, currentColor 4%, transparent); font-size: 13px; line-height: 20px; }
 .${ROOT_CLASS}__duties li { overflow-wrap: anywhere; }

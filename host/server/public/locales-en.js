@@ -1502,6 +1502,7 @@ export default {
   "功能权限": "Feature permissions",
   "管理员账号默认拥有全部功能权限，无需单独限制。": "Administrator accounts always have full permissions and cannot be restricted.",
   "允许连接虚拟电脑（查看与接管屏幕）": "Allow virtual computer access (view and control screen)",
+  "本机已关闭 Bot 桌面（ROKBOT_REMOTE_BOX_DESKTOP=0），所有账号都看不到电脑画面。在 .env 里设为 1 并重建 Host 才能打开。": "The Bot desktop is off on this Host (ROKBOT_REMOTE_BOX_DESKTOP=0), so no account sees a computer screen. Set it to 1 in .env and rebuild the Host to turn it on.",
   "允许创建与复制 Bot / 群聊": "Allow creating and duplicating Bots / group chats",
   "Bot 数量上限（留空不限制）": "Max Bots (leave blank for unlimited)",
   "不限制": "Unlimited",

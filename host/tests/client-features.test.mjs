@@ -136,3 +136,15 @@ test('the full profile page: off by default, saved when sent, kept when an older
   assert.equal(features.interface().show.fullProfile, true);
   assert.equal(features.interface().show.groups, true);
 });
+
+test('with the Host desktop off the interface says so, and only then', async t => {
+  const { remoteDesktopOn } = await import('../server/index.mjs');
+  assert.equal(remoteDesktopOn({}), true, 'unset: the runtime keeps its own default');
+  assert.equal(remoteDesktopOn({ ROKBOT_REMOTE_BOX_DESKTOP: '1' }), true);
+  for (const value of ['0', 'false', 'OFF', ' no ']) assert.equal(remoteDesktopOn({ ROKBOT_REMOTE_BOX_DESKTOP: value }), false, value);
+  const on = await service(t);
+  assert.equal('desktop' in (await on.listFor('u1')).interface, false);
+  const off = await service(t, { desktop: () => false });
+  assert.equal((await off.listFor('u1')).interface.desktop, false);
+  assert.equal('desktop' in off.overview().interface, false, 'the administrator form keeps its own switches');
+});

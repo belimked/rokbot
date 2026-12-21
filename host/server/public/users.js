@@ -140,6 +140,7 @@ export function createUsersPage({ api, toast, busy, refresh }) {
         <h3 class="section-title">功能权限</h3>
         <p id="user-policy-admin-hint" class="hint" hidden>管理员账号默认拥有全部功能权限，无需单独限制。</p>
         <label class="check"><input name="virtualComputer" type="checkbox" checked /><span>允许连接虚拟电脑（查看与接管屏幕）</span></label>
+        <p id="user-policy-desktop-off" class="hint" hidden>本机已关闭 Bot 桌面（ROKBOT_REMOTE_BOX_DESKTOP=0），所有账号都看不到电脑画面。在 .env 里设为 1 并重建 Host 才能打开。</p>
         <label class="check"><input name="createBots" type="checkbox" checked /><span>允许创建与复制 Bot / 群聊</span></label>
         <label class="field">Bot 数量上限（留空不限制）<input name="maxBots" type="number" min="1" max="200" placeholder="不限制" /></label>
         <label class="check"><input name="automations" type="checkbox" checked /><span>允许创建与管理例行任务</span></label>
@@ -164,7 +165,7 @@ export function createUsersPage({ api, toast, busy, refresh }) {
     allowedProfilesList = $('#user-policy-allowed-profiles'), policyAdminHint = $('#user-policy-admin-hint');
   let users = [], invites = [], currentUser = null, loaded = false, editingUser = null,
     hostBoxImage = '', boxRuntime = null, tenantBox = null, boxSummary = null,
-    modelProfiles = [], defaultModelProfileId = null;
+    modelProfiles = [], defaultModelProfileId = null, desktopOn = true;
 
   const effortLabels = { default: '默认', none: '无', minimal: '极低', low: '轻度', medium: '中度', high: '高度', xhigh: '超高', max: '最高' };
 
@@ -535,7 +536,8 @@ export function createUsersPage({ api, toast, busy, refresh }) {
           }
         : {
             allowModelSwitch: Boolean(policyForm.elements.allowModelSwitch.checked),
-            virtualComputer: Boolean(policyForm.elements.virtualComputer.checked),
+            // With the Host's desktop off the box is shown off; the account's own choice is kept.
+            virtualComputer: desktopOn ? Boolean(policyForm.elements.virtualComputer.checked) : editingUser?.policy?.permissions?.virtualComputer !== false,
             createBots: Boolean(policyForm.elements.createBots.checked),
             maxBots,
             automations: Boolean(policyForm.elements.automations.checked),
@@ -606,6 +608,10 @@ export function createUsersPage({ api, toast, busy, refresh }) {
     for (const input of [allowModelSwitchEl, virtualComputerEl, createBotsEl, maxBotsEl, automationsEl, voiceEl, sharingEl]) {
       input.disabled = isAdminUser;
     }
+    // The Host's desktop is off: the switch would change nothing, so it shows as off and says why.
+    const desktopOffHint = $('#user-policy-desktop-off');
+    if (desktopOffHint) desktopOffHint.hidden = desktopOn;
+    if (!desktopOn) { virtualComputerEl.checked = false; virtualComputerEl.disabled = true; }
 
     policyDialog.showModal();
   }
@@ -973,6 +979,7 @@ export function createUsersPage({ api, toast, busy, refresh }) {
       boxSummary = res.boxSummary ?? null;
       modelProfiles = res.modelProfiles ?? [];
       defaultModelProfileId = res.defaultModelProfileId ?? null;
+      desktopOn = res.desktop !== false;
       loaded = true;
       render();
     } catch (error) {

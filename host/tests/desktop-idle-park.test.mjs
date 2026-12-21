@@ -138,16 +138,24 @@ test('host.mjs runs the Host as in-box, the condition the shipped loop is create
 });
 
 for (const file of ['compose.yaml', 'compose.host.yaml']) {
-  test(`${file} passes the desktop settings of the .env to the Host, empty by default`, async () => {
+  test(`${file} passes the desktop settings of the .env to the Host; the desktop is off unless the .env turns it on`, async () => {
     const compose = await readFile(join(HOST_DIR, 'release', file), 'utf8');
     const host = compose.split(/\n  box:\n/)[0];
-    for (const name of ['ROKBOT_REMOTE_BOX_DESKTOP', 'ROKBOT_DESKTOP_IDLE_PARK', 'ROKBOT_DESKTOP_IDLE_MINUTES',
+    // Off by default on every Host; ROKBOT_REMOTE_BOX_DESKTOP=1 in the .env turns it back on.
+    assert.ok(host.includes('      ROKBOT_REMOTE_BOX_DESKTOP: ${ROKBOT_REMOTE_BOX_DESKTOP:-0}\n'), `${file}: desktop default`);
+    for (const name of ['ROKBOT_DESKTOP_IDLE_PARK', 'ROKBOT_DESKTOP_IDLE_MINUTES',
       'ROKBOT_DESKTOP_PRESSURE_IDLE_MINUTES', 'ROKBOT_DESKTOP_PRESSURE_AVAILABLE_PERCENT', 'ROKBOT_DESKTOP_PRESSURE_PSI',
       'ROKBOT_DESKTOP_MAX_PARKS_PER_TICK']) {
       assert.ok(host.includes(`      ${name}: \${${name}:-}\n`), `${file}: ${name}`);
     }
   });
 }
+
+// The ready-image deployment keeps the same default.
+test('docker-compose.images.yml turns the desktop off unless the .env turns it on', async () => {
+  const compose = await readFile(join(HOST_DIR, 'release', 'docker-compose.images.yml'), 'utf8');
+  assert.ok(compose.split(/\n  box:\n/)[0].includes('      ROKBOT_REMOTE_BOX_DESKTOP: ${ROKBOT_REMOTE_BOX_DESKTOP:-0}\n'));
+});
 
 // The shipped decision and loop, cut out of the pinned host-library.cjs (they are not exported).
 const seed = process.env.ROKBOT_TEST_HOST_SEED || process.env.PROKBOT_TEST_HOST_SEED;

@@ -91,10 +91,11 @@ function featureSettings(raw, users = null) {
 }
 
 export class ClientFeatures {
-  constructor({ dataDir, users, features = CLIENT_FEATURES, read = path => readFile(new URL(path, FILES), 'utf8') }) {
+  constructor({ dataDir, users, features = CLIENT_FEATURES, read = path => readFile(new URL(path, FILES), 'utf8'), desktop = () => true }) {
     this.features = features;
     this.users = users;
     this.read = read;
+    this.desktop = desktop;
     this.store = new JsonStore(join(dataDir, 'client-features.json'), { version: 1, settings: {}, answers: {} });
     this.code = new Map();
   }
@@ -138,7 +139,8 @@ export class ClientFeatures {
         enabled: answer === null || (answer.enabled && answer.consent < feature.consent) ? null : answer.enabled,
         renew: Boolean(answer?.enabled && answer.consent < feature.consent) });
     }
-    return { features: list, interface: this.interface() };
+    // `desktop: false`: the Host's desktop is off, so the clients hide the Bot's computer entry.
+    return { features: list, interface: { ...this.interface(), ...(this.desktop() === false ? { desktop: false } : {}) } };
   }
 
   interface() { return interfaceSettings(this.store.value.interface); }

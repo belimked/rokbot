@@ -42,7 +42,9 @@
     const text = {};
     const entries = value.text && typeof value.text === 'object' && !Array.isArray(value.text) ? Object.entries(value.text) : [];
     for (const [key, item] of entries.slice(0, TEXT_LIMIT)) if (TEXT_KEY.test(key) && line(item, TEXT_LENGTH)) text[key] = line(item, TEXT_LENGTH);
-    return { version: 1, show, jobs: jobs.length ? jobs : [...INTERFACE_DEFAULTS.jobs], contact: line(value.contact, CONTACT_LENGTH), text };
+    return { version: 1, show, jobs: jobs.length ? jobs : [...INTERFACE_DEFAULTS.jobs], contact: line(value.contact, CONTACT_LENGTH), text,
+      // The Host's desktop is off: bot-profile.cjs hides the computer entry (display only).
+      ...(value.desktop === false ? { desktop: false } : {}) };
   }
 
   // ---- wording ----------------------------------------------------------------------------------
@@ -1020,6 +1022,7 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
       // Read by bot-profile.cjs (which page) and the office (whether its figures show); display only.
       setAttr(rootEl, 'data-rokbot-ux-admin', account?.admin === true ? '1' : '0');
       setAttr(rootEl, 'data-rokbot-ux-profile', fullProfile(iface, account) ? 'full' : 'simple');
+      setAttr(rootEl, 'data-rokbot-ux-desktop', iface.desktop === false ? '0' : null);
     }
 
     function syncPlus() {
@@ -1627,7 +1630,7 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
         syncHeading(doc.querySelector('.sand-settings-layout'), false);
         for (const node of doc.querySelectorAll('.rokbot-ux-dot, .rokbot-ux-badge, .rokbot-ux-preview, .rokbot-ux-room, .rokbot-ux-down, .rokbot-ux-learning, .rokbot-ux-empty, .rokbot-ux-cost-line, .rokbot-ux-settings-card, .rokbot-ux-menu-version')) node.remove();
         for (const name of ['data-rokbot-ux-hidden', 'data-rokbot-ux-keep', 'data-rokbot-ux-account-menu']) for (const node of doc.querySelectorAll(`[${name}]`)) node.removeAttribute(name);
-        for (const name of ['data-rokbot-ux-settings', 'data-rokbot-ux-admin', 'data-rokbot-ux-profile']) doc.documentElement?.removeAttribute?.(name);
+        for (const name of ['data-rokbot-ux-settings', 'data-rokbot-ux-admin', 'data-rokbot-ux-profile', 'data-rokbot-ux-desktop']) doc.documentElement?.removeAttribute?.(name);
       },
     };
   }

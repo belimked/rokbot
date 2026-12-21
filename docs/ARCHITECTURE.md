@@ -145,6 +145,8 @@ Bot 做有风险的操作前，原版会问官方分类服务。这里改用你�
 
 直接使用官方 Linux 桌面镜像，Host 通过带认证的连接操作它，可以和 Host 同机，也可以放到另一台。让 Agent 操作你的电脑时，客户端主动连到 Host，你的电脑不需要开放端口。
 
+Bot 的桌面（截屏、点按等屏幕工具和客户端的「电脑」画面）默认关闭：compose 把 `ROKBOT_REMOTE_BOX_DESKTOP` 默认成 `0`，运行时不给 Bot 屏幕工具，Host 把所有账号当作虚拟电脑权限已关闭（`virtualComputer: false`，过滤 `forever-box` 事件、拒绝 VNC 票据），`/local/features` 的 `interface.desktop: false` 让客户端隐藏「电脑」入口。`.env` 设为 `1` 恢复。终端和文件不受影响。
+
 <a id="mac-client"></a><a id="windows-client"></a><a id="mac-客户端"></a><a id="windows-客户端本版本新增"></a>
 ### 桌面客户端（Mac 与 Windows）
 

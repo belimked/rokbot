@@ -179,6 +179,13 @@ const localPreferenceRpcPaths = new Set([
   "/aiserver.v1.BackgroundComposerService/GetBackgroundComposerUserSettings",
 ]);
 const VIRTUAL_COMPUTER_RPCS = new Set(["getForeverBoxStatus", "ensureForeverBox", "handBackForeverBox"]);
+/**
+ * Whether the box's desktop is on, read the way the runtime reads it (remoteBoxDesktopOptions):
+ * 0, false, off or no turn it off. The release compose files default it to 0.
+ */
+export function remoteDesktopOn(env = process.env) {
+  return !['0', 'false', 'off', 'no'].includes(String(env.ROKBOT_REMOTE_BOX_DESKTOP ?? '').trim().toLowerCase());
+}
 const BOT_CREATE_RPCS = new Set(["createAgent", "createGroup", "duplicateAgent", "createAgentFromTemplate"]);
 const AUTOMATION_RPCS = new Set([
   "createAgentAutomation",
@@ -687,10 +694,13 @@ export async function createSelfHostServer(options = {}) {
   const connections = new DeviceConnections();
   federation.onRoleChange = () => connections.close();
   function userPermissionsFor(found) {
+    // The Host's desktop is off (ROKBOT_REMOTE_BOX_DESKTOP=0, the release default): nobody has a
+    // screen to look at, so every account answers as one whose computer permission is off.
+    const desktop = remoteDesktopOn() ? {} : { virtualComputer: false };
     if (found?.role === "admin") {
-      return { ...DEFAULT_USER_PERMISSIONS, allowModelSwitch: true };
+      return { ...DEFAULT_USER_PERMISSIONS, allowModelSwitch: true, ...desktop };
     }
-    return tenants.policyForUser(found?.userId ?? PRIMARY_USER_ID).permissions;
+    return { ...tenants.policyForUser(found?.userId ?? PRIMARY_USER_ID).permissions, ...desktop };
   }
   function revokeUserVncTickets(targetId) {
     for (const dev of auth.devices({ userId: targetId })) {
@@ -761,7 +771,7 @@ export async function createSelfHostServer(options = {}) {
     ...options.learningOptions,
   }).load();
   learning.start();
-  const clientFeatures = await new ClientFeatures({ dataDir,
+  const clientFeatures = await new ClientFeatures({ dataDir, desktop: remoteDesktopOn,
     users: () => auth.users().map((user) => ({ id: user.id, name: user.displayName || user.username || user.id })) }).load();
   const jobDescriptions = await new JobDescriptions({ dataDir, connectors, applications, ...options.jobDescriptionOptions }).load();
   jobDescriptions.start();
@@ -1360,6 +1370,7 @@ export async function createSelfHostServer(options = {}) {
           boxRuntime: await tenantBoxes.probeAvailability(),
           modelProfiles: publicRouting.profiles,
           defaultModelProfileId: currentModels.routing?.defaultRoute?.profileId ?? null,
+          desktop: remoteDesktopOn(),
         });
       }
       if (method === "POST") {

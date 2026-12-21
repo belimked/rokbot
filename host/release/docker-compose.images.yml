@@ -73,6 +73,8 @@ services:
       ROKBOT_TTS_FORMAT: ${ROKBOT_TTS_FORMAT:-}
       ROKBOT_UPDATE_DIR: ${ROKBOT_UPDATE_DIR:-/data/updates}
       ROKBOT_UPDATE_UPSTREAM_ORIGIN: ${ROKBOT_UPDATE_UPSTREAM_ORIGIN:-}
+      # Desktop of the box: off by default; ROKBOT_REMOTE_BOX_DESKTOP=1 in .env turns it on.
+      ROKBOT_REMOTE_BOX_DESKTOP: ${ROKBOT_REMOTE_BOX_DESKTOP:-0}
       SAND_BOX_MAX_WINDOWS: ${SAND_BOX_MAX_WINDOWS:-100}
       TZ: ${TZ:-Asia/Singapore}
     volumes:

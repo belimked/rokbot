@@ -80,7 +80,7 @@ python3 host/deploy.py status < /dev/null
 
 AI 可以用 `python3 host/deploy.py admin help` 查看同一套管理操作。管理员密码和模型 Key 通过 `ROKBOT_ADMIN_PASSWORD`、`MODEL_API_KEY` 环境变量传入，不放进命令参数；不要打印环境变量。`admin session` 查初始化，`admin status` 查核心是否连接，`admin model-set --test-only` 可用指定的格式、地址和模型测试而不保存。
 
-**交付验收**：客户端发一句问题，再追问上一轮；让 Bot 在自己的执行桌面运行 `uname -m` 并读回结果，再打开桌面画面。三个结果分别证明对话、上下文、执行桌面，而不是只证明管理页可打开。在 ARM 同机模式，桌面应返回 `x86_64`，Host 的 `doctor` 应报告 `linux/arm64`。交付只记录地址、代码版本、模式、备份位置、通过和未通过的项目，不记录密钥。
+**交付验收**：客户端发一句问题，再追问上一轮；让 Bot 在自己的执行桌面运行 `uname -m` 并读回结果。三个结果分别证明对话、上下文、执行桌面，而不是只证明管理页可打开。Bot 的桌面画面默认关闭（`ROKBOT_REMOTE_BOX_DESKTOP=0`）；用户要求打开时，在 `.env` 设为 `1`、重建 Host，再验证能打开桌面画面。在 ARM 同机模式，桌面应返回 `x86_64`，Host 的 `doctor` 应报告 `linux/arm64`。交付只记录地址、代码版本、模式、备份位置、通过和未通过的项目，不记录密钥。
 
 <a id="附录-a日常运维"></a>
 ## 日常运维
@@ -117,6 +117,7 @@ AI 可以用 `python3 host/deploy.py admin help` 查看同一套管理操作。�
 | 管理页通、聊天不通 | 看 `logs` 和管理页模型测试；独立部署检查执行节点连接。`healthy` 不是模型验收 |
 | 聊天通、桌面不通或很慢 | `status` 查 box；独立模式查第二台机器。ARM 模拟很慢时优先分开部署 |
 | 桌面能打开但始终是空桌面（Bot 明明在操作） | `ROKBOT_VNC_URL` 指到了 `http://box:6080`：6080 是镜像固定的 :1 桌面、忽略 `token` 参数。改回 `http://box:6081`（按 token 选显示，`?token=2` → `localhost:5902`）后重建 Host |
+| 客户端没有「电脑」入口、Bot 说不能操作浏览器 | Bot 的桌面默认关闭。在 `.env` 写 `ROKBOT_REMOTE_BOX_DESKTOP=1` 后重建 Host |
 | 地址不一致 / 配对失败 | 对照 `.env` 和客户端地址；检查反向代理与 WebSocket；重发配对码。遇 429 等一分钟 |
 
 客户端特有问题见上表对应平台说明。报告错误时附系统架构、代码版本、步骤和脱敏日志，不附密码、配对码或备份。
