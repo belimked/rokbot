@@ -143,15 +143,21 @@ test('the runtime guard refuses at the agent lifecycle, for every caller', async
   await assert.rejects(life.deleteAgents(['x', 'helper-1']), { message: '系统助手不能删除' });
   await assert.rejects(life.deleteAgent('helper-1'), { message: '系统助手不能删除' });
   await assert.rejects(life.updateAgent('helper-1', { description: '别的' }), /固定/);
-  // The interface already shows the new name or no Bot: each refusal sends the roster again.
-  assert.deepEqual(resent, ['all', 'all', 'helper-1']);
+  // The interface already shows the new name or no Bot, and the roster does not send an unchanged
+  // row again: each refusal sends the whole roster.
+  assert.deepEqual(resent, ['all', 'all', 'all']);
+  // A change that goes through (the server saving the fixed profile again) sends it too.
   await life.updateAgent('helper-1', { avatarShape: SYSTEM_ASSISTANT_PROFILE.avatarShape });
+  assert.equal(resent.length, 4);
   await life.deleteAgents(['x']);
-  assert.deepEqual(seen.map(item => item[0]), ['updateAgent', 'deleteAgents']);
-  assert.equal(resent.length, 3, 'nothing is sent again for a call that goes through');
-  // Sending the roster again cannot fail the refusal.
-  life.tm.roster.emitAgentUpdate = async () => { throw new Error('closed'); };
+  await life.updateAgent('other', { name: '别的' });
+  assert.deepEqual(seen.map(item => item[0]), ['updateAgent', 'deleteAgents', 'updateAgent']);
+  assert.equal(resent.length, 4, 'other Bots are left to the roster');
+  // Sending the roster cannot fail or hold up the refusal.
+  life.tm.roster.emitAgents = () => { throw new Error('closed'); };
   await assert.rejects(life.updateAgent('helper-1', { name: '改名' }), /固定/);
+  life.tm.roster.emitAgents = () => new Promise(() => {});
+  await assert.rejects(life.deleteAgent('helper-1'), { message: '系统助手不能删除' });
   // Taken off the map (the account's data is being cleared): the removal goes through.
   await writeFile(join(dataDir, SYSTEM_ASSISTANT_FILE), JSON.stringify({ version: 1, users: {} }) + ' ');
   await life.deleteAgent('helper-1');

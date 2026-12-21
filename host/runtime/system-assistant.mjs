@@ -52,38 +52,43 @@ export function systemAssistantDirectiveFor(agentId, dataDir) {
 /**
  * Refuse deleting a system assistant and changing its fixed profile at the core's agent lifecycle.
  * The interface renames and removes a Bot before the Host answers and keeps that when the call
- * fails, so a refusal first sends the roster again (the true name, the Bot still there).
+ * fails. The roster sends a Bot's row again only when it changed ("unchanged" otherwise), and a
+ * refused change leaves it unchanged, so the whole roster goes out (new stamp, the true name, the
+ * Bot still there): on a refusal, and after any change of a system assistant that goes through
+ * (the server saves the fixed profile again after refusing a device call).
  */
 export function installSystemAssistantGuard(AgentLifecycle, { isProtected = id => isSystemAssistant(id) } = {}) {
   const proto = AgentLifecycle?.prototype;
   if (!proto || proto.__rokbotSystemAssistantGuard) return false;
   // Markers other patches left on the methods (__rokbotRunnerEvict) stay, so they do not wrap twice.
   const keep = (wrapper, original) => Object.assign(wrapper, original);
-  const refuse = async (resend, message) => {
-    try { await resend(); } catch {}
-    throw new Error(message);
+  // Not awaited: the roster waits for running tasks before it sends.
+  const resendRoster = life => {
+    try { Promise.resolve(life.tm?.roster?.emitAgents?.()).catch(() => {}); } catch {}
   };
+  const refuse = (life, message) => { resendRoster(life); throw new Error(message); };
   if (typeof proto.deleteAgents === 'function') {
     const original = proto.deleteAgents;
     proto.deleteAgents = keep(async function deleteAgents(agentIds, ...rest) {
-      if (Array.isArray(agentIds) && agentIds.some(id => isProtected(id)))
-        return refuse(() => this.tm?.roster?.emitAgents?.(), SYSTEM_ASSISTANT_DELETE_REFUSAL);
+      if (Array.isArray(agentIds) && agentIds.some(id => isProtected(id))) refuse(this, SYSTEM_ASSISTANT_DELETE_REFUSAL);
       return original.call(this, agentIds, ...rest);
     }, original);
   }
   if (typeof proto.deleteAgent === 'function') {
     const original = proto.deleteAgent;
     proto.deleteAgent = keep(async function deleteAgent(agentId, ...rest) {
-      if (isProtected(agentId)) return refuse(() => this.tm?.roster?.emitAgents?.(), SYSTEM_ASSISTANT_DELETE_REFUSAL);
+      if (isProtected(agentId)) refuse(this, SYSTEM_ASSISTANT_DELETE_REFUSAL);
       return original.call(this, agentId, ...rest);
     }, original);
   }
   if (typeof proto.updateAgent === 'function') {
     const original = proto.updateAgent;
     proto.updateAgent = keep(async function updateAgent(agentId, profile, ...rest) {
-      if (isProtected(agentId) && changesSystemAssistantProfile(profile))
-        return refuse(() => this.tm?.roster?.emitAgentUpdate?.(agentId), SYSTEM_ASSISTANT_EDIT_REFUSAL);
-      return original.call(this, agentId, profile, ...rest);
+      if (!isProtected(agentId)) return original.call(this, agentId, profile, ...rest);
+      if (changesSystemAssistantProfile(profile)) refuse(this, SYSTEM_ASSISTANT_EDIT_REFUSAL);
+      const result = await original.call(this, agentId, profile, ...rest);
+      resendRoster(this);
+      return result;
     }, original);
   }
   Object.defineProperty(proto, '__rokbotSystemAssistantGuard', { value: true });
