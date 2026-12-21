@@ -56,6 +56,7 @@ import { createProactiveEngine } from './proactive-engine.mjs';
 import { installRunLimit } from './run-limit.mjs';
 import { withRunScenario } from './run-scenario.mjs';
 import { createSearchHelpTool, installSystemAssistantGuard, isSystemAssistant, withPromptAgent } from './system-assistant.mjs';
+import { apprenticeLearning, isApprenticeLearning, LEARNING_REPLY, silentWhileLearning } from './apprentice-learning.mjs';
 import { describeTurnFailure } from './turn-failure-notice.mjs';
 import { isSummarizingAgent } from './host-summarize.mjs';
 import { Models } from '../server/models.mjs';
@@ -2549,6 +2550,19 @@ export function installLocalHarnessBridge(library, { extensions, emitGatewayEven
             }
           }
 
+          // An apprentice still learning its job (apprentice-learning.mjs): the message is kept for
+          // the turn after learning and answered at once, without a model.
+          if (!isGroupRoom && apprenticeLearning().addPending(agentId, { text: trimmed, messageId: userEntryId ?? firstAttachmentId,
+            files: attachmentPaths.map((path, index) => ({ path, name: attachmentNames[index] })) })) {
+            if (options.appendUserMessage !== false && !options.hidden) {
+              postUndeliveredText(this.tm, session, LEARNING_REPLY, new Set(readSessionTranscriptEntries(this.tm, session).map((e) => e?.id)),
+                { nextEntryId, createSendMessageEntry });
+            }
+            if (nonce) session.db?.writeKv?.('lastTurnSettlement', JSON.stringify({ clientNonce: nonce, outcome: 'success', settledAtMs: Date.now() }));
+            await this.tm.roster?.emitAgentUpdate?.(agentId);
+            return undefined;
+          }
+
           if (isGroupRoom) {
             // A local group is a room, not a Bot: its members take their own turns (local-group-turns.mjs).
             const runRoom = async () => {
@@ -2783,8 +2797,9 @@ export function decorateHostExtensionsFor2bb5e41(extension, api, { context, libr
     });
     if (api.groupChat) {
       installLocalGroupTurns(Object.getPrototypeOf(api.groupChat)?.constructor, {
-        runMember: (tm, memberId, prompt, capture, attachments) => runLocalGroupMemberOnRunner(
-          tm, { extensions: (id) => apis.get(id) }, memberId, prompt, capture, attachments),
+        // An apprentice still learning stays silent in its groups (a pass).
+        runMember: silentWhileLearning((tm, memberId, prompt, capture, attachments) => runLocalGroupMemberOnRunner(
+          tm, { extensions: (id) => apis.get(id) }, memberId, prompt, capture, attachments)),
       });
     }
     if ((process.env.ROKBOT_BACKGROUND_RECOVERY ?? '1') !== '0') {
@@ -2842,7 +2857,7 @@ export function decorateHostExtensionsFor2bb5e41(extension, api, { context, libr
           return (api.getPauseState?.()?.owner ?? null) === null;
         },
         runWake,
-        skipAgent: (targetId) => isSystemAssistant(targetId, dataDir),
+        skipAgent: (targetId) => isSystemAssistant(targetId, dataDir) || isApprenticeLearning(targetId, dataDir),
         log: (line) => (api.hostLog ? api.hostLog(line) : console.log(line)),
       });
       api.rokbotProactive = proactive;

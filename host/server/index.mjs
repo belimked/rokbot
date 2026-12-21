@@ -136,6 +136,7 @@ import { Experts } from "./experts.mjs";
 import { helpCenterConfig, helpCenterUnread, helpWindowUrl, searchHelpCenter } from "./help-center.mjs";
 import { SystemAssistants } from "./system-assistant.mjs";
 import { JobDescriptions } from "./job-descriptions.mjs";
+import { ApprenticeLearning } from "./apprentice-learning.mjs";
 
 const publicDir = fileURLToPath(new URL("./public/", import.meta.url));
 const assetTypes = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
@@ -775,6 +776,8 @@ export async function createSelfHostServer(options = {}) {
   if (options.systemAssistantOptions?.start !== false) systemAssistants.start();
   // The system assistant is not one of the Bots an account adds, so it does not count toward the limit.
   const ownBotCount = (uid) => [...tenants.agentIdsForUser(uid)].filter((id) => !systemAssistants.has(id)).length;
+  // A new apprentice learns its job first (apprentice-learning.mjs), then joins regular learning.
+  let apprentices = null;
   const learning = await new LearningService({
     dataDir,
     connectors,
@@ -782,6 +785,7 @@ export async function createSelfHostServer(options = {}) {
     hostCall: internalHostClient(hostUrl, internalToken),
     // The system assistant answers from the help center, not the knowledge base.
     ownsAgent: (agentId) => tenants.canAccessAgent(PRIMARY_USER_ID, agentId) && !systemAssistants.has(agentId),
+    skipAgent: (agentId) => apprentices?.isLearning(agentId) === true,
     ...options.learningOptions,
   }).load();
   learning.start();
@@ -790,6 +794,9 @@ export async function createSelfHostServer(options = {}) {
     users: () => auth.users().map((user) => ({ id: user.id, name: user.displayName || user.username || user.id })) }).load();
   const jobDescriptions = await new JobDescriptions({ dataDir, connectors, applications, ...options.jobDescriptionOptions }).load();
   jobDescriptions.start();
+  apprentices = new ApprenticeLearning({ hostCall: internalHostClient(hostUrl, internalToken), jobDescriptions, learning,
+    ...options.apprenticeOptions });
+  if (options.apprenticeOptions?.start !== false) apprentices.start();
   // A copy of an expert is a new Bot of the account that asked: the same permission and the same
   // limit as "New Bot", and the owner is on record before the Bot exists.
   const experts = await new Experts({ dataDir, hostCall: internalHostClient(hostUrl, internalToken),
@@ -2782,6 +2789,14 @@ export async function createSelfHostServer(options = {}) {
       response.setHeader("cache-control", "no-store");
       return sendJson(response, 200, { url });
     }
+    if (request.method === "GET" && path === "/local/apprentice-learning") {
+      // Which of the caller's Bots are still learning their job: the clients' badge, card and office label.
+      const found = device(request, web);
+      limiter.check(`apprentice-learning:${found.id}`, 120);
+      const items = Object.fromEntries(Object.entries(await apprentices.items()).filter(([id]) => canAccessAgent(found.userId, id)));
+      response.setHeader("cache-control", "no-store");
+      return sendJson(response, 200, { items });
+    }
     if (request.method === "GET" && path === "/local/run-limit") {
       const found = device(request, web);
       limiter.check(`run-limit:${found.id}`, 120);
@@ -3156,6 +3171,8 @@ export async function createSelfHostServer(options = {}) {
             }
           }
         }
+        // An apprentice taken on with a position starts learning now rather than on the next scan.
+        if (rpcMethod === "createAgent") apprentices.poke();
         return sendJson(response, 200, rewriteSharingUrls(tickets.rewrite(created, found.id, clientOriginFor(request, web)), mainOrigin));
       }
 
@@ -3326,6 +3343,7 @@ export async function createSelfHostServer(options = {}) {
     webServer,
     auth,
     systemAssistants,
+    apprentices,
     tenants,
     models,
     modelSettings,
@@ -3396,6 +3414,7 @@ export async function createSelfHostServer(options = {}) {
       desktopCapabilities.close(); browserProviders.close(); localExecProxy.close();
       learning.stop();
       jobDescriptions.stop();
+      apprentices.stop();
       systemAssistants.stop();
       if (modelContextSyncTimer) clearInterval(modelContextSyncTimer);
       await models.close();

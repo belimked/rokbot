@@ -6,6 +6,7 @@ import {
   undeliveredFinalText,
   withBackgroundSessionLease,
 } from './local-harness-bridge.mjs';
+import { apprenticeLearning, pendingPrompt } from './apprentice-learning.mjs';
 
 const INSTALLED = Symbol.for('rokbot.localOnboarding.installed');
 const WRAPPED = Symbol.for('rokbot.localOnboarding.wrapped');
@@ -67,6 +68,8 @@ export async function askForDuties(hostOrManager, { agentId, manual = false } = 
   const agent = (manager?.listAgentsSync?.() ?? manager?.roster?.listAgentsSync?.() ?? []).find(item => item?.id === agentId);
   if (!state?.schedule || !agent || agent.isGroup === true || manager.sessions?.isAgentGone?.(agentId)
     || manager.sessions?.isServerHostedAgent?.(agentId)) return { ok: false, reason: 'unavailable' };
+  // Learning writes the duties itself (apprentice-learning.mjs).
+  if (state.learning.isLearning(agentId)) return { ok: false, reason: 'learning' };
   if (agent.isRunning === true || state.inFlight.has(agentId)) return { ok: false, reason: 'busy' };
   if (!manual) {
     const entries = await readTranscriptEntriesForAgent(manager, agentId).catch(() => []);
@@ -84,6 +87,43 @@ export async function askForDuties(hostOrManager, { agentId, manual = false } = 
 
 const DAY_MS = 24 * 60 * 60_000, UNANSWERED_MS = 60 * 60_000;
 
+/** rokbot.apprentice.list: the learning state of the given Bots (all without a list). */
+export function apprenticeLearningItems(hostOrManager, { agentIds } = {}) {
+  const { manager } = resolveTarget(hostOrManager);
+  const learning = (manager && managerStates.get(manager)?.learning) ?? apprenticeLearning();
+  return { items: learning.items(Array.isArray(agentIds) ? agentIds.filter(id => typeof id === 'string') : null) };
+}
+
+/**
+ * rokbot.apprentice.finish: the Host service ends a learning period. The Bot posts `message` (what
+ * it learned), and the messages kept meanwhile go to one ordinary turn, so none is lost.
+ */
+export async function finishApprenticeLearning(hostOrManager, { agentId, message } = {}, { library } = {}) {
+  const { manager } = resolveTarget(hostOrManager);
+  const learning = (manager && managerStates.get(manager)?.learning) ?? apprenticeLearning();
+  if (!manager || typeof agentId !== 'string' || !learning.isLearning(agentId)) return { ok: false, reason: 'not-learning' };
+  if (manager.sessions?.isAgentGone?.(agentId)) { learning.forget([agentId]); return { ok: false, reason: 'gone' }; }
+  const text = typeof message === 'string' ? message.trim().slice(0, 4000) : '';
+  if (text) {
+    const builders = resolveEntryBuilders(library);
+    await withOptionalSessionLease(manager.sessions, agentId, async (session) => {
+      const before = new Set(readSessionTranscriptEntries(manager, session).map((entry) => entry?.id));
+      postUndeliveredText(manager, session, text, before, builders);
+    });
+  }
+  const pending = learning.finish(agentId) ?? [];
+  await manager.roster?.emitAgentUpdate?.(agentId);
+  if (pending.length > 0 && typeof manager.sendPipeline?.sendPrompt === 'function') {
+    try {
+      // The messages are in the chat already: only the turn runs, and it answers like any other.
+      await manager.sendPipeline.sendPrompt(pendingPrompt(pending), { agentId, appendUserMessage: false, awaitTurn: false, requestSource: 'turn' });
+    } catch (error) {
+      manager.hostLog?.(`apprentice ${agentId} could not take the kept messages: ${error?.message ?? error}`, 'error');
+    }
+  }
+  return { ok: true, pending: pending.length };
+}
+
 function isDaytime(host, now) {
   let timeZone;
   try { timeZone = host?.requireHostExtensions?.()?.api?.('settings')?.getUserTimeZone?.() || undefined; } catch {}
@@ -100,6 +140,7 @@ function stateFor(manager) {
       inFlight: new Map(),
       suppressed: new Set(),
       scheduledOnce: new Set(),
+      learning: apprenticeLearning(),
     };
     managerStates.set(manager, state);
   }
@@ -189,12 +230,13 @@ function normalizeInterruptResult(result) {
  * `kickstartAgent` triggers or reports that in-flight turn idempotently, and `interruptAgentRun`
  * delegates to the local transcript manager instead of returning the upstream empty stub.
  */
-export function withLocalOnboarding(api, hostOrManager, { library, prompt = LOCAL_ONBOARDING_KICKSTART_PROMPT } = {}) {
+export function withLocalOnboarding(api, hostOrManager, { library, prompt = LOCAL_ONBOARDING_KICKSTART_PROMPT, learning } = {}) {
   const { host, manager } = resolveTarget(hostOrManager);
   if (api == null || manager == null) return api;
   if (api.createAgent?.[WRAPPED]) return api;
 
   const state = stateFor(manager);
+  if (learning) state.learning = learning;
   const entryBuilders = resolveEntryBuilders(library);
   const baseCreateAgent = typeof api.createAgent === 'function' ? api.createAgent.bind(api) : null;
   const baseKickstartAgent = typeof api.kickstartAgent === 'function' ? api.kickstartAgent.bind(api) : null;
@@ -288,12 +330,27 @@ export function withLocalOnboarding(api, hostOrManager, { library, prompt = LOCA
 
   state.schedule = scheduleOnboarding;
 
+  /** Taken on with a position ("招一个学徒", the office's add dialog): not a group, an import or a copy. */
+  function startsLearning(args, agent, agentId) {
+    const title = String(args?.title ?? agent?.title ?? '').trim();
+    return Boolean(title) && args?.isKickstartRequested !== false && agent?.isGroup !== true
+      && !manager.sessions?.isServerHostedAgent?.(agentId) && !state.scheduledOnce.has(agentId);
+  }
+  /** Without the state file the apprentice is welcomed as before, rather than not created. */
+  function startLearning(agentId) {
+    try { return Boolean(state.learning.get(agentId)) || state.learning.start(agentId); }
+    catch (error) { manager.hostLog?.(`apprentice learning not started for ${agentId}: ${error?.message ?? error}`, 'error'); return false; }
+  }
+
   const wrappedCreateAgent = baseCreateAgent
     ? async (args = {}) => {
       const result = await baseCreateAgent(args);
       const agentId = result?.agent?.id;
       if (typeof agentId === 'string' && agentId) {
         if (args?.isIntroductionSuppressed === true) {
+          state.suppressed.add(agentId);
+        } else if (startsLearning(args, result.agent, agentId) && startLearning(agentId)) {
+          // A new apprentice with a position learns its job first; it opens no conversation.
           state.suppressed.add(agentId);
         } else if (
           args?.isKickstartRequested !== false
@@ -320,7 +377,7 @@ export function withLocalOnboarding(api, hostOrManager, { library, prompt = LOCA
     const targetId = agentIdOf(args);
     if (!targetId) return { isIntroductionInFlight: false };
     if (state.inFlight.has(targetId)) return { isIntroductionInFlight: true };
-    if (state.suppressed.has(targetId)) return { isIntroductionInFlight: false };
+    if (state.suppressed.has(targetId) || state.learning.isLearning(targetId)) return { isIntroductionInFlight: false };
     if (manager.sessions?.isAgentGone?.(targetId)) return { isIntroductionInFlight: false };
     if (manager.sessions?.isServerHostedAgent?.(targetId)) {
       return baseKickstartAgent ? await baseKickstartAgent(args) : { isIntroductionInFlight: false };
@@ -382,6 +439,7 @@ export function withLocalOnboarding(api, hostOrManager, { library, prompt = LOCA
       state.suppressed.delete(id);
       state.scheduledOnce.delete(id);
     }
+    try { state.learning.forget(ids); } catch (error) { manager.hostLog?.(`apprentice learning state not saved: ${error?.message ?? error}`, 'error'); }
   };
 
   return {

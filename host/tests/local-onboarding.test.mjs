@@ -10,6 +10,8 @@ import { join, resolve } from 'node:path';
 import {
   ASK_DUTIES_PROMPT,
   askForDuties,
+  apprenticeLearningItems,
+  finishApprenticeLearning,
   installLocalOnboarding,
   LOCAL_ONBOARDING_KICKSTART_PROMPT,
   onboardingPrompt,
@@ -17,6 +19,7 @@ import {
   withLocalOnboarding,
 } from '../runtime/local-onboarding.mjs';
 import { createExtensionStarter } from '../runtime/host-extensions.mjs';
+import { ApprenticeLearningState } from '../runtime/apprentice-learning.mjs';
 import { defaultPolicy } from '../runtime/model-policy.mjs';
 import { loadRecoveredHostCore } from '../runtime/recovered-host-core.mjs';
 
@@ -42,7 +45,7 @@ async function waitFor(predicate, { timeoutMs = 20_000, intervalMs = 20, label =
   }
 }
 
-function createHarnessMock({ runImpl } = {}) {
+function createHarnessMock({ runImpl, learning } = {}) {
   const entriesByAgent = new Map();
   const agents = new Map();
   const inFlightCounts = new Map();
@@ -195,6 +198,7 @@ function createHarnessMock({ runImpl } = {}) {
       const agent = {
         id,
         name: args.name ?? 'New Bot',
+        title: args.title ?? '',
         description: args.description ?? '',
         isGroup: false,
         isRunning: false,
@@ -205,6 +209,7 @@ function createHarnessMock({ runImpl } = {}) {
       return { agent, transcript: [] };
     },
     kickstartAgent: async () => ({ isIntroductionInFlight: false }),
+    deleteAgents: async ({ ids = [] } = {}) => { for (const id of ids) agents.delete(id); return { deletedIds: ids }; },
     interruptAgentRun: async () => ({ hadActiveRun: false }),
     listAgents: async () => [...agents.values()],
     getAgentTranscript: async ({ id }) => [...ensureEntries(id)],
@@ -222,7 +227,7 @@ function createHarnessMock({ runImpl } = {}) {
     },
   };
 
-  const api = withLocalOnboarding(baseApi, manager);
+  const api = withLocalOnboarding(baseApi, manager, { learning });
   return {
     api,
     manager,
@@ -281,6 +286,45 @@ test('a Bot without duties asks in a chat that already has messages, at a fittin
   assert.equal(entries.at(-1).message.content, '平时主要让我做什么？');
   assert.deepEqual(await ask(noon + 11 * 3_600_000, true), { ok: true }, 'the button works at any time');
   assert.equal((await askForDuties(ctx.manager, { agentId: 'nobody', manual: true })).ok, false);
+});
+
+test('an apprentice taken on with a position learns first: no welcome, no question, and its kept messages go to one turn at the end', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'rokbot-onboarding-learning-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const learning = new ApprenticeLearningState(dir);
+  const ctx = createHarnessMock({ learning, runImpl: async ({ pushSendMessage }) => { pushSendMessage('你好'); return { sentMessageCount: 1, text: '' }; } });
+  const prompts = [];
+  ctx.manager.sendPipeline = { sendPrompt: async (prompt, options) => { prompts.push({ prompt, options }); return { accepted: true }; } };
+  ctx.manager.listAgentsSync = () => [...ctx.agents.values()];
+
+  const { agent } = await ctx.api.createAgent({ name: '外贸跟单', title: '外贸跟单', description: '' });
+  const plain = (await ctx.api.createAgent({ name: '小林' })).agent;
+  const later = (await ctx.api.createAgent({ name: '老张', title: '文员', isKickstartRequested: false })).agent;
+  await waitFor(() => ctx.runnerRuns.length === 1, { label: 'the plain Bot welcomed' });
+  await new Promise(done => setTimeout(done, 50));
+  assert.deepEqual(ctx.runnerRuns.map(run => run.agentId), [plain.id], 'only a Bot without a position opens the conversation');
+  assert.equal(learning.isLearning(agent.id), true);
+  assert.equal(learning.isLearning(later.id), false, 'no kickstart asked for: not an apprentice');
+  assert.deepEqual(await ctx.api.kickstartAgent({ id: agent.id }), { isIntroductionInFlight: false });
+  assert.equal((await askForDuties(ctx.manager, { agentId: agent.id, manual: true })).reason, 'learning');
+  assert.deepEqual(apprenticeLearningItems(ctx.manager, { agentIds: [agent.id, plain.id] }).items, { [agent.id]: { state: 'learning', startedAt: learning.get(agent.id).startedAt } });
+
+  learning.addPending(agent.id, { text: '做个报价单' });
+  const done = await finishApprenticeLearning(ctx.manager, { agentId: agent.id, message: '学完了。我是外贸跟单。' });
+  assert.deepEqual(done, { ok: true, pending: 1 });
+  const entries = ctx.entriesByAgent.get(agent.id);
+  assert.equal(entries.at(-1).kind, 'send-message');
+  assert.equal(entries.at(-1).message.content, '学完了。我是外贸跟单。');
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0].prompt, /^\[学习结束\][^]*1\. 做个报价单/);
+  assert.deepEqual(prompts[0].options, { agentId: agent.id, appendUserMessage: false, awaitTurn: false, requestSource: 'turn' });
+  assert.equal(learning.get(agent.id).state, 'done');
+  assert.deepEqual(await finishApprenticeLearning(ctx.manager, { agentId: agent.id, message: 'x' }), { ok: false, reason: 'not-learning' }, 'once');
+  assert.equal(prompts.length, 1);
+
+  // Deleting the Bot forgets its record.
+  await ctx.api.deleteAgents({ ids: [agent.id] });
+  assert.equal(new ApprenticeLearningState(dir).get(agent.id), null);
 });
 
 test('unit 1: createAgent schedules onboarding asynchronously, persists SendToUser welcome, and settles isRunning to false', async () => {

@@ -136,6 +136,9 @@ export class JobDescriptions {
   #source() { return this.connectors.store.data.connectors.find(row => row.id === this.connectorId); }
   #usable(row) { return (row?.tools ?? []).some(tool => tool.name === CRAWLER_TOOL); }
 
+  /** Whether Bots have find_job_description now: the application is on and its source can search. */
+  available() { return this.#app()?.enabled === true && !this.problem(); }
+
   /** '' when a search can run, otherwise the reason for the admin page. */
   problem() {
     const row = this.#source();

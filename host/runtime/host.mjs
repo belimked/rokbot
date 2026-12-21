@@ -23,7 +23,7 @@ import { installModelRejectionGuard } from './model-rejection-guard.mjs';
 import { preserveGatewayReplyFields } from './local-harness-bridge.mjs';
 import { createListArrangement, withListArrangement, subscribeWithListArrangement, transcriptTailReader, rosterRefresher } from './list-arrangement.mjs';
 import { subscribeVoiceCallStream, withLocalVoiceCall } from './local-voice-call.mjs';
-import { askForDuties, installLocalOnboarding, withLocalOnboarding } from './local-onboarding.mjs';
+import { apprenticeLearningItems, askForDuties, finishApprenticeLearning, installLocalOnboarding, withLocalOnboarding } from './local-onboarding.mjs';
 import { rememberLearned } from './learning-memory.mjs';
 import { expertRecipe } from './expert-recipe.mjs';
 import { withSearchAnswer } from './search-answer.mjs';
@@ -270,6 +270,8 @@ try {
     }
     if (args?.action === 'rokbot.learning.remember') return rememberLearned(host, args);
     if (args?.action === 'rokbot.learning.ask-duties') return askForDuties(host, args);
+    if (args?.action === 'rokbot.apprentice.list') return apprenticeLearningItems(host, args);
+    if (args?.action === 'rokbot.apprentice.finish') return finishApprenticeLearning(host, args, { library });
     if (args?.action === 'rokbot.experts.recipe') return expertRecipe(host, args);
     if (args?.action === 'rokbot.run-limit.status') return host.transcript?.rokbotRunLimit?.status?.() ?? null;
     if (args?.action === 'rokbot.run-limit.reload') {

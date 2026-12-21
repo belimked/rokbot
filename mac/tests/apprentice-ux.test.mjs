@@ -132,6 +132,39 @@ test('an apprentice is learning until its work is written down, and not for ever
   assert.equal(ux.learningState(null, now), '');
 });
 
+test('with the Host\'s word, an apprentice is learning until the Host says it is done; one without a position asks for it', () => {
+  const now = Date.parse('2026-12-17T10:00:00Z');
+  const host = new Map([['a', { state: 'learning', startedAt: now - 60_000 }], ['b', { state: 'done', startedAt: now - 60_000 }]]);
+  const titled = { id: 'a', name: '外贸跟单', title: '外贸跟单', hasDuties: true, isGroup: false, createdAt: now - 60 * 60_000 };
+  assert.equal(ux.learningState(titled, now, host), 'learning', 'a position or duties do not end it, the Host does');
+  assert.equal(ux.learningState({ ...titled, id: 'b' }, now, host), '');
+  assert.equal(ux.learningState({ ...titled, id: 'c' }, now, host), '', 'not on the Host\'s list: an ordinary Bot');
+  const untitled = { id: 'd', name: '小林', title: '', hasDuties: false, isGroup: false, createdAt: now - 60_000 };
+  assert.equal(ux.learningState(untitled, now, host), 'untitled', 'the card asks for the position');
+  assert.equal(ux.learningState({ ...untitled, hasDuties: true }, now, host), '');
+  assert.equal(ux.learningState({ ...untitled, createdAt: now - ux.LEARNING_SHOWN_MS }, now, host), '');
+  assert.equal(ux.learningState({ ...titled, isGroup: true }, now, host), '');
+  assert.equal(ux.LEARNING_POLL_MS, 15_000);
+  assert.equal(ux.TEXT.zh['learning.card'], '正在学习这份工作，学完会告诉你。');
+  assert.match(ux.TEXT.zh['learning.ask'], /^告诉它做什么岗位/);
+  // A Bot learning is not "working": its card is the learning one, and the input stays open.
+  const source = fs.readFileSync(path.join(DESKTOP, 'apprentice-ux.cjs'), 'utf8');
+  assert.match(source, /every\(\(\) => \{ if \(anyLearning\(\)\) void loadLearning\(true\); \}, LEARNING_POLL_MS\)/);
+  assert.match(source, /learningAbsent = reply\?\.available !== true;\n\s+setHostLearning\(learningAbsent \? null : reply\.items\);/, 'an older Host: the old guess');
+});
+
+test('the hire form: a position is required, the name and duties are not, in both languages', () => {
+  for (const lang of ['zh', 'en']) {
+    for (const key of ['hire.job', 'hire.jobHint', 'hire.jobMissing', 'hire.nameLabel', 'hire.nameHint', 'hire.duties', 'hire.dutiesHint', 'hire.submit', 'hire.cancel']) {
+      assert.ok(ux.TEXT[lang][key], `${lang} ${key}`);
+    }
+  }
+  const source = fs.readFileSync(path.join(DESKTOP, 'apprentice-ux.cjs'), 'utf8');
+  assert.match(source, /if \(!title\) \{ job\.setAttribute\('aria-invalid', 'true'\); showError\(text\('hire\.jobMissing'\)\); job\.focus\(\); return; \}/);
+  assert.match(source, /void hire\(\{ requestId, title, name: name\.value\.trim\(\), duties: duties\.value\.trim\(\) \}\)/);
+  assert.match(source, /openHireForm\(plus\);/, '"+" → "Take on an apprentice" opens the form');
+});
+
 test('the state of a member: working, out of order or free, and the line under its name', () => {
   const text = (key, vars) => ux.textOf(null, true, key, vars);
   assert.equal(ux.rowState({ isRunning: true }, null), 'working');

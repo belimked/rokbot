@@ -2,7 +2,7 @@
 // client (mac/clients/desktop/ux-bridge.mjs).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { APPRENTICE_NAMES, createUxBridge, feedbackUrl, listedAgent, newLook } from '../clients/desktop/ux-bridge.mjs';
+import { APPRENTICE_NAMES, createUxBridge, feedbackUrl, HIRE_LIMITS, hireProfile, learningItems, listedAgent, newLook } from '../clients/desktop/ux-bridge.mjs';
 import { APPRENTICE_PLACEHOLDER_NAMES } from '../../host/runtime/local-onboarding.mjs';
 
 const REQUEST = '3f2b8a1c-4d5e-4f60-8a7b-9c0d1e2f3a4b';
@@ -85,6 +85,29 @@ test('taking on an apprentice: bad input is refused, a list that cannot be read 
   const failing = harness({ commands: { listAgents: [], createAgent: { agent: null } } });
   await assert.rejects(failing.bridge.handle({ action: 'hire', requestId: REQUEST, name: '新学徒' }), /No apprentice/);
   assert.deepEqual(failing.opened, []);
+});
+
+test('the hire form: the position is sent with the name and duties, the name defaults to the position', async () => {
+  const { bridge, sent } = harness({ commands: { listAgents: [], createAgent: { agent: { id: 'n' } } } });
+  await bridge.handle({ action: 'hire', requestId: REQUEST, title: '  外贸\n跟单 ', name: '', duties: ' 跟进订单\r\n核对单据 ' });
+  const create = sent.find(item => item.name === 'createAgent').args;
+  assert.equal(create.title, '外贸 跟单');
+  assert.equal(create.name, '外贸 跟单');
+  assert.equal(create.description, '跟进订单\n核对单据');
+  assert.equal(create.isKickstartRequested, true);
+  assert.deepEqual(hireProfile({ title: '文员', name: '老张' }), { name: '老张', title: '文员', description: '' });
+  assert.equal(hireProfile({ title: 'x'.repeat(500), duties: 'y'.repeat(5000) }).title.length, HIRE_LIMITS.title);
+  assert.equal(hireProfile({ title: 'x'.repeat(500) }).name.length, HIRE_LIMITS.name);
+  assert.equal(hireProfile({ title: '文员', duties: 'y'.repeat(5000) }).description.length, HIRE_LIMITS.duties);
+  assert.throws(() => hireProfile({ title: '  ', name: '随便' }), /Invalid name/, 'without a position only a placeholder name');
+});
+
+test('which Bots are learning comes from the Host; an older Host says it does not know', async () => {
+  const routes = { 'GET /local/apprentice-learning': { items: { a: { state: 'learning', startedAt: 5 }, b: { state: 'done', startedAt: '7' }, c: { state: 'odd' }, '../x': { state: 'learning' } } } };
+  assert.deepEqual(await harness({ routes }).bridge.handle({ action: 'learning' }),
+    { available: true, items: { a: { state: 'learning', startedAt: 5 }, b: { state: 'done', startedAt: 7 } } });
+  assert.deepEqual(await harness().bridge.handle({ action: 'learning' }), { available: false, items: {} }, '404');
+  assert.deepEqual(learningItems(null), {});
 });
 
 test('the interface switches come from the feature list; an older Host gives none', async () => {

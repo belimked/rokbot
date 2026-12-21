@@ -64,6 +64,15 @@
       'hire.name': '新学徒',
       'hire.busy': '正在招…',
       'hire.failed': '没招成，请稍后再试；一直不行请联系管理员',
+      'hire.job': '岗位',
+      'hire.jobHint': '例如：外贸跟单',
+      'hire.jobMissing': '先写上岗位',
+      'hire.nameLabel': '名字（可不填）',
+      'hire.nameHint': '不填就用岗位名',
+      'hire.duties': '职责（可不填）',
+      'hire.dutiesHint': '一行一条；不填它会自己学',
+      'hire.submit': '招进来',
+      'hire.cancel': '取消',
       'expert.title': '请一个专家',
       'expert.subtitle': '请一个已经会干活的来帮忙',
       'experts.loading': '正在找…',
@@ -79,8 +88,8 @@
       'list.label': '名单',
       'list.empty': '还没有学徒',
       'learning.badge': '学习中',
-      'learning.ask': '先告诉它要做什么工作。点一个，或者自己写：',
-      'learning.card': '正在了解这份工作，学完会告诉你。你可以先把第一件活写下来。',
+      'learning.ask': '告诉它做什么岗位。点一个，或者自己写：',
+      'learning.card': '正在学习这份工作，学完会告诉你。',
       'learning.stalled': '还没定下来要做什么，直接告诉它就行。',
       'status.working': '在干活',
       'status.idle': '空闲',
@@ -133,6 +142,15 @@
       'hire.name': 'New apprentice',
       'hire.busy': 'Taking one on…',
       'hire.failed': 'That did not work. Try again later, or ask your administrator.',
+      'hire.job': 'Position',
+      'hire.jobHint': 'For example, order coordinator',
+      'hire.jobMissing': 'Enter a position first',
+      'hire.nameLabel': 'Name (optional)',
+      'hire.nameHint': 'Leave empty to use the position',
+      'hire.duties': 'Duties (optional)',
+      'hire.dutiesHint': 'One per line. Leave empty and it learns them',
+      'hire.submit': 'Take on',
+      'hire.cancel': 'Cancel',
       'expert.title': 'Bring in an expert',
       'expert.subtitle': 'Get one that already knows the work',
       'experts.loading': 'Looking…',
@@ -148,8 +166,8 @@
       'list.label': 'List',
       'list.empty': 'No apprentices yet',
       'learning.badge': 'Learning',
-      'learning.ask': 'Tell it what work it is for. Pick one, or write your own:',
-      'learning.card': 'It is learning about this work and will tell you when it is done. You can write down the first job now.',
+      'learning.ask': 'Tell it what position it is for. Pick one, or write your own:',
+      'learning.card': 'It is learning this job and will tell you when it is done.',
       'learning.stalled': 'Its work is not settled yet. Just tell it what to do.',
       'status.working': 'Working',
       'status.idle': 'Free',
@@ -214,15 +232,32 @@
   const LEARNING_WAIT_MS = 10 * 60_000;
   // ...and after this long it is not called learning any more (somebody who never answered).
   const LEARNING_SHOWN_MS = 24 * 60 * 60_000;
+  // How often the Host is asked while one is learning.
+  const LEARNING_POLL_MS = 15_000;
+
+  // What the Host says about learning (GET /local/apprentice-learning, docs/client-ux-v2.md section
+  // 17): agentId -> { state, startedAt }, or null for a Host before the learning period.
+  let hostLearning = null;
+  function setHostLearning(items) {
+    hostLearning = items && typeof items === 'object' ? new Map(Object.entries(items)) : null;
+  }
 
   /**
-   * '' | 'learning' | 'stalled'. An apprentice is learning from the moment it is taken on until its
-   * work is written down (the Host saves the duties once the person confirms them), so the state
-   * needs no storage of its own and is the same on every computer.
+   * '' | 'learning' | 'stalled' | 'untitled'. With the Host's word, an apprentice taken on with a
+   * position is learning until the Host says it is done; one without a position does not learn
+   * ('untitled' while it is new: the card asks for the position). Before that Host, an apprentice is
+   * learning from the moment it is taken on until its work is written down.
    */
-  function learningState(agent, now) {
+  function learningState(agent, now, host = hostLearning) {
+    if (!agent || agent.isGroup === true) return '';
+    if (host) {
+      if (host.get(agent.id)?.state === 'learning') return 'learning';
+      if (agent.hasDuties === true || String(agent.title ?? '').trim() !== '') return '';
+      const created = Number(agent.createdAt) || 0;
+      return created > 0 && Number(now) - created < LEARNING_SHOWN_MS ? 'untitled' : '';
+    }
     // A position or duties written down (created with them, or confirmed since): not an apprentice.
-    if (!agent || agent.isGroup === true || agent.hasDuties === true || String(agent.title ?? '').trim() !== '') return '';
+    if (agent.hasDuties === true || String(agent.title ?? '').trim() !== '') return '';
     const age = Number(now) - (Number(agent.createdAt) || 0);
     if (!(Number(agent.createdAt) > 0) || age >= LEARNING_SHOWN_MS) return '';
     return age >= LEARNING_WAIT_MS ? 'stalled' : 'learning';
@@ -444,6 +479,29 @@ html:not([data-rokbot-ux-admin="1"]) .rok-of .rok-of__usage { display: none !imp
 .rokbot-ux-menu__text { display: flex; flex-direction: column; min-width: 0; }
 .rokbot-ux-menu__title { font-size: 14px; line-height: 20px; font-weight: 600; }
 .rokbot-ux-menu__subtitle { font-size: 12px; line-height: 17px; color: var(--sand-text-secondary, rgba(28, 28, 28, .68)); }
+
+/* The office drawer's "learning" tag, from the Host's word (syncOfficeTag). */
+.rok-of h2[data-rokbot-ux-learning] > .rok-of__tag { display: none; }
+.rok-of h2[data-rokbot-ux-learning]:not([data-rokbot-ux-learning="off"])::after {
+  content: attr(data-rokbot-ux-learning); display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 10px;
+  background: var(--of-field, rgba(28, 28, 28, .06)); color: var(--of-mut, rgba(28, 28, 28, .6)); font-size: 12px; line-height: 18px; font-weight: 500; vertical-align: 3px;
+}
+
+/* The hire form opens where the "+" menu does and looks like it. */
+.rokbot-ux-hire { width: 320px; padding: 14px 16px 12px; }
+.rokbot-ux-hire__title { margin: 0 0 10px; font-size: 15px; line-height: 22px; font-weight: 600; }
+.rokbot-ux-hire__field { display: flex; flex-direction: column; gap: 4px; margin: 0 0 10px; color: var(--sand-text-secondary, rgba(28, 28, 28, .68)); font-size: 12px; line-height: 17px; }
+.rokbot-ux-hire__field input, .rokbot-ux-hire__field textarea {
+  box-sizing: border-box; width: 100%; padding: 7px 10px; border: 1px solid var(--sand-border-secondary-translucent, rgba(28, 28, 28, .2)); border-radius: 10px;
+  background: transparent; color: var(--sand-text-primary, #1c1c1c); font: inherit; font-size: 14px; line-height: 20px; resize: vertical;
+}
+.rokbot-ux-hire__field input:focus-visible, .rokbot-ux-hire__field textarea:focus-visible { outline: 2px solid var(--sand-border-focus-primary, #1e86fc); outline-offset: -1px; }
+.rokbot-ux-hire__field input[aria-invalid="true"] { border-color: var(--sand-border-danger, #e72e3b); }
+.rokbot-ux-hire__jobs { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 10px; }
+.rokbot-ux-hire__jobs .rokbot-ux-chip { height: 26px; font-size: 12px; }
+.rokbot-ux-hire__error { margin: -4px 0 8px; color: var(--sand-text-danger, #c4202c); font-size: 12px; line-height: 17px; }
+.rokbot-ux-hire__actions { display: flex; justify-content: flex-end; gap: 8px; }
+.rokbot-ux-hire__actions .rokbot-ux-button { min-width: 72px; height: 36px; padding: 0 14px; }
 
 /* ---- buttons of this interface: one filled, the others outlined; 40px high in a 44px target ---- */
 .rokbot-ux-button {
@@ -708,7 +766,8 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
     let costPage = null, wantCost = 0, settingsLayout = null;
     const generalTries = new WeakMap();
     let destroyed = false, hiring = false, hireError = '';
-    let menu = null, dialog = null, toastEl = null, passOffice = null;
+    let menu = null, dialog = null, toastEl = null, passOffice = null, hireForm = null;
+    let learningAt = 0, learningAbsent = false;
     const spoke = new Set();        // apprentices the person answered from here
     const timers = new Set();
 
@@ -801,8 +860,23 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
     });
     const feedbackUnread = () => feedback?.available === true && feedback.unread > feedbackSeen;
 
+    /** At most every 5 s (a progress event asks for the list often); a Host without it every 5 minutes. */
+    const loadLearning = (force = false) => {
+      if (!force && now() - learningAt < (learningAbsent ? 5 * 60_000 : 5000)) return loading.get('learning') ?? Promise.resolve();
+      learningAt = now();
+      return load('learning', async () => {
+        const reply = await call('learning');
+        const before = hostLearning;
+        learningAbsent = reply?.available !== true;
+        setHostLearning(learningAbsent ? null : reply.items);
+        // One finished: its duties are written now, so the list is asked again.
+        if (before && [...before].some(([id, item]) => item?.state === 'learning' && hostLearning?.get(id)?.state !== 'learning')) stateSoon();
+      });
+    };
+    const anyLearning = () => Boolean(hostLearning) && [...hostLearning.values()].some(item => item?.state === 'learning');
+
     let stateTimer = null, roomAt = 0;
-    function stateSoon() { if (stateTimer === null) stateTimer = later(() => { stateTimer = null; void loadState(); }, 350); }
+    function stateSoon() { if (stateTimer === null) stateTimer = later(() => { stateTimer = null; void loadState().then(() => loadLearning()); }, 350); }
     function roomSoon() { if (now() - roomAt >= 5000) { roomAt = now(); void loadRoom(); } }
 
     // ---- "+" ----
@@ -868,11 +942,100 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
     function isOfficeAdd(plus) { return Boolean(plus?.matches?.(OFFICE_ADD_SELECTOR)); }
     function hireFrom(plus) {
       if (isOfficeAdd(plus) && plus.isConnected) { passOffice = plus; plus.click(); passOffice = null; return; }
-      void hire();
+      openHireForm(plus);
+    }
+
+    // ---- the hire form: the position is required, the name and duties are not ----
+
+    function closeHireForm(focusBack = false) {
+      if (!hireForm) return;
+      const { node, anchor } = hireForm;
+      hireForm = null;
+      node.remove();
+      if (focusBack && anchor?.isConnected) anchor.focus?.();
+    }
+
+    function openHireForm(anchor) {
+      closeMenu();
+      closeHireForm();
+      hireError = '';
+      const form = el('form', 'rokbot-ux-menu rokbot-ux-hire');
+      form.noValidate = true;
+      form.setAttribute('role', 'dialog');
+      form.setAttribute('aria-labelledby', 'rokbot-ux-hire-title');
+      const heading = el('h2', 'rokbot-ux-hire__title', text('hire.title'));
+      heading.id = 'rokbot-ux-hire-title';
+      const field = (label, input, hint) => {
+        const wrap = el('label', 'rokbot-ux-hire__field');
+        input.placeholder = hint;
+        input.autocomplete = 'off';
+        wrap.append(el('span', '', label), input);
+        return wrap;
+      };
+      const job = el('input'); job.name = 'title'; job.required = true; job.maxLength = 120;
+      job.setAttribute('aria-required', 'true');
+      const name = el('input'); name.name = 'name'; name.maxLength = 60;
+      const duties = el('textarea'); duties.name = 'duties'; duties.rows = 3; duties.maxLength = 2000;
+      const error = el('p', 'rokbot-ux-hire__error');
+      error.id = 'rokbot-ux-hire-error'; error.setAttribute('role', 'alert'); error.hidden = true;
+      job.setAttribute('aria-describedby', error.id);
+      const jobs = el('div', 'rokbot-ux-hire__jobs');
+      for (const title of iface.jobs.slice(0, 6)) {
+        const chip = el('button', 'rokbot-ux-chip', title);
+        chip.type = 'button';
+        chip.addEventListener('click', () => { job.value = title; job.removeAttribute('aria-invalid'); error.hidden = true; job.focus(); });
+        jobs.append(chip);
+      }
+      const cancel = el('button', 'rokbot-ux-button', text('hire.cancel'));
+      cancel.type = 'button';
+      cancel.addEventListener('click', () => closeHireForm(true));
+      const submit = el('button', 'rokbot-ux-button', text('hire.submit'));
+      submit.type = 'submit'; submit.dataset.kind = 'primary'; submit.dataset.part = 'submit';
+      const actions = el('div', 'rokbot-ux-hire__actions');
+      actions.append(cancel, submit);
+      form.append(heading, field(text('hire.job'), job, text('hire.jobHint')), ...(jobs.childElementCount ? [jobs] : []),
+        field(text('hire.nameLabel'), name, text('hire.nameHint')), field(text('hire.duties'), duties, text('hire.dutiesHint')), error, actions);
+      const requestId = uuid(win?.crypto);
+      const showError = message => { setText(error, message); error.hidden = !message; };
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        if (hiring) return;
+        const title = job.value.trim();
+        if (!title) { job.setAttribute('aria-invalid', 'true'); showError(text('hire.jobMissing')); job.focus(); return; }
+        job.removeAttribute('aria-invalid');
+        showError('');
+        submit.disabled = true; setText(submit, text('hire.busy'));
+        void hire({ requestId, title, name: name.value.trim(), duties: duties.value.trim() }).then(ok => {
+          if (ok) { closeHireForm(); return; }
+          submit.disabled = false; setText(submit, text('hire.submit'));
+          showError(hireError || text('hire.failed'));
+        });
+      });
+      job.addEventListener('input', () => { if (job.value.trim()) { job.removeAttribute('aria-invalid'); showError(''); } });
+      form.addEventListener('keydown', event => {
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeHireForm(true); return; }
+        // Enter in a line sends; in the duties it starts a new line, and Ctrl/Cmd+Enter sends.
+        if (event.key === 'Enter' && event.target === duties && (event.ctrlKey || event.metaKey)) { event.preventDefault(); form.requestSubmit?.(); return; }
+        if (event.key !== 'Tab') return;
+        // Tab stays in the form, as in a dialog.
+        const all = [...form.querySelectorAll('input, textarea, button')].filter(node => !node.disabled && !node.hidden);
+        const at = all.indexOf(doc.activeElement), to = event.shiftKey ? (at <= 0 ? all.length - 1 : at - 1) : (at + 1) % all.length;
+        event.preventDefault();
+        all[to]?.focus();
+      });
+      layer(form);
+      const rect = anchor?.getBoundingClientRect?.() ?? { left: 16, top: 16, bottom: 16 };
+      const width = form.offsetWidth || 320, height = form.offsetHeight || 360;
+      const viewWidth = win?.innerWidth ?? 1280, viewHeight = win?.innerHeight ?? 800;
+      form.style.left = `${Math.max(8, Math.min(rect.left, viewWidth - width - 8))}px`;
+      form.style.top = `${rect.bottom + 6 + height > viewHeight ? Math.max(8, rect.top - height - 6) : rect.bottom + 6}px`;
+      hireForm = { node: form, anchor };
+      job.focus();
     }
 
     function onPlus(plus) {
       if (menu) { closeMenu(true); return; }
+      if (hireForm) { closeHireForm(true); return; }
       if (plusChoice(iface, experts) === 'menu') openMenu(plus);
       else hireFrom(plus);
     }
@@ -880,6 +1043,7 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
     function onClickCapture(event) {
       if (destroyed) return;
       if (menu && !menu.node.contains(event.target) && !plusFrom(event.target)) closeMenu();
+      if (hireForm && !hiring && !hireForm.node.contains(event.target) && !plusFrom(event.target)) closeHireForm();
       const plus = plusFrom(event.target);
       if (!plus || plus === passOffice) return;
       // Before the official handler (and the office's own dialog): this "+", and the office's "add", open ours.
@@ -900,18 +1064,22 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
       later(() => { mine.remove(); if (toastEl === mine) toastEl = null; }, 6000);
     }
 
-    async function hire() {
-      if (hiring || destroyed) return;
+    /** From the hire form: { requestId, title, name, duties }. True once the apprentice exists. */
+    async function hire(profile) {
+      if (hiring || destroyed) return false;
       hiring = true; hireError = '';
       scheduleSync();
       try {
-        // The Host knows these two names as placeholders (local-onboarding.mjs); wording sent by the
-        // Host does not change them.
-        await call('hire', { requestId: uuid(win?.crypto), name: TEXT[zh() ? 'zh' : 'en']['hire.name'] });
+        await call('hire', profile?.title ? profile
+          // Without a position (an older caller): the placeholder name the Host knows (local-onboarding.mjs).
+          : { requestId: uuid(win?.crypto), name: TEXT[zh() ? 'zh' : 'en']['hire.name'] });
         void loadState();
+        void loadLearning(true);
+        return true;
       } catch {
         hireError = text('hire.failed');
-        if (!doc.querySelector('.rokbot-ux-empty')) toast(hireError);
+        if (!hireForm && !doc.querySelector('.rokbot-ux-empty')) toast(hireError);
+        return false;
       } finally {
         hiring = false;
         scheduleSync();
@@ -1090,7 +1258,7 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
         }
         const item = items.get(agent.id);
         const state = rowState(agent, item, Boolean(row.querySelector('[data-grok-state="working"], .sand-agent-item__activity')));
-        const learning = learningState(agent, now()) !== '';
+        const learning = ['learning', 'stalled'].includes(learningState(agent, now()));
         if (avatar) {
           if (!dot) { dot = el('span', 'rokbot-ux-dot'); dot.setAttribute('role', 'img'); avatar.appendChild(dot); }
           if (dot.dataset.state !== state) { dot.dataset.state = state; dot.innerHTML = DOT[state]; }
@@ -1109,6 +1277,21 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
         setAttr(row, 'data-rokbot-ux-preview', words && body ? '1' : null);
         // The row is one button with its own label; this is what a screen reader adds to it.
         setAttr(row, 'aria-description', [learning ? text('learning.badge') : '', words || text(`status.${state}`)].filter(Boolean).join('，'));
+      }
+    }
+
+    /**
+     * The office drawer's 「学习中」 from the Host's word: office.js guesses it (no position, no
+     * duties), so its own tag is hidden and the Host's shown, by attributes on the heading only (the
+     * office's React tree keeps its own nodes). An older Host: the office's guess stays.
+     */
+    function syncOfficeTag() {
+      for (const drawer of doc.querySelectorAll('.rok-of .rok-of__drawer[aria-label]')) {
+        const heading = drawer.querySelector('h2');
+        if (!heading) continue;
+        const named = hostLearning ? (agents ?? []).filter(agent => !agent.isGroup && agent.name === drawer.getAttribute('aria-label')) : [];
+        const known = named.length === 1;
+        setAttr(heading, 'data-rokbot-ux-learning', known ? (learningState(named[0], now()) === 'learning' ? text('learning.badge') : 'off') : null);
       }
     }
 
@@ -1131,7 +1314,7 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
         mark.innerHTML = ICON_APPRENTICE.replace('width="18" height="18"', 'width="26" height="26"');
         const action = el('button', 'rokbot-ux-button');
         action.type = 'button'; action.dataset.kind = 'primary'; action.dataset.part = 'action';
-        action.addEventListener('click', () => void hire());
+        action.addEventListener('click', () => openHireForm(action));
         const expert = el('button', 'rokbot-ux-link');
         expert.type = 'button'; expert.dataset.part = 'expert';
         expert.addEventListener('click', () => openExperts(expert));
@@ -1195,9 +1378,11 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
       const form = main?.querySelector('.sand-prompt-form');
       let card = main?.querySelector('.rokbot-ux-learning');
       const state = agent && !phone() ? learningState(agent, now()) : '';
-      if (!form?.parentElement || !state) { card?.remove(); return; }
-      const answered = spoke.has(agent.id) || Boolean(main.querySelector('.sand-virtual-transcript [data-role="user"]'));
-      const phase = state === 'stalled' ? 'stalled' : answered ? 'learning' : 'ask';
+      const answered = Boolean(agent) && (spoke.has(agent.id) || Boolean(main?.querySelector('.sand-virtual-transcript [data-role="user"]')));
+      // Without a position (the Host's word): ask for one; once answered, the conversation goes on.
+      const untitled = state === 'untitled' ? (answered ? '' : now() - (Number(agent.createdAt) || 0) >= LEARNING_WAIT_MS ? 'stalled' : 'ask') : null;
+      if (!form?.parentElement || !state || untitled === '') { card?.remove(); return; }
+      const phase = untitled ?? (state === 'stalled' ? 'stalled' : state === 'learning' && hostLearning ? 'learning' : answered ? 'learning' : 'ask');
       if (!card || card.parentElement !== form.parentElement) {
         card?.remove();
         card = el('div', 'rokbot-ux-learning');
@@ -1693,6 +1878,7 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
       syncHeader(main);
       syncDown(main, agent);
       syncLearning(main, agent);
+      syncOfficeTag();
       syncDecisions(main);
       syncAccountMenu();
       syncFeedbackDot();
@@ -1722,14 +1908,17 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
     const stopProgress = typeof onProgress === 'function' ? onProgress(() => { stateSoon(); roomSoon(); }) : null;
     const every = (fn, ms) => { const id = setInterval(() => { if (!destroyed && doc.visibilityState !== 'hidden') fn(); }, ms); id.unref?.(); return id; };
     const intervals = [every(() => { void loadState(); void loadRoom(); }, 30_000), every(() => { void loadInterface(); void loadExperts(); void loadCost(); }, 5 * 60_000),
-      every(() => { void loadFeedback(); }, FEEDBACK_POLL_MS)];
+      every(() => { void loadFeedback(); }, FEEDBACK_POLL_MS),
+      // While one is learning, its end shows within 15 s.
+      every(() => { if (anyLearning()) void loadLearning(true); }, LEARNING_POLL_MS)];
 
-    void loadInterface(); void loadState(); void loadRoom(); void loadExperts(); void loadAccount(); void loadAbout(); void loadCost(); void loadFeedback();
+    void loadInterface(); void loadState(); void loadRoom(); void loadExperts(); void loadAccount(); void loadAbout(); void loadCost(); void loadFeedback(); void loadLearning(true);
     try { sync(); } catch {}
 
     return {
-      refresh: () => Promise.all([loadInterface(), loadState(), loadRoom(), loadExperts(), loadAccount(), loadAbout(), loadCost(true), loadFeedback()]).then(() => { try { sync(); } catch {} }),
+      refresh: () => Promise.all([loadInterface(), loadState(), loadRoom(), loadExperts(), loadAccount(), loadAbout(), loadCost(true), loadFeedback(), loadLearning(true)]).then(() => { try { sync(); } catch {} }),
       hire,
+      openHireForm: anchor => openHireForm(anchor ?? null),
       openExperts: () => openExperts(null),
       openCost,
       destroy() {
@@ -1743,10 +1932,10 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
         try { stopProgress?.(); } catch {}
         for (const id of intervals) clearInterval(id);
         for (const id of timers) clearTimeout(id);
-        closeMenu(); closeExperts(); closeCostPage(false); toastEl?.remove();
+        closeMenu(); closeHireForm(); closeExperts(); closeCostPage(false); toastEl?.remove();
         syncHeading(doc.querySelector('.sand-settings-layout'), false);
         for (const node of doc.querySelectorAll('.rokbot-ux-dot, .rokbot-ux-badge, .rokbot-ux-preview, .rokbot-ux-room, .rokbot-ux-down, .rokbot-ux-learning, .rokbot-ux-empty, .rokbot-ux-cost-line, .rokbot-ux-settings-card, .rokbot-ux-menu-version, [data-rokbot-ux-feedback]')) node.remove();
-        for (const name of ['data-rokbot-ux-hidden', 'data-rokbot-ux-keep', 'data-rokbot-ux-account-menu', 'data-rokbot-ux-fixed-menu', 'data-rokbot-ux-unread-dot']) for (const node of doc.querySelectorAll(`[${name}]`)) node.removeAttribute(name);
+        for (const name of ['data-rokbot-ux-hidden', 'data-rokbot-ux-keep', 'data-rokbot-ux-account-menu', 'data-rokbot-ux-fixed-menu', 'data-rokbot-ux-unread-dot', 'data-rokbot-ux-learning']) for (const node of doc.querySelectorAll(`[${name}]`)) node.removeAttribute(name);
         for (const name of ['data-rokbot-ux-settings', 'data-rokbot-ux-admin', 'data-rokbot-ux-profile', 'data-rokbot-ux-desktop']) doc.documentElement?.removeAttribute?.(name);
       },
     };
@@ -1754,7 +1943,7 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
 
   return {
     INTERFACE_DEFAULTS, BANNED_WORDS, TEXT, CACHE_KEY, LEARNING_WAIT_MS, LEARNING_SHOWN_MS, PLUS_SELECTOR, OFFICE_ADD_SELECTOR,
-    ACCOUNT_CACHE_KEY, MENU_ICONS, FEEDBACK_POLL_MS,
+    ACCOUNT_CACHE_KEY, MENU_ICONS, FEEDBACK_POLL_MS, LEARNING_POLL_MS, setHostLearning,
     normalizeInterface, isZh, textOf, learningState, rowState, previewOf, plusChoice, approvalWords, uuid,
     simpleSettings, displayVersion, formatMoney, costLine, memberRows, plainName, dutiesOf, fullProfile,
     installApprenticeUx,

@@ -229,6 +229,10 @@ RokBot 彻底舍弃了旧版「WebView 套壳 Windows 前端」的做法，改�
 
 配置了 `ROKBOT_HELP_*`（见 [部署指南 §5](deployment.md)）的 Host 给每个账号建一个「系统助手」。Host 服务的 `system-assistant.mjs` 按专家副本的办法（先登记主人，再用分享导入器创建，失败回滚）对账并把对应关系写进 `/data/system-assistants.json`；运行时的 `system-assistant.mjs` 读同一份文件：只给它挂 `search_help` 工具、在它自己的回合里加一段中文规则（`prompt-runtime.mjs`），并在核心的 `AgentLifecycle` 上拒绝删除和改名字/岗位/职责。运行时不能访问其他主机，`search_help` 经本机 `/internal/help/search`（内部令牌）由 Host 服务去查帮助中心。客户端头像菜单的「我要反馈/吐槽」用 `/local/help/ticket` 取带票据的窗口地址，`/local/help/unread` 取未读数（`help-center.mjs`）。
 
+### 学徒的学习期
+
+带岗位新建的普通 Bot 先进学习期（[client-ux-v2.md §17](client-ux-v2.md)）。运行时的 `apprentice-learning.mjs` 持有 `/data/apprentice-learning.json`：`local-onboarding.mjs` 在新建时记为学习中并压掉开场，`sendPrompt` 把学习期间的消息先存下再立刻回一句（不调模型），群里和主动巡检跳过它。Host 服务的 `apprentice-learning.mjs` 经 `localApplicationRpc`（`rokbot.apprentice.list|finish`）依次做岗位资料、写职责（`learning.mjs` 的 `memoryExtraction` 路由）、知识库一次学习，15 分钟为限；结束时运行时发总结并把存下的消息合成一轮。客户端用 `/local/apprentice-learning` 显示「学习中」。
+
 ## 目录与关键文件
 
 | 路径 | 内容 |

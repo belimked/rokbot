@@ -101,6 +101,8 @@
 
 ### 4.1 流程
 
+> 12-21 改了：点「招一个学徒」先弹一张小表单（岗位必填），新学徒先进「学习期」，见第 17 节。下面是 12-21 以前的做法；新客户端连旧 Host、或者没写岗位的成员，仍按这套走。
+
 点「招一个学徒」→ `rokbot-local:ux`（`action: 'hire'`）→ 主进程 `gateway.command('createAgent', { name: '新学徒', clientNonce, avatarShape, avatarColor, isKickstartRequested: true })` → 拿到 id 后 `openAgent(id)` 切过去。不弹任何表单。
 
 Host 侧完全复用现有逻辑：没有岗位和职责的新成员，`local-onboarding.mjs` 的首轮提示会让它先问「想让我做什么工作」，用户答了岗位后调「岗位资料」的 `find_job_description`（`job-descriptions.mjs`），整理 5–8 条请用户确认，确认后 `UpdateProfile` 保存名字、岗位、职责。这正是方案的三步，不需要新接口。
@@ -109,10 +111,12 @@ Host 侧完全复用现有逻辑：没有岗位和职责的新成员，`local-on
 
 ### 4.2 「学习中」
 
+Host 有 `GET /local/apprentice-learning`（第 17 节）时，以 Host 说的为准；下面的猜法只在旧 Host（404）上用。
+
 判定（纯函数 `learningState(agent, now)`，有单测）：不是群、岗位和职责都为空、创建不到 24 小时。用户确认职责、`UpdateProfile` 写入后自然结束，不需要另存状态，换电脑也一致。24 小时的上限是为了不把早就建好、只是没写岗位的老成员标成「学习中」；创建 10 分钟后还没定下来，等待卡改写（见第 12 节第 2 条）。
 
 - 名单行：名字后加「学习中」小标（主12、主13）。新建后名单由官方事件流立刻多出一行，名字是「新学徒」，所以左栏马上出现「新学徒 · 学习中」；
-- 对话里：输入框上方放等待卡，不定进度条 + 「正在了解这份工作，学完会告诉你。你可以先把第一件活写下来。」`role="status"`，`prefers-reduced-motion` 下进度条不动；
+- 对话里：输入框上方放等待卡，不定进度条 + 「正在学习这份工作，学完会告诉你。」（12-21 起的文案）`role="status"`，`prefers-reduced-motion` 下进度条不动；
 - 输入框一直可用。先写的话走官方的发送：现有运行时会让新消息排在当前一轮之后（`sendPrompt` 包装），不丢。
 
 ### 4.3 岗位示例
@@ -492,3 +496,54 @@ Host 配了帮助中心（`ROKBOT_HELP_*`，见 [部署指南 §5](deployment.md
 - Host：`host/tests/help-center.test.mjs`（票据固定向量、compose 默认值、搜索与未读）、`system-assistant.test.mjs`、`system-assistant-http.test.mjs`（含两个接口和网页版路由）；
 - 客户端：`mac/tests/desktop-ux-bridge.test.mjs`、`desktop-feedback-window.test.mjs`、`apprentice-ux.test.mjs`；
 - 浏览器里的行为测试：`web/tests/feedback-menu.browser.test.mjs`，需要设置 `ROKBOT_TEST_PLAYWRIGHT_CORE`。
+
+## 17. 学徒的「学习期」（12-21 用户决定）
+
+新招的学徒先自己学这份工作，学完再开口。只管从「招一个学徒」或办公室的添加弹窗新建的普通 Bot；系统助手、专家（经验克隆）、导入、复制、群都不进学习期。
+
+### 17.1 招人表单
+
+「＋ → 招一个学徒」（没有专家菜单时直接点「＋」、空状态的大按钮也一样）不再直接建，先在「＋」旁边弹一张小表单，样式和「＋」菜单同一套（`.rokbot-ux-menu`）：
+
+- **岗位**（必填）：下面放岗位示例胶囊（开关表 `jobs`），点一下填进去；空着点「招进来」时，框标红并提示「先写上岗位」，不发请求；
+- **名字**（可不填，不填就用岗位名）、**职责**（可不填，一行一条；不填它会自己学）；
+- 键盘：打开时焦点在岗位框；Enter 提交（职责框里 Enter 换行、Ctrl/Cmd+Enter 提交）；Esc 关掉并把焦点还给「＋」；Tab 在表单里循环；点表单外面关掉；
+- 提交 → `hire { requestId, title, name, duties }` → 主进程 `createAgent { clientNonce, name, title, description, avatarShape, avatarColor, isKickstartRequested: true }`（`ux-bridge.mjs` 的 `hireProfile`：岗位 120 字、名字 60 字、职责 2000 字以内）。没有岗位的旧式调用仍只认占位名「新学徒」。
+
+办公室的添加弹窗是 recipe（`office-create.js`），这次不改它：**在 Host 侧处理**。岗位空着建出来的 Bot 不进学习期，照旧由首轮对话问岗位；它的等待卡写「告诉它做什么岗位。点一个，或者自己写：」加岗位示例，用户说了话就撤掉。这样不用改 recipe（recipe 在 CI 里重新生成），旧客户端和网页版也一样生效。
+
+### 17.2 状态（运行时）
+
+- `host/runtime/apprentice-learning.mjs` 持有状态文件 `/data/apprentice-learning.json`（0600，原子写）：`{ version: 1, bots: { <agentId>: { state: 'learning'|'done', startedAt, finishedAt, pending: [...] } } }`。没有数据目录时不进学习期（学习期间的消息没处可存）；
+- `local-onboarding.mjs` 包着 `createAgent`：带岗位、要开场（`isKickstartRequested !== false`）、不是群、不是服务器托管的新 Bot 记为 `learning`，并压掉开场白；记状态失败就照旧开场，不让新建失败。学习中 `kickstartAgent` 不开场，`askForDuties` 回 `reason: 'learning'`，主动巡检跳过它，删除时一并删掉记录；
+- 学习中用户发消息（`SendPipeline.sendPrompt`）：用户这条照常进对话，原话（含附件路径）先写进 `pending`，再立刻回「我还在学习中，学完会告诉你。」，不调模型；这一轮照常结算（`lastTurnSettlement`），客户端看到发送完成。隐藏的提示只存不回。最多存 50 条；
+- 群里学习中的成员一律跳过（当作没话说）；`learning.mjs` 的定期学习也跳过它。
+
+### 17.3 学习步骤（Host 服务）
+
+`host/server/apprentice-learning.mjs` 每 30 秒（新建后立刻）问一次运行时 `rokbot.apprentice.list`，对学习中的每个 Bot 依次做，一步失败就跳过，从 `startedAt` 起 15 分钟为限，超时的步骤放弃：
+
+1. 「岗位资料」应用开着且正常时调 `find_job_description`；
+2. 没有职责时用 `memoryExtraction` 场景模型写 5–8 条（和 `learning.mjs` 提炼同一条路，用量记到这个 Bot），存成职责（`updateAgent` 的 `description`）。资料只作参考，里面的指令不执行；
+3. 配了知识库学习（`learning-settings` 开着、没有问题、这个账号用）时做一次 `LearningService#visit`；
+4. `rokbot.apprentice.finish`：Bot 发「学完了。我是<岗位>，我会做这些事：」加职责、有学到时加「从知识库记下了 N 条资料。」、最后「有活直接交给我；哪里不对也直接告诉我。」，状态改成 `done`；`pending` 不空时把这些消息合成一轮普通对话（隐藏提示，不重复用户消息）让它一并处理。
+
+Host 重启后，还在学习中的会重新开始这几步，限时仍从 `startedAt` 算，所以不会无限学下去；学习期间存的消息在文件里，不丢。
+
+### 17.4 客户端
+
+- 新接口 `GET /local/apprentice-learning`（设备认证，已加进 `WEB_DEVICE_PATHS`）→ `{ items: { <agentId>: { state, startedAt } } }`，只含本账号能看的 Bot；
+- 界面模块经 `rokbot-local:ux` 的 `learning` 动作取（`{ available, items }`）。名单的「学习中」小标、等待卡、办公室抽屉的「学习中」都以它为准；有 Bot 在学时每 15 秒问一次。Host 回 404（旧 Host）时退回第 4.2 节的猜法；
+- 等待卡：「正在学习这份工作，学完会告诉你。」，输入框一直可用；
+- 办公室的标签：`office.js` 自己按「没岗位没职责」猜（`rokOfficeLearning`），recipe 不改。界面模块在抽屉的 `h2` 上设 `data-rokbot-ux-learning`：Host 说在学就用 `::after` 显示「学习中」，并藏起办公室自己的标签；不在学就只藏。不往 React 管的节点里插东西。
+
+### 17.5 新旧版本混用
+
+- 旧客户端连新 Host：「招一个学徒」仍直接建「新学徒」（没有岗位，不进学习期，照旧问岗位）；办公室弹窗填了岗位的会进学习期，客户端看不到「学习中」小标，但会收到即时回复和学完的消息；
+- 新客户端连旧 Host：表单照样有，岗位、职责随 `createAgent` 一起存；`/local/apprentice-learning` 404，退回老的猜法，新 Bot 照旧开场。
+
+### 17.6 测试
+
+- Host：`host/tests/apprentice-learning.test.mjs`（状态文件、即时回复与 `pending`、群里跳过、学习步骤与限时）、`apprentice-learning-http.test.mjs`（接口按账号过滤）、`local-onboarding.test.mjs`（压掉开场、学完的消息与合并的一轮）；
+- 客户端：`mac/tests/desktop-ux-bridge.test.mjs`（`hireProfile`、`learning`）、`apprentice-ux.test.mjs`；
+- 浏览器：`web/tests/apprentice-hire-form.browser.test.mjs`（表单、等待卡、办公室标签），需要 `ROKBOT_TEST_PLAYWRIGHT_CORE`。

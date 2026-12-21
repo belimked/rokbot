@@ -189,8 +189,9 @@
     if (typeof fn !== 'function' || !agent || typeof agent !== 'object') return false;
     const hasDuties = typeof agent.description === 'string' && agent.description.trim() !== '';
     const created = typeof agent.createdAt === 'string' && !/^\d+$/.test(agent.createdAt) ? Date.parse(agent.createdAt) : Number(agent.createdAt);
-    // 'stalled' (waiting long for its work to be written down) is still learning.
-    return fn({ ...agent, hasDuties, createdAt: created }, now) !== '';
+    // 'stalled' (waiting long for its work to be written down) is still learning; 'untitled' (no
+    // position, so it does not learn) is not.
+    return ['learning', 'stalled'].includes(fn({ ...agent, hasDuties, createdAt: created }, now));
   }
 
   /**

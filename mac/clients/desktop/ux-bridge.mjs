@@ -8,6 +8,8 @@
 /** The names an apprentice is created with; the Host's first turn knows them (local-onboarding.mjs). */
 export const APPRENTICE_NAMES = ['新学徒', 'New apprentice'];
 
+// The same limits as the office's add dialog (office-create.js).
+export const HIRE_LIMITS = Object.freeze({ name: 60, title: 120, duties: 2000 });
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const EXPERT_ID = /^[0-9a-f]{16}$/;
 // The avatar looks of the official client, in its order (office-create.js uses the same lists).
@@ -71,6 +73,32 @@ export function listedAgent(agent) {
   };
 }
 
+/**
+ * What createAgent gets from the hire form: the position is required; without a name the apprentice
+ * is called by its position. A request without a position (an older interface) keeps the placeholder
+ * name, and the Host then welcomes it and asks for the position (local-onboarding.mjs).
+ */
+export function hireProfile(payload) {
+  const clean = (value, max) => String(value ?? '').replace(/\r/g, '').trim().slice(0, max);
+  const title = clean(payload?.title, HIRE_LIMITS.title).replace(/\s+/g, ' ');
+  if (!title) {
+    const name = String(payload?.name ?? '');
+    if (!APPRENTICE_NAMES.includes(name)) throw new Error('Invalid name');
+    return { name, description: '' };
+  }
+  const name = clean(payload?.name, HIRE_LIMITS.name).replace(/\s+/g, ' ') || title.slice(0, HIRE_LIMITS.name);
+  return { name, title, description: clean(payload?.duties, HIRE_LIMITS.duties) };
+}
+
+/** { agentId: { state, startedAt } } of GET /local/apprentice-learning, kept to what the interface reads. */
+export function learningItems(reply) {
+  const items = {};
+  for (const [id, item] of Object.entries(reply?.items && typeof reply.items === 'object' ? reply.items : {}).slice(0, 500)) {
+    if (/^[A-Za-z0-9_-]{1,128}$/.test(id) && ['learning', 'done'].includes(item?.state)) items[id] = { state: item.state, startedAt: Number(item.startedAt) || 0 };
+  }
+  return items;
+}
+
 /** The help center's feedback window address the Host signed, or null for anything that is not one. */
 export function feedbackUrl(value) {
   if (typeof value !== 'string' || value.length > 4096) return null;
@@ -95,14 +123,14 @@ export function createUxBridge({ request, command, openAgent = () => {}, version
   };
 
   async function hire(payload) {
-    const requestId = String(payload?.requestId ?? ''), name = String(payload?.name ?? '');
+    const requestId = String(payload?.requestId ?? '');
     if (!UUID.test(requestId)) throw new Error('Invalid request');
-    if (!APPRENTICE_NAMES.includes(name)) throw new Error('Invalid name');
+    const profile = hireProfile(payload);
     // A second click while the first is on its way gets the same apprentice.
     if (!hiring.has(requestId)) {
       const work = (async () => {
         const agents = await command('listAgents', {}, timeout(15000)).catch(() => []);
-        const reply = await command('createAgent', { clientNonce: requestId, name, description: '', ...newLook(agents, requestId),
+        const reply = await command('createAgent', { clientNonce: requestId, ...profile, ...newLook(agents, requestId),
           isKickstartRequested: true }, timeout(30000));
         const agentId = reply?.agent?.id;
         if (typeof agentId !== 'string' || !agentId) throw new Error('No apprentice was created');
@@ -180,6 +208,11 @@ export function createUxBridge({ request, command, openAgent = () => {}, version
       }
       case 'use-expert': return useExpert(payload);
       case 'hire': return hire(payload);
+      // Which Bots are learning their job; available: false on a Host before the learning period.
+      case 'learning': {
+        const reply = await absent(() => request('/local/apprentice-learning', null, timeout(15000), 'GET'), null);
+        return { available: reply !== null, items: learningItems(reply) };
+      }
       // Who is signed in, for which settings page to show; display only, the Host checks every request.
       case 'account': {
         const status = await request('/local/status', null, timeout(15000), 'GET');
