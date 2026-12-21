@@ -255,6 +255,12 @@ test('a rename or removal the Host refuses is shown once; the reply still goes b
   port.send({ kind: 'request', requestId: 'broken', method: 'deleteAgent', args: { id: 'b' } });
   for (let i = 0; i < 6; i++) await turn();
   assert.deepEqual(shown, ['系统助手的名字、岗位和职责是固定的，不能修改', '系统助手不能删除'], 'only refused renames and removals');
-  const failed = Object.fromEntries(port.replies.filter(f => f.kind === 'reply').map(f => [f.requestId, f.outcome.failure.httpStatus]));
-  assert.deepEqual(failed, { rename: 403, remove: 403, other: 403, broken: 500 });
+  const failed = Object.fromEntries(port.replies.filter(f => f.kind === 'reply').map(f => [f.requestId, f.outcome.failure]));
+  // A refused rename goes back as the interface's own refused-rename failure code, not as an
+  // unreachable Host, so the interface rolls the name back instead of holding it to send again.
+  assert.deepEqual(failed.rename, { code: 'gateway-command-failed', message: '系统助手的名字、岗位和职责是固定的，不能修改', httpStatus: 403, failureCode: 'agent-rename/refused' });
+  assert.equal(failed.remove.httpStatus, 403);
+  assert.equal(failed.remove.failureCode, undefined, 'a refused removal: the interface puts the row back itself');
+  assert.equal(failed.other.transportKind, 'access_denied', 'other 403s are unchanged');
+  assert.equal(failed.broken.httpStatus, 500);
 });

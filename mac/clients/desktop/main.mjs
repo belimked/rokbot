@@ -306,14 +306,23 @@ function updateMenu() {
         { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }, { role: 'quit' }] },
       { role: 'fileMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]));
 }
-// A rename or removal the Host refused (gateway.mjs onRefused): the interface would say nothing.
-// The same message once, even when the interface sends the call twice.
+// A rename or removal the Host refused (gateway.mjs onRefused): the interface would say nothing, or
+// only 「无法保存」. The same message once, and not when the interface's own dialog already shows
+// it (a rename in the list).
 let lastRefusal = { text: '', at: 0 };
 function showRefusal(text) {
   const now = Date.now();
   if (!text || !mainWindow || mainWindow.isDestroyed() || (text === lastRefusal.text && now - lastRefusal.at < 3000)) return;
   lastRefusal = { text, at: now };
-  void dialog.showMessageBox(mainWindow, { type: 'info', message: text, buttons: [localText('知道了', 'OK')] }).catch(() => {});
+  const win = mainWindow;
+  const shown = `[...document.querySelectorAll('[role=dialog],[role=alertdialog]')].some(node => node.textContent?.includes(${JSON.stringify(text)}))`;
+  setTimeout(() => {
+    if (win.isDestroyed()) return;
+    void win.webContents.executeJavaScript(shown, true).catch(() => false).then(already => {
+      if (!already && !win.isDestroyed())
+        return dialog.showMessageBox(win, { type: 'info', message: text, buttons: [localText('知道了', 'OK')] });
+    }).catch(() => {});
+  }, 400);
 }
 async function showWorkspace() {
   const pairingWindow = connectWindow;

@@ -122,14 +122,16 @@ const gateway = createGateway({
   onStateChanged: () => reportConnection(),
   onRefused: text => showRefusal(text),
 });
-// A rename or removal the Host refused: the interface would say nothing. Once per message, after
-// the reply has gone back to the interface.
+// A rename or removal the Host refused: the interface would say nothing, or only 「无法保存」. Once
+// per message, and not when the interface's own dialog already shows it (a rename in the list).
 let lastRefusal = { text: '', at: 0 };
+const REFUSAL_DIALOG_SHOWN = text => [...document.querySelectorAll('[role=dialog],[role=alertdialog]')]
+  .some(node => node.textContent?.includes(text));
 function showRefusal(text) {
   const now = Date.now();
   if (text === lastRefusal.text && now - lastRefusal.at < 3000) return;
   lastRefusal = { text, at: now };
-  setTimeout(() => alert(text), 0);
+  setTimeout(() => { if (!REFUSAL_DIALOG_SHOWN(text)) alert(text); }, 400);
 }
 async function refreshRole() {
   try {

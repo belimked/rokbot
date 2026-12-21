@@ -163,13 +163,21 @@ export function searchAnswer(answer) {
   return { matches, coverage: coverage === 'recent' || coverage === 'resumable' ? answer.coverage : { kind: 'complete' } };
 }
 
-// The interface renames and removes a Bot before the Host answers, and says nothing when the Host
-// refuses (「系统助手不能删除」, a member's limits): the refusal is shown (onRefused) and the Host
-// sends the roster again so the list is right. Same as the desktop gateway.
+// The interface renames and removes a Bot before the Host answers. It reads a failure without a
+// failure code it knows as an unreachable Host, so it held a refused rename to send again, kept
+// the refused name and said nothing. A refused rename goes back as the interface's own
+// `agent-rename/refused`: it rolls the name back, and the rename in the list shows the message in
+// its own dialog. Refusals are also shown here (onRefused) where the interface says nothing or
+// only 「无法保存」; a refused removal already puts the row back.
+// Same as the desktop gateway.
 const REFUSAL_SHOWN = new Set(['updateAgent', 'deleteAgent', 'deleteAgents']);
 export const refusalToShow = (method, error) =>
   REFUSAL_SHOWN.has(method) && error?.httpStatus === 403 && typeof error.message === 'string' && error.message.trim()
     ? error.message.trim() : null;
+export function refusedFailure(method, error) {
+  const message = method === 'updateAgent' ? refusalToShow(method, error) : null;
+  return message ? { code: 'gateway-command-failed', message, httpStatus: 403, failureCode: 'agent-rename/refused' } : null;
+}
 
 export function createGateway({ onUnauthorized, onConnected, onStateChanged, onRefused, streamIdleTimeoutMs = 45000 } = {}) {
   const lifetime = new AbortController();
@@ -400,6 +408,11 @@ export function createGateway({ onUnauthorized, onConnected, onStateChanged, onR
           const transportKind = call.signal.aborted ? undefined : classifyTransportKind(error);
           const refusal = call.signal.aborted ? null : refusalToShow(frame.method, error);
           if (refusal) { try { onRefused?.(refusal); } catch {} }
+          const refused = call.signal.aborted ? null : refusedFailure(frame.method, error);
+          if (refused) {
+            send({ kind: 'reply', requestId: frame.requestId, outcome: { status: 'failed', failure: refused } });
+            return;
+          }
           send({ kind: 'reply', requestId: frame.requestId, outcome: { status: 'failed', failure: {
             code: call.signal.aborted ? 'cancelled' : error instanceof SyntaxError ? 'gateway-malformed-reply' : 'gateway-command-failed',
             message: error.message,

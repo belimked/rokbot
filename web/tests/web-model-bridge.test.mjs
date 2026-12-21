@@ -783,3 +783,16 @@ test('gateway.js shows a rename or removal the Host refuses, and nothing else (s
     assert.equal(show('updateAgent', { httpStatus: 403, message: '  ' }), null);
   }
 });
+
+test('gateway.js answers a refused rename or removal as the Host\'s answer, not as an unreachable Host', async t => {
+  const { clientStage } = await stageClientDir(t);
+  const { refusedFailure } = await import(pathToFileURL(path.join(clientStage, 'gateway.js')).href);
+  const desktop = await import(pathToFileURL(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../mac/clients/desktop/gateway.mjs')).href);
+  for (const refused of [refusedFailure, desktop.refusedFailure]) {
+    assert.deepEqual(refused('updateAgent', { httpStatus: 403, message: '系统助手的名字、岗位和职责是固定的，不能修改', transportKind: 'access_denied' }),
+      { code: 'gateway-command-failed', message: '系统助手的名字、岗位和职责是固定的，不能修改', httpStatus: 403, failureCode: 'agent-rename/refused' });
+    assert.equal(refused('deleteAgents', { httpStatus: 403, message: '系统助手不能删除' }), null, 'the interface puts a refused removal back itself');
+    assert.equal(refused('sendPrompt', { httpStatus: 403, message: 'x' }), null);
+    assert.equal(refused('updateAgent', { httpStatus: 401, message: 'x' }), null);
+  }
+});
