@@ -91,11 +91,13 @@ function featureSettings(raw, users = null) {
 }
 
 export class ClientFeatures {
-  constructor({ dataDir, users, features = CLIENT_FEATURES, read = path => readFile(new URL(path, FILES), 'utf8'), desktop = () => true }) {
+  constructor({ dataDir, users, features = CLIENT_FEATURES, read = path => readFile(new URL(path, FILES), 'utf8'), desktop = () => true, fixedBots = () => [] }) {
     this.features = features;
     this.users = users;
     this.read = read;
     this.desktop = desktop;
+    // The account's system assistant(s): the clients leave out their delete entries.
+    this.fixedBots = fixedBots;
     this.store = new JsonStore(join(dataDir, 'client-features.json'), { version: 1, settings: {}, answers: {} });
     this.code = new Map();
   }
@@ -140,7 +142,9 @@ export class ClientFeatures {
         renew: Boolean(answer?.enabled && answer.consent < feature.consent) });
     }
     // `desktop: false`: the Host's desktop is off, so the clients hide the Bot's computer entry.
-    return { features: list, interface: { ...this.interface(), ...(this.desktop() === false ? { desktop: false } : {}) } };
+    const fixed = [...(this.fixedBots(userId) ?? [])].filter(id => typeof id === 'string');
+    return { features: list, interface: { ...this.interface(), ...(this.desktop() === false ? { desktop: false } : {}),
+      ...(fixed.length ? { systemAssistants: fixed } : {}) } };
   }
 
   interface() { return interfaceSettings(this.store.value.interface); }

@@ -55,6 +55,7 @@ import { publishAutomationsForSession } from './local-state-tools.mjs';
 import { createProactiveEngine } from './proactive-engine.mjs';
 import { installRunLimit } from './run-limit.mjs';
 import { withRunScenario } from './run-scenario.mjs';
+import { createSearchHelpTool, installSystemAssistantGuard, isSystemAssistant, withPromptAgent } from './system-assistant.mjs';
 import { describeTurnFailure } from './turn-failure-notice.mjs';
 import { isSummarizingAgent } from './host-summarize.mjs';
 import { Models } from '../server/models.mjs';
@@ -1353,11 +1354,16 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
     getOfferedTools: () => lastOfferedTools,
     getInstalledSkillIds,
   });
+  // search_help is the system assistant's alone (system-assistant.mjs); checked per turn, so the
+  // tool appears even when the runner was made before the Host service recorded the Bot.
+  let searchHelpTool = null;
   const createTurnAgentComposition = createSelfHostedTurnAgentComposition(
     library,
     (names) => { lastOfferedTools = names; },
     getSanitizeOpts,
-    () => localExtraTools,
+    () => (isSystemAssistant(agentId, dataDir)
+      ? [...localExtraTools, searchHelpTool ??= createSearchHelpTool(library, { agentId })]
+      : localExtraTools),
   );
 
   const runner = new RunnerClass({
@@ -1456,8 +1462,9 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
       const userText = typeof typedText === 'string'
         ? typedText
         : (typeof prompt === 'string' ? prompt : '');
-      // Sessions this run creates read its kind (proactive check-in, routine) for scenario routing.
-      return withRunScenario(options, () => turnProvenance.run({
+      // Sessions this run creates read its kind (proactive check-in, routine) for scenario routing;
+      // the prompt policy reads which Bot is running (the system assistant's own rules).
+      return withPromptAgent(agentId, () => withRunScenario(options, () => turnProvenance.run({
         hidden: options?.hidden === true,
         requestSource: options?.requestSource,
         inAutomationRun: options?.inAutomationRun === true,
@@ -1489,7 +1496,7 @@ export function createRunnerForSession(library, tm, session, { extensions, emitG
           if (!aborted && !result?.pausedForUpgrade) tm.rokbotTaskProgress?.clearFailure?.(agentId);
           tm.rokbotTaskProgress?.invalidateAndEmit?.(agentId);
         }
-      }));
+      })));
     };
   }
   tm.rokbotBackgroundRecovery?.attachRunner(runner, agentId);
@@ -2236,6 +2243,8 @@ export function installLocalHarnessBridge(library, { extensions, emitGatewayEven
     wrappedDeleteAgents.__rokbotRunnerEvict = true;
     AgentLifecycle.prototype.deleteAgents = wrappedDeleteAgents;
   }
+  // 「系统助手不能删除」 and its fixed profile, for every caller (system-assistant.mjs).
+  installSystemAssistantGuard(AgentLifecycle);
 
   if (TranscriptManager) {
     if (typeof TranscriptManager.prototype.applyLocalFederationEntry !== 'function') {
@@ -2833,6 +2842,7 @@ export function decorateHostExtensionsFor2bb5e41(extension, api, { context, libr
           return (api.getPauseState?.()?.owner ?? null) === null;
         },
         runWake,
+        skipAgent: (targetId) => isSystemAssistant(targetId, dataDir),
         log: (line) => (api.hostLog ? api.hostLog(line) : console.log(line)),
       });
       api.rokbotProactive = proactive;

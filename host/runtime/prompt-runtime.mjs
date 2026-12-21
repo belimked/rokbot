@@ -7,6 +7,7 @@ import {
   buildRokBotAppUiDirective,
   rewriteRokBotSettingsGuidance,
 } from './rokbot-settings-catalog.mjs';
+import { currentPromptAgent, systemAssistantDirectiveFor } from './system-assistant.mjs';
 
 function memoryAccessDirective(memoryRoot) {
   const root = memoryRoot.replace(/\/+$/, '') || '/';
@@ -46,6 +47,8 @@ export async function installLocalPromptPolicy(directory, library, {
   taskProgressGuide = (process.env.ROKBOT_TASK_PROGRESS_PROMPT ?? '1') !== '0' && Boolean(library),
   appUiGuide = (process.env.ROKBOT_APP_UI_PROMPT ?? '1') !== '0' && Boolean(library),
   modelIdentity = null,
+  // Rules for one Bot's own turns (the system assistant's); the runner records which Bot is running.
+  agentDirective = () => systemAssistantDirectiveFor(currentPromptAgent(), directory),
 } = {}) {
   const settingsPath = join(directory, 'prompt-settings.json'), catalogPath = join(directory, 'prompt-catalog.json');
   const voicePath = join(directory, 'voice.json');
@@ -90,6 +93,8 @@ export async function installLocalPromptPolicy(directory, library, {
   const policy = {
     snapshot() {
       const frozen = structuredClone(settings.entries), voice = voiceCalls;
+      let ownDirective = null;
+      try { ownDirective = agentDirective?.() ?? null; } catch { ownDirective = null; }
       let id, assembly, tools;
       function publish() {
         if (!id || !assembly) return;
@@ -113,6 +118,11 @@ export async function installLocalPromptPolicy(directory, library, {
         if (role === 'parent' && taskProgressGuide) directives.push(taskProgressDirective());
         if (role === 'parent' && appUiGuide && !rendered.includes(ROKBOT_APP_UI_DIRECTIVE_MARKER)) directives.push(buildRokBotAppUiDirective());
         if (role === 'parent' && voice) directives.push(VOICE_CALL_DIRECTIVE);
+        if (role === 'parent') {
+          let own = ownDirective;
+          try { own = agentDirective?.() ?? ownDirective; } catch { /* keep the one read at snapshot time */ }
+          if (typeof own === 'string' && own) directives.unshift(own);
+        }
         for (const directive of directives) {
           try {
             rendered = validatePrompt(`${rendered.trimEnd()}\n\n${directive}`);

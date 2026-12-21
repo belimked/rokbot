@@ -27,9 +27,10 @@ export class Experts {
   /**
    * hostCall reaches the runtime. allow(user) throws when the account may not add a Bot;
    * assign(agentId, user) records the owner before the copy exists, release(agentId) takes that back.
+   * excluded(agentId) names Bots that cannot be experts (the system assistants).
    */
-  constructor({ dataDir, hostCall, allow = () => {}, assign = async () => {}, release = async () => {} }) {
-    Object.assign(this, { hostCall, allow, assign, release });
+  constructor({ dataDir, hostCall, allow = () => {}, assign = async () => {}, release = async () => {}, excluded = () => false }) {
+    Object.assign(this, { hostCall, allow, assign, release, excluded });
     this.store = new JsonStore(join(dataDir, 'experts.json'), { version: 1, items: [], uses: [] });
     this.running = new Map();
   }
@@ -38,7 +39,7 @@ export class Experts {
   async #agents() {
     check(this.hostCall, 503, 'Host is unavailable');
     const rows = await this.hostCall('listAgents', {});
-    return (Array.isArray(rows) ? rows : rows?.agents ?? []).filter(agent => AGENT_ID.test(agent?.id ?? '') && agent.isGroup !== true);
+    return (Array.isArray(rows) ? rows : rows?.agents ?? []).filter(agent => AGENT_ID.test(agent?.id ?? '') && agent.isGroup !== true && !this.excluded(agent.id));
   }
 
   /** For the administrator: every Bot of this Host with its expert settings, chosen ones first. */

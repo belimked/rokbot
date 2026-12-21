@@ -40,6 +40,12 @@ services:
       ROKBOT_TTS_MODEL: ${ROKBOT_TTS_MODEL:-}
       ROKBOT_TTS_VOICE: ${ROKBOT_TTS_VOICE:-}
       ROKBOT_TTS_FORMAT: ${ROKBOT_TTS_FORMAT:-}
+      # Help center (optional, all empty by default): with the internal address, the Host id and the secret
+      # every account gets a 「系统助手」 Bot; the public address adds 「我要反馈/吐槽」 to the clients' avatar menu.
+      ROKBOT_HELP_API_URL: ${ROKBOT_HELP_API_URL:-}
+      ROKBOT_HELP_PUBLIC_URL: ${ROKBOT_HELP_PUBLIC_URL:-}
+      ROKBOT_HELP_HOST_ID: ${ROKBOT_HELP_HOST_ID:-}
+      ROKBOT_HELP_SECRET: ${ROKBOT_HELP_SECRET:-}
       ROKBOT_UPDATE_DIR: ${ROKBOT_UPDATE_DIR:-/data/updates}
       # Desktop of the box: off by default (the Bot gets no screen tools and the clients no computer view);
       # ROKBOT_REMOTE_BOX_DESKTOP=1 in .env turns it on. Idle fork desktops

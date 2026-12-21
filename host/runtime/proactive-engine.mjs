@@ -95,6 +95,8 @@ export function createProactiveEngine({
   clock = { now: Date.now, setTimeout, clearTimeout },
   scanIntervalMs = SCAN_INTERVAL_MS,
   log = (msg) => console.log(msg),
+  // Bots that never get a check-in: the system assistant, an apprentice still learning its job.
+  skipAgent = () => false,
 } = {}) {
   const statePath = join(stateDir || dataDir || '.', STATE_FILE);
   const historyPath = join(stateDir || dataDir || '.', HISTORY_FILE);
@@ -315,6 +317,7 @@ export function createProactiveEngine({
     const agentId = agent?.id;
     if (!agentId || agent.isGroup === true) return;
     if (inFlightAgents.has(agentId)) return;
+    if (skipAgent(agentId)) return;
 
     const userSettings = ownerSettingsFor(agentId);
     const effConfig = resolveEffectiveBotProactiveConfig(userSettings, agentId);

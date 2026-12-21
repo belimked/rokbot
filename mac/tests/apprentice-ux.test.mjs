@@ -283,3 +283,13 @@ test('the Host desktop switch hides the computer entry of the Bot page, display 
   const profile = fs.readFileSync(path.join(DESKTOP, 'bot-profile.cjs'), 'utf8');
   assert.match(profile, /html\[data-rokbot-ux-desktop="0"\] \.\$\{ROOT_CLASS\} \[data-bot-action="computer"\] \{ display: none !important; \}/);
 });
+
+test('the system assistant: its id comes with the switches, and its menus leave out "Delete"', () => {
+  assert.deepEqual(ux.normalizeInterface({ systemAssistants: ['abc-1', 7, '../x', 'def_2'] }).systemAssistants, ['abc-1', 'def_2']);
+  for (const raw of [null, {}, { systemAssistants: [] }, { systemAssistants: 'abc' }, { systemAssistants: [1] }]) assert.equal('systemAssistants' in ux.normalizeInterface(raw), false);
+  assert.equal(ux.MENU_ICONS.remove, 'trash');
+  const source = fs.readFileSync(path.join(DESKTOP, 'apprentice-ux.cjs'), 'utf8');
+  assert.match(source, /\[data-rokbot-ux-fixed-menu\] \[data-rokbot-ux-hidden\] \{ display: none !important; \}/);
+  assert.match(source, /function syncFixedMenus\(\)[\s\S]*?iconOf\(item\) === MENU_ICONS\.remove[\s\S]*?fixedBot\(menuAgent \|\| getViewingAgentId\(\) \|\| ''\)/);
+  assert.match(source, /doc\.addEventListener\('contextmenu', onPointerCapture, true\)/);
+});

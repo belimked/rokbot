@@ -225,6 +225,10 @@ RokBot 彻底舍弃了旧版「WebView 套壳 Windows 前端」的做法，改�
 
 开发时用一个 `rokbot-app` JSON 声明代码、远程 MCP 或技能，在管理页导入和授权。代码应用在执行电脑上运行，沿用该用户的文件和网络权限。完整格式与 OAuth 示例在 `host/server/application-guide.md`，这也是 Bot 写应用时读取的指南。
 
+### 帮助中心与系统助手
+
+配置了 `ROKBOT_HELP_*`（见 [部署指南 §5](deployment.md)）的 Host 给每个账号建一个「系统助手」。Host 服务的 `system-assistant.mjs` 按专家副本的办法（先登记主人，再用分享导入器创建，失败回滚）对账并把对应关系写进 `/data/system-assistants.json`；运行时的 `system-assistant.mjs` 读同一份文件：只给它挂 `search_help` 工具、在它自己的回合里加一段中文规则（`prompt-runtime.mjs`），并在核心的 `AgentLifecycle` 上拒绝删除和改名字/岗位/职责。运行时不能访问其他主机，`search_help` 经本机 `/internal/help/search`（内部令牌）由 Host 服务去查帮助中心。客户端头像菜单的「我要反馈/吐槽」用 `/local/help/ticket` 取带票据的窗口地址，`/local/help/unread` 取未读数（`help-center.mjs`）。
+
 ## 目录与关键文件
 
 | 路径 | 内容 |

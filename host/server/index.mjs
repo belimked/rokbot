@@ -133,6 +133,8 @@ import { createRunLimitApi } from "./run-limit.mjs";
 import { LearningService } from "./learning.mjs";
 import { ClientFeatures } from "./client-features.mjs";
 import { Experts } from "./experts.mjs";
+import { helpCenterConfig, helpCenterUnread, helpWindowUrl, searchHelpCenter } from "./help-center.mjs";
+import { SystemAssistants } from "./system-assistant.mjs";
 import { JobDescriptions } from "./job-descriptions.mjs";
 
 const publicDir = fileURLToPath(new URL("./public/", import.meta.url));
@@ -762,16 +764,29 @@ export async function createSelfHostServer(options = {}) {
     },
     limiter,
   });
+  // One 「系统助手」 per enabled account while the help center is configured (system-assistant.mjs).
+  const helpCenter = () => helpCenterConfig(options.helpEnv ?? process.env);
+  const systemAssistants = await new SystemAssistants({ dataDir, hostCall: internalHostClient(hostUrl, internalToken),
+    enabled: () => helpCenter().enabled,
+    users: () => auth.users(),
+    assign: (agentId, found) => tenants.assignAgentOwner(agentId, found.id ?? PRIMARY_USER_ID, found.tenantId),
+    release: (agentId) => tenants.removeAgents([agentId]),
+    ...options.systemAssistantOptions }).load();
+  if (options.systemAssistantOptions?.start !== false) systemAssistants.start();
+  // The system assistant is not one of the Bots an account adds, so it does not count toward the limit.
+  const ownBotCount = (uid) => [...tenants.agentIdsForUser(uid)].filter((id) => !systemAssistants.has(id)).length;
   const learning = await new LearningService({
     dataDir,
     connectors,
     models,
     hostCall: internalHostClient(hostUrl, internalToken),
-    ownsAgent: (agentId) => tenants.canAccessAgent(PRIMARY_USER_ID, agentId),
+    // The system assistant answers from the help center, not the knowledge base.
+    ownsAgent: (agentId) => tenants.canAccessAgent(PRIMARY_USER_ID, agentId) && !systemAssistants.has(agentId),
     ...options.learningOptions,
   }).load();
   learning.start();
   const clientFeatures = await new ClientFeatures({ dataDir, desktop: remoteDesktopOn,
+    fixedBots: (uid) => [systemAssistants.agentFor(uid ?? PRIMARY_USER_ID)].filter(Boolean),
     users: () => auth.users().map((user) => ({ id: user.id, name: user.displayName || user.username || user.id })) }).load();
   const jobDescriptions = await new JobDescriptions({ dataDir, connectors, applications, ...options.jobDescriptionOptions }).load();
   jobDescriptions.start();
@@ -782,10 +797,11 @@ export async function createSelfHostServer(options = {}) {
       const perms = userPermissionsFor(found);
       check(perms.createBots !== false, 403, "管理员已关闭该账号添加成员的权限");
       if (typeof perms.maxBots === "number" && found.role !== "admin")
-        check(tenants.agentIdsForUser(found.userId ?? PRIMARY_USER_ID).size < perms.maxBots, 403, `已达到管理员设置的数量上限（${perms.maxBots} 个）`);
+        check(ownBotCount(found.userId ?? PRIMARY_USER_ID) < perms.maxBots, 403, `已达到管理员设置的数量上限（${perms.maxBots} 个）`);
     },
     assign: (agentId, found) => tenants.assignAgentOwner(agentId, found.userId ?? PRIMARY_USER_ID, found.tenantId),
-    release: (agentId) => tenants.removeAgents([agentId]) }).load();
+    release: (agentId) => tenants.removeAgents([agentId]),
+    excluded: (agentId) => systemAssistants.has(agentId) }).load();
   const usageFilterFor = (userId, isAdmin) =>
     isAdmin || !userId ? null : (row) => Boolean(row?.agentId && canAccessAgent(userId, row.agentId));
   // ?timeZone= (default: the Host's) and an optional ?period=today|7d|30d to return one period.
@@ -1391,6 +1407,7 @@ export async function createSelfHostServer(options = {}) {
           await auth.deleteUser(created.id).catch(() => {});
           throw error;
         }
+        void systemAssistants.reconcile();
         return sendJson(response, 201, {
           user: {
             ...created,
@@ -1513,7 +1530,9 @@ export async function createSelfHostServer(options = {}) {
       if (method !== "POST") throw new HttpError(405, "Method not allowed");
       const targetId = userClearDataMatch[1];
       check(auth.user(targetId), 404, "用户不存在");
+      await systemAssistants.forget(targetId);
       const purged = await purgeUserBotData(targetId, { keepAccount: true });
+      void systemAssistants.reconcile();
       return sendJson(response, 200, { ...purged, accountPreserved: true });
     }
     const userItemMatch = /^\/admin\/api\/users\/([a-z0-9][a-z0-9_-]{1,62})$/.exec(path);
@@ -1543,6 +1562,8 @@ export async function createSelfHostServer(options = {}) {
           webClient.revokeUserTickets(targetId);
         }
         await revokeUserDevices(result.revokedDeviceIds);
+        // An account enabled again gets its system assistant back if it lost it.
+        if (body?.disabled === false) void systemAssistants.reconcile();
         return sendJson(response, 200, {
           user: {
             ...result.user,
@@ -1556,6 +1577,7 @@ export async function createSelfHostServer(options = {}) {
         webClient.revokeUserTickets(targetId);
         await revokeUserDevices(result.revokedDeviceIds);
         await tenantBoxes.stopBox(targetId, { removeNetwork: true, userOnly: true }).catch(() => {});
+        await systemAssistants.forget(targetId);
         const purged = await purgeUserBotData(targetId, { keepAccount: false });
         await suggestionsSettings.removeUser(targetId);
         await profile.removeUser(targetId);
@@ -2067,6 +2089,17 @@ export async function createSelfHostServer(options = {}) {
       const { id } = vault.saveCard(await jsonBody(request, 32 * 1024));
       return sendJson(response, 200, { id });
     }
+    // The system assistant's search_help tool (host/runtime/system-assistant.mjs): the runtime may not
+    // reach other hosts, so the Host service asks the help center for it, for that Bot only.
+    if (!web && request.method === 'POST' && path === '/internal/help/search') {
+      check(['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress) &&
+        internalToken && equal(bearer(request), internalToken), 401, 'Invalid internal credential');
+      const body = await jsonBody(request, 16 * 1024);
+      check(systemAssistants.has(body?.agentId), 403, '只有系统助手可以查帮助知识库');
+      const items = await searchHelpCenter(helpCenter(), { query: body?.query, limit: body?.limit,
+        userId: tenants.ownerOf(body.agentId) ?? undefined });
+      return sendJson(response, 200, { items });
+    }
     if (await mediaInternal(request, response, path, { internalToken, mediaServices, webServices })) return;
     if (!web && await migrateInbox(request, response, path, migration, { limiter })) return;
     if (request.method === 'POST' && ['/federation/v1/pair', '/federation/v1/sync', '/federation/v1/revoke'].includes(path)) {
@@ -2166,6 +2199,7 @@ export async function createSelfHostServer(options = {}) {
           await auth.deleteUser(created.id).catch(() => {});
           throw error;
         }
+        void systemAssistants.reconcile();
         return sendJson(response, 201, {
           ok: true,
           user: { ...created, box: tenantBoxes.statusForUser(created.id) },
@@ -2316,9 +2350,10 @@ export async function createSelfHostServer(options = {}) {
       const found = device(request, web), intentMethod = path.slice('/local/app-intents/'.length);
       check(request.method === 'POST' && mobileAppIntentMethods.has(intentMethod), 404, 'App Intent method not found');
       limiter.check(`app-intents:${found.id}`, 120);
+      const intentArgs = await jsonBody(request, intentMethod === 'UpdateGrokBotAgent' ? 4 * 1024 * 1024 : 512 * 1024, { allowEmpty: true });
+      if (intentMethod === 'UpdateGrokBotAgent') systemAssistants.guardRpc('updateAgent', { id: typeof intentArgs?.id === 'string' ? intentArgs.id.trim() : '', profile: intentArgs });
       return sendJson(response, 200, await mobileAppIntentRpc(internalHostClient(hostUrl, internalToken), intentMethod,
-        await jsonBody(request, intentMethod === 'UpdateGrokBotAgent' ? 4 * 1024 * 1024 : 512 * 1024, { allowEmpty: true }),
-        { canAccessAgent: (id) => canAccessAgent(found.userId, id) }));
+        intentArgs, { canAccessAgent: (id) => canAccessAgent(found.userId, id) }));
     }
     if (PROFILE_RPC_PATHS.includes(path)) {
       // Account avatar (avatar page Done + every screen's round avatar): these two RPCs used to 404,
@@ -2956,6 +2991,8 @@ export async function createSelfHostServer(options = {}) {
       assertOwnedAgents(
         rpcPolicy.access === "unknown" ? agentRefsByKeyName(rpcMethod, input) : agentRefsIn(input, rpcPolicy.agentPaths),
       );
+      // Nobody deletes a system assistant or changes its fixed profile, an administrator included.
+      systemAssistants.guardRpc(rpcMethod, input);
       if (VIRTUAL_COMPUTER_RPCS.has(rpcMethod)) {
         check(userPermissionsFor(found).virtualComputer !== false, 403, "管理员已关闭该账号的虚拟电脑权限");
       }
@@ -2964,7 +3001,7 @@ export async function createSelfHostServer(options = {}) {
         check(perms.createBots !== false, 403, "管理员已关闭该账号创建 Bot 的权限");
         if (typeof perms.maxBots === "number" && found.role !== "admin") {
           check(
-            tenants.agentIdsForUser(callerId).size < perms.maxBots,
+            ownBotCount(callerId) < perms.maxBots,
             403,
             `已达到管理员设置的 Bot 数量上限（${perms.maxBots} 个）`,
           );
@@ -3273,6 +3310,7 @@ export async function createSelfHostServer(options = {}) {
     server,
     webServer,
     auth,
+    systemAssistants,
     tenants,
     models,
     modelSettings,
@@ -3343,6 +3381,7 @@ export async function createSelfHostServer(options = {}) {
       desktopCapabilities.close(); browserProviders.close(); localExecProxy.close();
       learning.stop();
       jobDescriptions.stop();
+      systemAssistants.stop();
       if (modelContextSyncTimer) clearInterval(modelContextSyncTimer);
       await models.close();
       await voice.close(); await synthesis.close(); await voiceConfig.close();
