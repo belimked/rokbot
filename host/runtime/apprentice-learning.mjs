@@ -170,7 +170,7 @@ export function dutyLines(description) {
  * The message that ends the period. A blank line ends the list, or Markdown reads the closing lines
  * as part of the last duty.
  */
-export function learningSummary({ title, description, learned = 0 }) {
+export function learningSummary({ title, description, learned = 0, skills = [] }) {
   const job = String(title ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
   const duties = dutyLines(description);
   const intro = job ? `学完了。我是${job}` : '学完了';
@@ -178,6 +178,9 @@ export function learningSummary({ title, description, learned = 0 }) {
   duties.forEach((item, index) => head.push(`${index + 1}. ${item}`));
   const tail = [];
   if (learned > 0) tail.push(`从知识库记下了 ${learned} 条资料。`);
+  // Skills installed from GitHub (host/server/skill-learning.mjs); they show in the Bot's skills.
+  const names = (Array.isArray(skills) ? skills : []).map(name => String(name ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)).filter(Boolean);
+  if (names.length) tail.push(`从 GitHub 学了 ${names.length} 个技能：${names.join('、')}。`);
   tail.push('有活直接交给我；哪里不对也直接告诉我。');
   return head.join('\n') + (duties.length ? '\n\n' : '\n') + tail.join('\n');
 }

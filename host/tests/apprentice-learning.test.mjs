@@ -10,7 +10,7 @@ import {
 } from '../runtime/apprentice-learning.mjs';
 import { installLocalHarnessBridge } from '../runtime/local-harness-bridge.mjs';
 import { createPostingOrder, runLocalGroupMemberTurn } from '../runtime/local-group-turns.mjs';
-import { ApprenticeLearning } from '../server/apprentice-learning.mjs';
+import { ApprenticeLearning, JOB_LOOKUP_MS } from '../server/apprentice-learning.mjs';
 import { dutyMessages, parseDuties } from '../server/learning.mjs';
 
 const tempDir = async t => {
@@ -144,7 +144,7 @@ test('an apprentice that is learning passes in its groups', async () => {
 /** The Host service's steps over fakes of the runtime, the job descriptions and regular learning. */
 function service({ agent = { id: 'bot-1', name: '小李', title: '外贸跟单', description: '' }, items = { 'bot-1': { state: 'learning', startedAt: 0 } },
   jobs = { available: () => true, find: async () => ({ status: 'found', pages: [{ title: 'p', text: '负责订单' }] }) },
-  learning = {}, now = () => 1000, limitMs = 60_000 } = {}) {
+  learning = {}, skills = null, now = () => 1000, limitMs = 60_000, jobLookupMs, skillStepMs } = {}) {
   const calls = [];
   const hostCall = async (method, args) => {
     calls.push([method, args]);
@@ -162,7 +162,8 @@ function service({ agent = { id: 'bot-1', name: '小李', title: '外贸跟单',
     visit: async bot => { visits.push(bot); return { learned: ['a', 'b'] }; },
     ...learning,
   };
-  const apprentices = new ApprenticeLearning({ hostCall, jobDescriptions: jobs, learning: fakeLearning, now, limitMs, log: () => {} });
+  const apprentices = new ApprenticeLearning({ hostCall, jobDescriptions: jobs, learning: fakeLearning, skills, now, limitMs, log: () => {},
+    ...(jobLookupMs ? { jobLookupMs } : {}), ...(skillStepMs ? { skillStepMs } : {}) });
   const finished = () => calls.filter(([method, args]) => method === 'localApplicationRpc' && args.action === 'rokbot.apprentice.finish').map(([, args]) => args);
   return { apprentices, calls, visits, drafts, finished };
 }
@@ -224,4 +225,58 @@ test('only Bots that are learning get the steps, one run each', async () => {
   assert.deepEqual([...run.apprentices.running.keys()], ['bot-2']);
   await run.apprentices.running.get('bot-2');
   assert.deepEqual(Object.keys(await run.apprentices.items()), ['bot-1', 'bot-2']);
+});
+
+/** Skills from GitHub (skill-learning.mjs), faked: when each call started and what it returns. */
+function fakeSkills({ enabled = true, learn = async () => ({ installed: [{ name: 'order-followup' }, { name: 'doc-check' }], rejected: [] }), installedFor = () => [] } = {}) {
+  const events = [];
+  return { events, enabled: () => enabled, warm: async () => { events.push('warm'); }, installedFor,
+    learn: async (bot, options) => { events.push(['learn', bot.description]); return learn(bot, options); } };
+}
+
+test('skills from GitHub are learned alongside the knowledge base, and named in the summary', async () => {
+  // The visit waits (briefly) for the skill step to have begun: one after the other, it never sees it.
+  let started;
+  const skillsStarted = new Promise(resolve => { started = resolve; });
+  let together = false;
+  const skills = fakeSkills({ learn: async () => { started(); return { installed: [{ name: 'order-followup' }, { name: 'doc-check' }] }; } });
+  const run = service({ skills, learning: { visit: async () => {
+    together = await Promise.race([skillsStarted.then(() => true), new Promise(resolve => setTimeout(resolve, 1000, false))]);
+    return { learned: ['a'] };
+  } } });
+  await run.apprentices.run('bot-1', 0);
+  assert.equal(together, true, 'the knowledge base and the skills are learned at the same time');
+  assert.equal(skills.events[0], 'warm', 'the repositories are listed from the start');
+  assert.deepEqual(skills.events[1], ['learn', '跟进订单\n核对单据\n联系货代'], 'picked for the duties just written');
+  assert.equal(run.finished()[0].message, '学完了。我是外贸跟单，我会做这些事：\n1. 跟进订单\n2. 核对单据\n3. 联系货代\n\n从知识库记下了 1 条资料。\n从 GitHub 学了 2 个技能：order-followup、doc-check。\n有活直接交给我；哪里不对也直接告诉我。');
+
+  // Switched off: not asked; failing: the summary does without it.
+  const off = fakeSkills({ enabled: false });
+  const quiet = service({ skills: off });
+  await quiet.apprentices.run('bot-1', 0);
+  assert.deepEqual(off.events, []);
+  assert.doesNotMatch(quiet.finished()[0].message, /GitHub/);
+  const broken = service({ skills: fakeSkills({ learn: async () => { throw new Error('rate-limited'); } }) });
+  await broken.apprentices.run('bot-1', 0);
+  assert.doesNotMatch(broken.finished()[0].message, /GitHub/);
+  assert.match(broken.finished()[0].message, /从知识库记下了 2 条资料/);
+});
+
+test('the job lookup and the skill step each have their own limit; what was installed before the cut still counts', async () => {
+  const lookups = [];
+  const slow = { available: () => true, find: () => { lookups.push(1); return new Promise(() => {}); } };
+  const skills = fakeSkills({ learn: () => new Promise(() => {}), installedFor: () => [{ name: 'order-followup' }] });
+  const run = service({ jobs: slow, skills, jobLookupMs: 30, skillStepMs: 30, now: () => Date.now(), limitMs: 60_000 });
+  const started = Date.now();
+  await run.apprentices.run('bot-1', Date.now());
+  assert.ok(Date.now() - started < 2000);
+  assert.deepEqual(run.drafts[0].pages, [], 'duties written without the pages');
+  assert.match(run.finished()[0].message, /从 GitHub 学了 1 个技能：order-followup。/);
+
+  // A Bot hired with its duties does not wait for the lookup at all.
+  const given = service({ agent: { id: 'bot-1', name: '小李', title: '财务', description: '做账' }, jobs: slow, skills: fakeSkills() });
+  lookups.length = 0;
+  await given.apprentices.run('bot-1', 0);
+  assert.equal(lookups.length, 0);
+  assert.equal(JOB_LOOKUP_MS, 60_000);
 });

@@ -235,7 +235,9 @@ RokBot 彻底舍弃了旧版「WebView 套壳 Windows 前端」的做法，改�
 
 ### 学徒的学习期
 
-带岗位新建的普通 Bot 先进学习期（[client-ux-v2.md §17](client-ux-v2.md)）。运行时的 `apprentice-learning.mjs` 持有 `/data/apprentice-learning.json`：`local-onboarding.mjs` 在新建时记为学习中并压掉开场，`sendPrompt` 把学习期间的消息先存下再立刻回一句（不调模型），群里和主动巡检跳过它。Host 服务的 `apprentice-learning.mjs` 经 `localApplicationRpc`（`rokbot.apprentice.list|finish`）依次做岗位资料、写职责（`learning.mjs` 的 `memoryExtraction` 路由）、知识库一次学习，15 分钟为限；结束时运行时发总结并把存下的消息合成一轮。客户端用 `/local/apprentice-learning` 显示「学习中」。
+带岗位新建的普通 Bot 先进学习期（[client-ux-v2.md §17](client-ux-v2.md)）。运行时的 `apprentice-learning.mjs` 持有 `/data/apprentice-learning.json`：`local-onboarding.mjs` 在新建时记为学习中并压掉开场，`sendPrompt` 把学习期间的消息先存下再立刻回一句（不调模型），群里和主动巡检跳过它。Host 服务的 `apprentice-learning.mjs` 经 `localApplicationRpc`（`rokbot.apprentice.list|finish`）先做岗位资料（最多 60 秒）、写职责（`learning.mjs` 的 `memoryExtraction` 路由），再同时做知识库一次学习和从 GitHub 学技能，15 分钟为限；结束时运行时发总结并把存下的消息合成一轮。客户端用 `/local/apprentice-learning` 显示「学习中」。
+
+从 GitHub 学技能在 Host 服务里做（`skill-learning.mjs`、`skill-safety.mjs`）：只请求 `api.github.com`、`raw.githubusercontent.com`、`old.reddit.com` 三个写死的域名，重定向每一跳都校验；公认仓库清单用 git tree API 每天列一次，存 `/data/skill-catalog.json` 全 Host 共用，不够时搜一次仓库。只取 SKILL.md 正文，不下载、不运行脚本或附件，同目录有代码的技能不选。静态检查和 `memoryExtraction` 模型复核都过、许可证允许改编才经 `importAgentWorkflowText` 装成该 Bot 自己的技能（不进 Host 公共技能），装过的记在 `/data/skill-learning.json`。可选的 `ROKBOT_GITHUB_TOKEN` 由 `index.mjs` 读出后从环境里删掉，运行时和 Bot 的盒子拿不到。管理页开关是 `/admin/api/skill-learning`。
 
 ## 目录与关键文件
 

@@ -397,6 +397,9 @@ export class LearningService {
     return duties;
   }
 
+  /** The same request for another use (skill-learning.mjs): the answer as text, usage recorded for the Bot. */
+  complete(agentId, messages, options = {}) { return this.#ask(agentId, messages, options); }
+
   async #distill(agent, items, known) {
     const output = await this.#ask(agent.id, learningMessages(agent, items, known));
     const facts = parseFacts(output, dutiesOf(agent));
