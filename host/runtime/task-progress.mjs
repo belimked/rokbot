@@ -54,6 +54,10 @@ function clip(text, max = 140) {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value;
 }
 
+// What the runner reports for a tool it has no words for: "[pending] mcpToolCall". It tells people nothing.
+const BARE_TOOL_STEP_RE = /^(?:\[[\w-]+\]\s*)?\w*ToolCall$/;
+const isBareToolStep = (line) => BARE_TOOL_STEP_RE.test(String(line ?? '').trim());
+
 const STOP_PROMPT_RE = /(?:别跑了|都别跑了|停止(?:任务|运行|执行)?|取消(?:全部|当前)?任务|不用跑了|停掉(?:任务|进程)?|我自己(?:去)?解决|stop\s+(?:it|now|all|running|tasks?)|cancel\s+(?:all|current\s+)?tasks?)/i;
 const STOP_PREFIX_RE = /^(?:别跑|都别跑|停止|取消|不用跑|停掉|stop\b|cancel\b)/i;
 
@@ -113,7 +117,7 @@ export function computeActiveProgress({
 
   const currentTask = inProgressTasks[0] ?? blockedTasks[0] ?? openTasks[0] ?? null;
   const primaryWorker = activeWorkers[0] ?? runningTurns[0] ?? null;
-  const liveLabel = primaryWorker?.lastActivity || primaryWorker?.title || activity?.at?.(-1)?.label || '';
+  const liveLabel = (isBareToolStep(primaryWorker?.lastActivity) ? '' : primaryWorker?.lastActivity) || primaryWorker?.title || activity?.at?.(-1)?.label || '';
 
   let summary = '';
   if (pendingAction?.kind === 'approval') summary = '等待操作审批';
@@ -235,12 +239,13 @@ export function createTaskProgressHub({
     if (!agentId || typeof agentId !== 'string') return null;
     const agentDir = resolveAgentDir(agentId);
     const tracked = readTrackedTasksFile(agentDir);
-    const workers = tm?.rokbotBackgroundRecovery?.getLiveWork?.(agentId) ?? [];
+    const workers = (tm?.rokbotBackgroundRecovery?.getLiveWork?.(agentId) ?? [])
+      .map((w) => (isBareToolStep(w?.lastActivity) ? { ...w, lastActivity: '' } : w));
     const runner = tm?.runnerRegistry?.peekRunner?.(agentId);
     let runnerActivity = [];
     try {
       const snap = runner?.getActivitySnapshot?.();
-      if (Array.isArray(snap)) runnerActivity = snap.slice(-8).map((line) => clip(line, 160));
+      if (Array.isArray(snap)) runnerActivity = snap.map((line) => clip(line, 160)).filter((line) => !isBareToolStep(line)).slice(-8);
     } catch {}
     const activity = activityByAgent.get(agentId) ?? [];
     const seenTail = new Set(activity.slice(-8).map((entry) => entry.label));

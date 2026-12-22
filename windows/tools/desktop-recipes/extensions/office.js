@@ -1177,7 +1177,7 @@ function RokUseOfficeTasks(agentId) {
 /** What the Bot has on its list and how far each item is: the steps it reports, not a percentage. */
 function RokOfficeTasks({ agent, status }) {
   const snapshot = RokUseOfficeTasks(agent.id), { stop, note, pending } = RokUseOfficeStop(agent), list = value => (Array.isArray(value) ? value : []);
-  const tasks = list(snapshot?.tasks), done = list(snapshot?.recentDone), workers = list(snapshot?.workers).filter(worker => worker?.status === 'running' && worker.kind !== 'turn'), steps = list(snapshot?.activity).filter(item => item?.label).slice(-6).reverse();
+  const tasks = list(snapshot?.tasks), done = list(snapshot?.recentDone), workers = list(snapshot?.workers).filter(worker => worker?.status === 'running' && worker.kind !== 'turn');
   const active = status === 'busy' || rokOfficeQueued(agent), rpg = rokOfficeSkin(rokOfficeStore().getSnapshot().skin) === 'rpg';
   // The game window ticks items off a list; a mark before each item tells done, at work and waiting.
   const mark = rpg ? rokOfficeEl('i', { className: 'rok-of__mk', 'aria-hidden': true }) : null;
@@ -1191,7 +1191,7 @@ function RokOfficeTasks({ agent, status }) {
   const part = (title, content) => rokOfficeEl('section', { key: title }, rokOfficeEl('h3', null, title), content);
   return rokOfficeEl('div', { className: 'rok-of__tasks', role: 'tabpanel', tabIndex: 0 },
     snapshot === undefined ? rokOfficeEl('p', null, rokOfficeText('正在读取…', 'Loading…'))
-      : !tasks.length && !done.length && !workers.length && !steps.length ? rokOfficeEl('p', null, active ? rokOfficeText('正在处理，还没有列出任务。', 'At work; no tasks listed yet.') : rokOfficeText('现在没有任务。', 'No tasks right now.')) : null,
+      : !tasks.length && !done.length && !workers.length ? rokOfficeEl('p', null, active ? rokOfficeText('正在处理，还没有列出任务。', 'At work; no tasks listed yet.') : rokOfficeText('现在没有任务。', 'No tasks right now.')) : null,
     rokOfficeQueued(agent) ? rokOfficeEl('p', { 'data-warn': '' }, rokOfficeDoing(agent)) : null,
     // How far the list of today is, only where the Host told both what is open and what is done.
     rpg && snapshot && (tasks.length || done.length) ? rokOfficeEl('div', { className: 'rok-of__exp' },
@@ -1201,7 +1201,6 @@ function RokOfficeTasks({ agent, status }) {
     workers.length ? part(rokOfficeText('后台进行', 'In the background'), rokOfficeEl('ul', null, workers.map(worker => rokOfficeEl('li', { key: worker.workId ?? worker.title, 'data-state': 'in_progress' }, mark, worker.title,
       worker.lastActivity ? rokOfficeEl('p', null, rokOfficeCut(String(worker.lastActivity), 160)) : null,
       rokOfficeEl('small', worker.stalled ? { 'data-warn': '' } : null, worker.stalled ? rokOfficeText(`已经 ${rokOfficeSpan(Date.now() - worker.lastProgressAtMs)}没有进展`, `No progress for ${rokOfficeSpan(Date.now() - worker.lastProgressAtMs)}`) : rokOfficeText(`已进行 ${rokOfficeSpan(worker.elapsedMs)}`, `Running for ${rokOfficeSpan(worker.elapsedMs)}`)))))) : null,
-    active && steps.length ? part(rokOfficeText('最近的步骤', 'Latest steps'), rokOfficeEl('ul', null, steps.map((item, index) => rokOfficeEl('li', { key: item.id ?? index, 'data-state': 'done' }, mark, item.label, rokOfficeEl('small', null, rokOfficeAgo(item.atMs)))))) : null,
     done.length ? part(rokOfficeText('今天完成', 'Done today'), rokOfficeEl('ul', null, done.map(row))) : null,
     active ? rokOfficeEl('button', { type: 'button', className: 'rok-of__stop', disabled: pending, onClick: () => void stop() }, rokOfficeText('停止任务', 'Stop')) : null,
     note ? rokOfficeEl('p', { role: note.error ? 'alert' : 'status', ...(note.error ? { 'data-warn': '' } : {}) }, note.text) : null);

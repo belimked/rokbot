@@ -213,6 +213,35 @@ test('getSnapshot merges runner.getActivitySnapshot() lines even when noteActivi
   );
 });
 
+test('tool steps the runner has no words for stay out of the activity, the workers and the summary', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'rokbot-tp-bare-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const bare = ['[done] mcpToolCall', '[pending] getMcpToolsToolCall', '[pending] sendMessageToolCall'];
+  let lines = bare, workers = [];
+  const hub = createTaskProgressHub({
+    tm: {
+      roster: { listAgentsSync: () => [{ id: 'b1', name: 'Bot 1', isRunning: true }] },
+      runnerRegistry: { peekRunner: () => ({ getActivitySnapshot: () => lines }) },
+      rokbotBackgroundRecovery: { getLiveWork: () => workers },
+    },
+    resolveAgentDir: () => dir,
+  });
+  t.after(() => hub.dispose());
+  let snap = hub.getSnapshot('b1');
+  assert.deepEqual(snap.activity, []);
+  assert.equal(snap.activeProgress.summary, '正在处理中…');
+
+  lines = ['[running] Shell: npm test', ...bare];
+  snap = hub.getSnapshot('b1');
+  assert.deepEqual(snap.activity.map((x) => x.label), ['[running] Shell: npm test']);
+
+  workers = [{ kind: 'subagent', workId: 'w-1', status: 'running', title: 'Fetch hotel rates', lastActivity: '[pending] mcpToolCall' }];
+  snap = hub.getSnapshot('b1');
+  assert.equal(snap.workers[0].lastActivity, '');
+  assert.equal(snap.activeProgress.summary, 'Fetch hotel rates');
+  assert.equal(computeActiveProgress({ workers }).summary, 'Fetch hotel rates');
+});
+
 test('isStopTaskPrompt, clear_open, and reconcileStoppedTurn clear abandoned tasks after stop/abort without dropping new tasks', async (t) => {
   assert.equal(isStopTaskPrompt('别跑了，我自己去解决'), true);
   assert.equal(isStopTaskPrompt('停止任务'), true);
