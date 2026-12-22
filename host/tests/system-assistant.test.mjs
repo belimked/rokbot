@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { SystemAssistants, systemAssistantRecipe } from '../server/system-assistant.mjs';
 import {
-  SYSTEM_ASSISTANT_DIRECTIVE, SYSTEM_ASSISTANT_FILE, SYSTEM_ASSISTANT_PROFILE, changesSystemAssistantProfile,
+  SYSTEM_ASSISTANT_DIRECTIVE, SYSTEM_ASSISTANT_FILE, SYSTEM_ASSISTANT_PAST_DESCRIPTIONS, SYSTEM_ASSISTANT_PROFILE, changesSystemAssistantProfile,
 } from '../server/system-assistant-profile.mjs';
 import {
   SEARCH_HELP_TOOL_NAME, createSearchHelpTool, formatHelpResults, installSystemAssistantGuard, isSystemAssistant,
@@ -32,7 +32,7 @@ async function service(t, { enabled = true, users = USERS, fail = null } = {}) {
       return { agent: { id: args.agentId, name: args.recipe.profile.name }, imported: true };
     }
     if (method === 'deleteAgents') { for (const id of args.ids) { const at = agents.findIndex(agent => agent.id === id); if (at >= 0) agents.splice(at, 1); } return {}; }
-    if (method === 'updateAgent') return { id: args.id };
+    if (method === 'updateAgent') { const agent = agents.find(item => item.id === args.id); if (agent) Object.assign(agent, args.profile); return { id: args.id }; }
     throw new Error(`unexpected ${method}`);
   };
   const list = [...users];
@@ -164,6 +164,42 @@ test('the runtime guard refuses at the agent lifecycle, for every caller', async
   assert.deepEqual(seen.at(-1), ['deleteAgents', ['helper-1']]);
 });
 
+test('a system assistant made with an older description gets today\'s fixed profile, and old saves are not edits', async t => {
+  const [old] = SYSTEM_ASSISTANT_PAST_DESCRIPTIONS;
+  assert.notEqual(old, SYSTEM_ASSISTANT_PROFILE.description);
+  const assistants = await service(t);
+  await assistants.reconcile();
+  const id = assistants.agentFor('bob');
+  const agent = assistants.agents.find(item => item.id === id);
+  agent.description = old;
+  assistants.calls.length = 0;
+  await assistants.reconcile();
+  const updates = assistants.calls.filter(([method]) => method === 'updateAgent');
+  assert.deepEqual(updates, [['updateAgent', { id, profile: { ...SYSTEM_ASSISTANT_PROFILE } }]], 'only the outdated one');
+  assert.equal(agent.description, SYSTEM_ASSISTANT_PROFILE.description);
+  // The Host's own guard lets that save through, and a client that still shows the old text and
+  // saves the whole profile is not refused.
+  assistants.guardRpc('updateAgent', { id, profile: { ...SYSTEM_ASSISTANT_PROFILE } });
+  assistants.guardRpc('updateAgent', { id, profile: { ...SYSTEM_ASSISTANT_PROFILE, description: old } });
+  assert.throws(() => assistants.guardRpc('updateAgent', { id, profile: { description: `${old}\n随便聊` } }), { status: 403 });
+  // Up to date: nothing more is saved.
+  assistants.calls.length = 0;
+  await assistants.reconcile();
+  assert.equal(assistants.calls.filter(([method]) => method === 'updateAgent').length, 0);
+
+  // The runtime guard writes today's profile even when a save carries the old description.
+  const dataDir = await mkdtemp(join(tmpdir(), 'system-assistant-upgrade-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  await writeFile(join(dataDir, SYSTEM_ASSISTANT_FILE), JSON.stringify({ version: 1, users: { bob: { agentId: 'helper-1' } } }));
+  const seen = [];
+  class AgentLifecycle { async updateAgent(agentId, profile) { seen.push(profile); return { id: agentId }; } }
+  installSystemAssistantGuard(AgentLifecycle, { isProtected: agentId => isSystemAssistant(agentId, dataDir) });
+  const life = new AgentLifecycle();
+  await life.updateAgent('helper-1', { ...SYSTEM_ASSISTANT_PROFILE });
+  await life.updateAgent('helper-1', { name: '系统助手', description: old, notify: true });
+  assert.deepEqual(seen, [{ ...SYSTEM_ASSISTANT_PROFILE }, { name: '系统助手', description: SYSTEM_ASSISTANT_PROFILE.description, notify: true }]);
+});
+
 test('search_help is the system assistant\'s alone, and says so honestly when the center is down', async t => {
   const dataDir = await mkdtemp(join(tmpdir(), 'system-assistant-tool-'));
   t.after(() => rm(dataDir, { recursive: true, force: true }));
@@ -192,7 +228,7 @@ test('the system assistant\'s Chinese rules are added to its own turns only', as
   await writeFile(join(dataDir, SYSTEM_ASSISTANT_FILE), JSON.stringify({ version: 1, users: { default: { agentId: 'helper-1' } } }));
   assert.equal(systemAssistantDirectiveFor('helper-1', dataDir), SYSTEM_ASSISTANT_DIRECTIVE);
   assert.equal(systemAssistantDirectiveFor('other', dataDir), null);
-  for (const words of ['search_help', '出处', '我要反馈/吐槽', '招一个学徒', '绝不编造']) assert.ok(SYSTEM_ASSISTANT_DIRECTIVE.includes(words), words);
+  for (const words of ['search_help', '出处', '我要反馈/吐槽', '招一个学徒', '绝不编造', '一次性', '翻译', '不用查帮助知识库', '长期负责', '截图']) assert.ok(SYSTEM_ASSISTANT_DIRECTIVE.includes(words), words);
   const policy = await installLocalPromptPolicy(dataDir, null, { pollMs: 60_000 });
   t.after(async () => { await policy.close(); await rm(dataDir, { recursive: true, force: true }); });
   const base = 'You are a helpful teammate.';

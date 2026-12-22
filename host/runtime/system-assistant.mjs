@@ -14,7 +14,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   HELP_UNAVAILABLE, SYSTEM_ASSISTANT_DELETE_REFUSAL, SYSTEM_ASSISTANT_DIRECTIVE, SYSTEM_ASSISTANT_EDIT_REFUSAL,
-  SYSTEM_ASSISTANT_FILE, changesSystemAssistantProfile, systemAssistantIdsOf,
+  SYSTEM_ASSISTANT_FILE, changesSystemAssistantProfile, fixSystemAssistantProfile, systemAssistantIdsOf,
 } from '../server/system-assistant-profile.mjs';
 import { makeLocalHarnessTool } from './local-state-tools.mjs';
 
@@ -86,7 +86,8 @@ export function installSystemAssistantGuard(AgentLifecycle, { isProtected = id =
     proto.updateAgent = keep(async function updateAgent(agentId, profile, ...rest) {
       if (!isProtected(agentId)) return original.call(this, agentId, profile, ...rest);
       if (changesSystemAssistantProfile(profile)) refuse(this, SYSTEM_ASSISTANT_EDIT_REFUSAL);
-      const result = await original.call(this, agentId, profile, ...rest);
+      // A save that still carries an older fixed description writes today's instead.
+      const result = await original.call(this, agentId, fixSystemAssistantProfile(profile), ...rest);
       resendRoster(this);
       return result;
     }, original);

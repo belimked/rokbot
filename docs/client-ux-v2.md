@@ -116,7 +116,7 @@ Host 有 `GET /local/apprentice-learning`（第 17 节）时，以 Host 说的�
 判定（纯函数 `learningState(agent, now)`，有单测）：不是群、岗位和职责都为空、创建不到 24 小时。用户确认职责、`UpdateProfile` 写入后自然结束，不需要另存状态，换电脑也一致。24 小时的上限是为了不把早就建好、只是没写岗位的老成员标成「学习中」；创建 10 分钟后还没定下来，等待卡改写（见第 12 节第 2 条）。
 
 - 名单行：名字后加「学习中」小标（主12、主13）。新建后名单由官方事件流立刻多出一行，名字是「新学徒」，所以左栏马上出现「新学徒 · 学习中」；
-- 对话里：输入框上方放等待卡，不定进度条 + 「正在学习这份工作，学完会告诉你。」（12-21 起的文案）`role="status"`，`prefers-reduced-motion` 下进度条不动；
+- 对话里：输入框上方放等待卡，不定进度条 + 「正在学习这份工作，学完会告诉你。建议等学完再派活。」（12-22 起的文案）`role="status"`，`prefers-reduced-motion` 下进度条不动；
 - 输入框一直可用。先写的话走官方的发送：现有运行时会让新消息排在当前一轮之后（`sendPrompt` 包装），不丢。
 
 ### 4.3 岗位示例
@@ -477,6 +477,8 @@ Host 配了帮助中心（`ROKBOT_HELP_*`，见 [部署指南 §5](deployment.md
 - Host 的 `/local/features` 在 `interface.systemAssistants` 里给出本账号系统助手的 id（最多 8 个，客户端照 `normalizeInterface` 校验）；
 - 官方的删除菜单项图标是 `trash`。名单行右键或打开菜单时模块记下是哪一行（捕获 `pointerdown`、`contextmenu`），菜单里有 `trash` 且对象是系统助手时，整个菜单加 `data-rokbot-ux-fixed-menu`、删除项加 `data-rokbot-ux-hidden`；方向键只在看得见的项之间移动（同 14.1）；
 - 这只是不显示。真正的保护在 Host：设备 RPC 的 `deleteAgents` / `deleteAgent` / `updateAgent`（改名字、岗位、职责、头像）和 App Intents 一律 403，提示「系统助手不能删除」或「……不能修改」；运行时的 `AgentLifecycle` 上再拦一层（其他 Bot、管理员、核心自己都过不去）。旧客户端看得到删除项，点了会收到这条提示。
+- 职责（12-22 会议决定：小助理 = 使用引导 + 常规助理工作）：首要仍是回答 RokBot 怎么用——先查 `search_help`，按资料分步骤回答并写出处，查不到如实说并指向「我要反馈/吐槽」；另外可以帮用户做一次性的常规小事（写一段话、改文案、翻译、总结用户贴来的内容、列清单、用它这一轮实际有的工具查资料），这类事不查帮助知识库、不写出处。要长期负责、定时做、要专门岗位知识或要连业务系统的活，说明原因并建议「＋ → 招一个学徒」。它不编造 RokBot 没有的功能，也不承诺浏览器操作、截图（Host 默认关桌面）。名字仍是「系统助手」，名字、岗位、职责固定。文案在 `host/server/system-assistant-profile.mjs` 的 `SYSTEM_ASSISTANT_PROFILE.description` 和 `SYSTEM_ASSISTANT_DIRECTIVE`；
+- 已建好的系统助手升级：旧版固定的职责记在 `SYSTEM_ASSISTANT_PAST_DESCRIPTIONS`。Host 每次对账（启动、每 10 分钟、新建账号后）发现记录里的系统助手资料和现在的固定资料不同，就用 `updateAgent` 存一次新资料；两层守卫都只和“现在的”资料比，所以这次保存不会被拦。还显示旧职责的客户端整份保存资料时，旧职责不算修改（不 403），运行时把存下去的固定字段换成现在的值；
 
 ### 16.2 「我要反馈/吐槽」
 
@@ -516,7 +518,7 @@ Host 配了帮助中心（`ROKBOT_HELP_*`，见 [部署指南 §5](deployment.md
 
 - `host/runtime/apprentice-learning.mjs` 持有状态文件 `/data/apprentice-learning.json`（0600，原子写）：`{ version: 1, bots: { <agentId>: { state: 'learning'|'done', startedAt, finishedAt, pending: [...] } } }`。没有数据目录时不进学习期（学习期间的消息没处可存）；
 - `local-onboarding.mjs` 包着 `createAgent`：带岗位、要开场（`isKickstartRequested !== false`）、不是群、不是服务器托管的新 Bot 记为 `learning`，并压掉开场白；记状态失败就照旧开场，不让新建失败。学习中 `kickstartAgent` 不开场，`askForDuties` 回 `reason: 'learning'`，主动巡检跳过它，删除时一并删掉记录；
-- 学习中用户发消息（`SendPipeline.sendPrompt`）：用户这条照常进对话，原话（含附件路径）先写进 `pending`，再立刻回「我还在学习中，学完会告诉你。」，不调模型；这一轮照常结算（`lastTurnSettlement`），客户端看到发送完成。隐藏的提示只存不回。最多存 50 条；
+- 学习中用户发消息（`SendPipeline.sendPrompt`）：用户这条照常进对话，原话（含附件路径）先写进 `pending`，再立刻回「我还在学习中，建议等我学完再派活（一般几分钟，最长 15 分钟）。你发的消息我都记着，学完会接着处理。」（12-22 起的文案，`LEARNING_REPLY`），不调模型；这一轮照常结算（`lastTurnSettlement`），客户端看到发送完成。隐藏的提示只存不回。最多存 50 条；
 - 群里学习中的成员一律跳过（当作没话说）；`learning.mjs` 的定期学习也跳过它。
 
 ### 17.3 学习步骤（Host 服务）
@@ -534,7 +536,7 @@ Host 重启后，还在学习中的会重新开始这几步，限时仍从 `star
 
 - 新接口 `GET /local/apprentice-learning`（设备认证，已加进 `WEB_DEVICE_PATHS`）→ `{ items: { <agentId>: { state, startedAt } } }`，只含本账号能看的 Bot；
 - 界面模块经 `rokbot-local:ux` 的 `learning` 动作取（`{ available, items }`）。名单的「学习中」小标、等待卡、办公室抽屉的「学习中」都以它为准；有 Bot 在学时每 15 秒问一次。Host 回 404（旧 Host）时退回第 4.2 节的猜法；
-- 等待卡：「正在学习这份工作，学完会告诉你。」，输入框一直可用；
+- 等待卡：「正在学习这份工作，学完会告诉你。建议等学完再派活。」（12-22），输入框一直可用，只是提示先别急着派活；
 - 办公室的标签：`office.js` 自己按「没岗位没职责」猜（`rokOfficeLearning`），recipe 不改。界面模块在抽屉的 `h2` 上设 `data-rokbot-ux-learning`：Host 说在学就用 `::after` 显示「学习中」，并藏起办公室自己的标签；不在学就只藏。不往 React 管的节点里插东西。
 
 ### 17.5 新旧版本混用

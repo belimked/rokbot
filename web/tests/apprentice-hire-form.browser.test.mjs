@@ -62,7 +62,7 @@ test('the hire form asks for the position, sends it with the name and duties; a 
     const node = document.querySelector('.rokbot-ux-learning');
     return node && { phase: node.getAttribute('data-phase'), text: node.querySelector('.rokbot-ux-learning__text').textContent };
   });
-  assert.deepEqual(await card(), { phase: 'learning', text: '正在学习这份工作，学完会告诉你。' });
+  assert.deepEqual(await card(), { phase: 'learning', text: '正在学习这份工作，学完会告诉你。建议等学完再派活。' });
   assert.equal(await page.evaluate(() => document.getElementById('input').disabled), false);
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'apprentice-learning-card.png') });
   // The office's drawer: the Host's word, not the office's guess (a Bot without a position).

@@ -18,7 +18,7 @@ import { normalizeRecipe, shareDigest } from './sharing-package.mjs';
 import { JsonStore } from './storage.mjs';
 import {
   SYSTEM_ASSISTANT_DELETE_REFUSAL, SYSTEM_ASSISTANT_EDIT_REFUSAL, SYSTEM_ASSISTANT_FILE, SYSTEM_ASSISTANT_PROFILE,
-  changesSystemAssistantProfile, systemAssistantIdsOf,
+  changesSystemAssistantProfile, systemAssistantIdsOf, systemAssistantProfileOutdated,
 } from './system-assistant-profile.mjs';
 
 export const SYSTEM_ASSISTANT_INTERVAL_MS = 10 * 60_000;
@@ -125,7 +125,8 @@ export class SystemAssistants {
   async #reconcileOnce() {
     if (!this.enabled()) return;
     const rows = await this.hostCall('listAgents', {});
-    const present = new Set((Array.isArray(rows) ? rows : rows?.agents ?? []).map(agent => agent?.id).filter(id => AGENT_ID.test(id ?? '')));
+    const list = (Array.isArray(rows) ? rows : rows?.agents ?? []).filter(agent => AGENT_ID.test(agent?.id ?? ''));
+    const present = new Set(list.map(agent => agent.id));
     const everyone = (this.users() ?? []).filter(user => user && typeof user.id === 'string');
     const accounts = everyone.filter(user => !user.disabled);
     const known = new Set(everyone.map(user => user.id));
@@ -134,7 +135,16 @@ export class SystemAssistants {
     if (gone.length) await this.store.mutate(state => { for (const userId of gone) delete state.users[userId]; });
     for (const user of accounts) {
       const agentId = this.agentFor(user.id);
-      if (agentId && present.has(agentId)) continue;
+      if (agentId && present.has(agentId)) {
+        // Made by an older version (another description): save today's fixed profile over it. The
+        // guards compare with today's profile, so this save is not a change to them.
+        if (systemAssistantProfileOutdated(list.find(agent => agent.id === agentId))) {
+          await this.hostCall('updateAgent', { id: agentId, profile: { ...SYSTEM_ASSISTANT_PROFILE } })
+            .then(() => this.log(`updated the profile of ${agentId}`))
+            .catch(error => this.log(`could not update ${agentId}: ${error?.message ?? error}`));
+        }
+        continue;
+      }
       try {
         await this.#create(user, agentId);
       } catch (error) {

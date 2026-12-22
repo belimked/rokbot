@@ -16,7 +16,7 @@ import { randomBytes } from 'node:crypto';
 
 /** agentId -> { state: 'learning' | 'done', startedAt, finishedAt, pending: [...] } under the data directory. */
 export const APPRENTICE_LEARNING_FILE = 'apprentice-learning.json';
-export const LEARNING_REPLY = '我还在学习中，学完会告诉你。';
+export const LEARNING_REPLY = '我还在学习中，建议等我学完再派活（一般几分钟，最长 15 分钟）。你发的消息我都记着，学完会接着处理。';
 /** The Host service ends a period after this long, whatever is left of the steps. */
 export const LEARNING_LIMIT_MS = 15 * 60_000;
 const MAX_PENDING = 50, MAX_PENDING_CHARS = 8000, MAX_FILES = 10, MAX_DUTIES = 8;
@@ -184,7 +184,7 @@ export function learningSummary({ title, description, learned = 0 }) {
 
 /** The hidden prompt of the one turn that takes the messages kept while learning. */
 export function pendingPrompt(pending) {
-  const lines = ['[学习结束] 你刚学完这份工作，已经把学到的职责发给了用户。学习期间用户发来了下面这些消息，当时只自动回复了「我还在学习中」。现在按你的岗位和职责一并处理它们；已经过时或重复的就合并处理，用 SendToUser 回复用户。不要提及这条说明。'];
+  const lines = ['[学习结束] 你刚学完这份工作，已经把学到的职责发给了用户。学习期间用户发来了下面这些消息，当时只自动回复了「我还在学习中，学完会接着处理」。现在按你的岗位和职责一并处理它们；已经过时或重复的就合并处理，用 SendToUser 回复用户。不要提及这条说明。'];
   pending.forEach((item, index) => {
     const files = (item.files ?? []).map(file => `${file.name || file.path}（${file.path}）`).join('、');
     lines.push(`${index + 1}. ${item.text || '（只发了附件）'}${files ? `\n   附件：${files}` : ''}`);

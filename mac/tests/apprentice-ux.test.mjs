@@ -145,7 +145,7 @@ test('with the Host\'s word, an apprentice is learning until the Host says it is
   assert.equal(ux.learningState({ ...untitled, createdAt: now - ux.LEARNING_SHOWN_MS }, now, host), '');
   assert.equal(ux.learningState({ ...titled, isGroup: true }, now, host), '');
   assert.equal(ux.LEARNING_POLL_MS, 15_000);
-  assert.equal(ux.TEXT.zh['learning.card'], '正在学习这份工作，学完会告诉你。');
+  assert.equal(ux.TEXT.zh['learning.card'], '正在学习这份工作，学完会告诉你。建议等学完再派活。');
   assert.match(ux.TEXT.zh['learning.ask'], /^告诉它做什么岗位/);
   // A Bot learning is not "working": its card is the learning one, and the input stays open.
   const source = fs.readFileSync(path.join(DESKTOP, 'apprentice-ux.cjs'), 'utf8');
