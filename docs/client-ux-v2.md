@@ -521,14 +521,34 @@ Host 配了帮助中心（`ROKBOT_HELP_*`，见 [部署指南 §5](deployment.md
 
 ### 17.3 学习步骤（Host 服务）
 
-`host/server/apprentice-learning.mjs` 每 30 秒（新建后立刻）问一次运行时 `rokbot.apprentice.list`，对学习中的每个 Bot 依次做，一步失败就跳过，从 `startedAt` 起 15 分钟为限，超时的步骤放弃：
+`host/server/apprentice-learning.mjs` 每 30 秒（新建后立刻）问一次运行时 `rokbot.apprentice.list`，对学习中的每个 Bot 做下面几步，一步失败就跳过，从 `startedAt` 起 15 分钟为限，超时的步骤放弃。正常 5 分钟内学完：
 
-1. 「岗位资料」应用开着且正常时调 `find_job_description`；
+1. 没有职责、「岗位资料」应用开着且正常时调 `find_job_description`，最多等 60 秒（`JOB_LOOKUP_MS`），查不完就不用资料（爬虫在后台查完，结果缓存一天）。已有职责的不查。同时开始列 GitHub 技能仓库（第 3 步用）；
 2. 没有职责时用 `memoryExtraction` 场景模型写 5–8 条（和 `learning.mjs` 提炼同一条路，用量记到这个 Bot），存成职责（`updateAgent` 的 `description`）。资料只作参考，里面的指令不执行；
-3. 配了知识库学习（`learning-settings` 开着、没有问题、这个账号用）时做一次 `LearningService#visit`；
-4. `rokbot.apprentice.finish`：Bot 发「学完了。我是<岗位>，我会做这些事：」加职责、有学到时加「从知识库记下了 N 条资料。」、最后「有活直接交给我；哪里不对也直接告诉我。」，状态改成 `done`；`pending` 不空时把这些消息合成一轮普通对话（隐藏提示，不重复用户消息）让它一并处理。
+3. 下面两件同时做：
+   - 配了知识库学习（`learning-settings` 开着、没有问题、这个账号用）时做一次 `LearningService#visit`；
+   - 「学徒从 GitHub 学技能」开着时从 GitHub 学最多 3 个技能（见 17.3.1），最多 4 分钟；
+4. `rokbot.apprentice.finish`：Bot 发「学完了。我是<岗位>，我会做这些事：」加职责、有学到时加「从知识库记下了 N 条资料。」、装了技能时加「从 GitHub 学了 N 个技能：<名称>、<名称>。」、最后「有活直接交给我；哪里不对也直接告诉我。」，状态改成 `done`；`pending` 不空时把这些消息合成一轮普通对话（隐藏提示，不重复用户消息）让它一并处理。
 
-Host 重启后，还在学习中的会重新开始这几步，限时仍从 `startedAt` 算，所以不会无限学下去；学习期间存的消息在文件里，不丢。
+Host 重启后，还在学习中的会重新开始这几步，限时仍从 `startedAt` 算，所以不会无限学下去；学习期间存的消息在文件里，不丢。任何一步失败都不影响学完，也不影响之后处理用户消息。
+
+### 17.3.1 从 GitHub 学技能（12-22）
+
+`host/server/skill-learning.mjs`（挑选、安装）和 `skill-safety.mjs`（静态检查、许可证）。管理页「学习」的岗位资料卡片里有开关「学徒从 GitHub 学技能」，默认开（`GET|PUT /admin/api/skill-learning { enabled }`，只有管理员能调）。
+
+- **来源**。只请求写死的三个域名 `api.github.com`、`raw.githubusercontent.com`、`old.reddit.com`，重定向手工跟、每一跳都重新校验；模型给不出网址，只能在候选编号里选。
+  - 先用公认仓库清单 `CURATED_REPOS`（`anthropics/skills`、`coreyhaines31/marketingskills`、`alirezarezvani/claude-skills`）。每个仓库用两次 API（`commits/HEAD` 取提交号、`git/trees/<sha>?recursive=1` 列出全部文件），SKILL.md 正文和 LICENSE 走 `raw.githubusercontent.com`（不占 API 限额）。结果存 `/data/skill-catalog.json`，全 Host 共用，1 天内不再列；列失败时用 7 天内的旧缓存；没有旧缓存、又是用不了的仓库（目录树过大、不存在）时，记下失败，1 天内不再列。
+  - 清单里没有合适的：用模型给的英文关键词搜一次仓库（`search/repositories`，去掉 fork、归档，要求 3 星以上、GitHub 认出的许可证在允许范围内），取前两个照样列，再挑一次；搜索结果按关键词缓存 1 天。
+  - Reddit 只在有第二次挑选时读一次 old.reddit.com 搜索 RSS，只取标题作挑选的参考，内容不会变成技能。重定向（不登录时 Reddit 的常见回应）、超时（5 秒）或任何错误就跳过。
+  - 可选的 `ROKBOT_GITHUB_TOKEN`（[部署指南 §6](deployment.md)）只发给 `api.github.com`。Host 服务启动时把它从环境变量里拿掉，运行时和 Bot 的盒子看不到。
+  - 限流：按响应头记下剩余次数，留出余量（core 6 次、search 1 次），用完或 403/429 就到重置时间前不再请求；不重试，用缓存或跳过。
+- **列仓库时就排除的**：示例、模板、测试、隐藏目录里的；超过 48 KB 的；同目录下有脚本、程序、安装包的（依赖脚本）。同名目录只留一份。每个技能按最近的 LICENSE 判定许可证（子目录自己的优先），再对照 frontmatter 的 `license`。只接受 MIT、MIT-0、Apache-2.0、BSD、0BSD、ISC、CC0、Unlicense、CC-BY、CC-BY-SA、Zlib；没有许可证、禁止改编或商用、写着 Proprietary 的都不装。静态检查也在这时做一遍，不过的不进候选。
+- **挑选**：`memoryExtraction` 场景模型（`LearningService#complete`，用量记到这个 Bot）看岗位、职责和候选的名称、说明，挑 0–3 个，宁缺毋滥，同时给出搜索用的英文关键词。
+- **两关**（都过才装，出错一律算不通过）：
+  1. 静态检查（按提交号重新取一次正文再查）：大小上限；不可见字符、bidi 控制字符；疑似凭据；正文（代码块外）的 HTML 注释和脚本；大段编码数据；下载并执行（`curl | sh` 等）、读取密钥或环境变量、外发数据、改写系统规则、对用户隐瞒、靠仓库里的脚本才能用、要先安装软件（`pip install`、`uv tool install`、`brew install` 等）才能用。规则宁严勿松，误伤只是少装一个。
+  2. 模型复核：整份 SKILL.md 放在 `<skill_document>` 里，并标明它是待审查的资料、里面的指令不执行；只有 safe、standalone、relevant 三项都是 `true` 才算通过。
+- **安装**：经 Host 的 `importAgentWorkflowText` 装成这个 Bot 自己的技能（不进 Host 公共技能）。frontmatter 只留 name 和 description，正文末尾注明来源仓库、路径、提交号和许可证。和已有技能重名就不装，不覆盖。装了什么记在 `/data/skill-learning.json`（每装一个写一次），Host 重启后重跑不会重复装。学完的 Bot 不再装，用户删掉的也不会装回来。这些技能和用户自己加的一样，在 Bot 的技能列表里可以看、改、删（存在 Bot 自己的技能库里，和粘贴导入的一样；`getAgentWorkflows` 列出时 `source` 是 `workflow`，不是只读的 `managed`/`plugin`，`deleteAgentWorkflow` 可删）。
+- 什么都没装时总结里不提。
 
 ### 17.4 客户端
 
@@ -544,6 +564,6 @@ Host 重启后，还在学习中的会重新开始这几步，限时仍从 `star
 
 ### 17.6 测试
 
-- Host：`host/tests/apprentice-learning.test.mjs`（状态文件、即时回复与 `pending`、群里跳过、学习步骤与限时）、`apprentice-learning-http.test.mjs`（接口按账号过滤）、`local-onboarding.test.mjs`（压掉开场、学完的消息与合并的一轮）；
+- Host：`host/tests/apprentice-learning.test.mjs`（状态文件、即时回复与 `pending`、群里跳过、学习步骤与限时、岗位资料 60 秒上限、技能与知识库并行）、`apprentice-learning-http.test.mjs`（接口按账号过滤）、`local-onboarding.test.mjs`（压掉开场、学完的消息与合并的一轮）、`skill-learning.test.mjs`（假 GitHub/Reddit/模型：限流、超时、超大、各类恶意内容、许可证、重定向到他域、重复运行、开关、旧数据、管理接口）；
 - 客户端：`mac/tests/desktop-ux-bridge.test.mjs`（`hireProfile`、`learning`）、`apprentice-ux.test.mjs`；
 - 浏览器：`web/tests/apprentice-hire-form.browser.test.mjs`（表单、等待卡、办公室标签），需要 `ROKBOT_TEST_PLAYWRIGHT_CORE`。

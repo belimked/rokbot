@@ -1,24 +1,31 @@
 // The learning period of a new apprentice, on the Host service side (docs/client-ux-v2.md section 17).
 //
 // The runtime marks an apprentice taken on with a position as learning and keeps what the person
-// sends meanwhile (host/runtime/apprentice-learning.mjs). This service runs the steps, one after
-// the other; a step that fails is left out, and after LEARNING_LIMIT_MS the rest is:
-//   1. find_job_description, while the 「岗位资料」 application is on (job-descriptions.mjs);
+// sends meanwhile (host/runtime/apprentice-learning.mjs). This service runs the steps; a step that
+// fails is left out, and after LEARNING_LIMIT_MS the rest is:
+//   1. without duties: find_job_description, while the 「岗位资料」 application is on
+//      (job-descriptions.mjs), for at most JOB_LOOKUP_MS; meanwhile the skill catalog is listed;
 //   2. without duties: 5–8 written by the `memoryExtraction` scenario model (learning.mjs, usage
 //      recorded for the Bot) and saved as its description;
-//   3. with a knowledge base set up for learning: one visit (LearningService#visit);
+//   3. at the same time: with a knowledge base set up for learning, one visit
+//      (LearningService#visit); while 「学徒从 GitHub 学技能」 is on, up to three skills from GitHub
+//      (skill-learning.mjs, at most SKILL_STEP_MS);
 //   4. the runtime posts 「学完了…」, ends the period and runs one turn for the kept messages.
 // A Host restart in the middle starts the steps again for what is still learning; the limit counts
 // from when the apprentice was taken on.
 import { LEARNING_LIMIT_MS, learningSummary } from '../runtime/apprentice-learning.mjs';
+import { SKILL_STEP_MS } from './skill-learning.mjs';
 
 const AGENT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const FAILED = Symbol('failed');
+// The crawler can take minutes; the duties are written without its pages after this.
+export const JOB_LOOKUP_MS = 60_000;
 
 export class ApprenticeLearning {
-  constructor({ hostCall, jobDescriptions = null, learning = null, now = Date.now, scanMs = 30_000, limitMs = LEARNING_LIMIT_MS,
+  constructor({ hostCall, jobDescriptions = null, learning = null, skills = null, now = Date.now, scanMs = 30_000, limitMs = LEARNING_LIMIT_MS,
+    jobLookupMs = JOB_LOOKUP_MS, skillStepMs = SKILL_STEP_MS,
     log = line => console.warn(`[apprentice-learning] ${line}`) }) {
-    Object.assign(this, { hostCall, jobDescriptions, learning, now, scanMs, limitMs, log });
+    Object.assign(this, { hostCall, jobDescriptions, learning, skills, now, scanMs, limitMs, jobLookupMs, skillStepMs, log });
     this.learningIds = new Set();
     this.running = new Map();
   }
@@ -83,9 +90,9 @@ export class ApprenticeLearning {
     return list.find(agent => agent?.id === agentId) ?? null;
   }
 
-  /** `work` with whatever is left of the limit; a step past it is given up (and keeps running on its own). */
-  async #within(deadline, work) {
-    const left = deadline - this.now();
+  /** `work` with whatever is left of the limit (or `capMs`); a step past it is given up (and keeps running on its own). */
+  async #within(deadline, work, capMs = Infinity) {
+    const left = Math.min(deadline - this.now(), capMs);
     if (left <= 0) throw new Error('time is up');
     const controller = new AbortController();
     let timer;
@@ -94,10 +101,10 @@ export class ApprenticeLearning {
     finally { clearTimeout(timer); }
   }
 
-  async #findJob(title, deadline) {
+  async #findJob(title, deadline, signal) {
     let answer = await this.jobDescriptions.find({ title });
     // "running": the search goes on; asking again with the same title joins it.
-    while (answer?.status === 'running' && deadline - this.now() > 0) answer = await this.jobDescriptions.find({ title });
+    while (answer?.status === 'running' && deadline - this.now() > 0 && !signal?.aborted) answer = await this.jobDescriptions.find({ title });
     return Array.isArray(answer?.pages) ? answer.pages : [];
   }
 
@@ -107,12 +114,16 @@ export class ApprenticeLearning {
     if (!agent) return null;
     const title = String(agent.title ?? '').replace(/\s+/g, ' ').trim();
     let description = String(agent.description ?? '').trim(), learned = 0, pages = [];
-    const step = async (name, work) => {
-      try { return await this.#within(deadline, work); }
+    const step = async (name, work, capMs) => {
+      try { return await this.#within(deadline, work, capMs); }
       catch (error) { this.log(`${agentId} ${name}: ${error?.message ?? error}`); return FAILED; }
     };
-    if (title && this.jobDescriptions?.available?.()) {
-      const found = await step('job description', () => this.#findJob(title, deadline));
+    const skills = this.skills?.enabled?.() ? this.skills : null;
+    // Listing the skill repositories needs no duties: it runs while they are looked up and written.
+    skills?.warm().catch(() => {});
+    // The pages only help to write duties; a Bot that has them skips the lookup.
+    if (title && !description && this.jobDescriptions?.available?.()) {
+      const found = await step('job description', signal => this.#findJob(title, deadline, signal), this.jobLookupMs);
       if (found !== FAILED) pages = found;
     }
     if (title && !description && this.learning) {
@@ -125,11 +136,16 @@ export class ApprenticeLearning {
       }
     }
     const learning = this.learning;
-    if (description && learning?.settings?.enabled && !learning.problem() && learning.ownsAgent(agentId)) {
-      const record = await step('knowledge base', () => learning.visit({ ...agent, description }));
-      learned = record !== FAILED && Array.isArray(record?.learned) ? record.learned.length : 0;
-    }
+    const visiting = description && learning?.settings?.enabled && !learning.problem() && learning.ownsAgent(agentId)
+      ? step('knowledge base', () => learning.visit({ ...agent, description })) : null;
+    const learningSkills = skills && (title || description)
+      ? step('skills', signal => skills.learn({ ...agent, title, description }, { signal }), this.skillStepMs) : null;
+    const [record, found] = await Promise.all([visiting, learningSkills]);
+    learned = record && record !== FAILED && Array.isArray(record.learned) ? record.learned.length : 0;
+    // Cut short at its limit, the skills installed until then still count.
+    const installed = (found && found !== FAILED && Array.isArray(found.installed) ? found.installed
+      : found === FAILED ? skills.installedFor?.(agentId) ?? [] : []).map(item => item.name);
     return this.hostCall('localApplicationRpc', { action: 'rokbot.apprentice.finish', agentId,
-      message: learningSummary({ title, description, learned }) });
+      message: learningSummary({ title, description, learned, skills: installed }) });
   }
 }

@@ -1,10 +1,11 @@
 // Tasks & interaction > Learning: which knowledge base Bots learn from, how often by Bot age,
 // each Bot's own switch, and what the last visits kept (host/server/learning.mjs); and where new
-// Bots look up the duties of their position (host/server/job-descriptions.mjs).
+// Bots look up the duties of their position (host/server/job-descriptions.mjs), and whether apprentices
+// pick up skills from GitHub while they learn (host/server/skill-learning.mjs).
 import { t, html, locale } from './i18n.js';
 import { $, node, badge, button, dropdown, empty, errorText, toggle } from './ui.js';
 
-const API = '/admin/api/learning', JOBS_API = '/admin/api/job-descriptions';
+const API = '/admin/api/learning', JOBS_API = '/admin/api/job-descriptions', SKILLS_API = '/admin/api/skill-learning';
 const RESULTS = {
   learned: ['学到新内容', 'success'], 'nothing-relevant': ['与岗位无关', ''], empty: ['没有新内容', ''], error: ['失败', 'danger'],
 };
@@ -53,6 +54,7 @@ export function createLearningPage({ api, toast, act }) {
       <div class="card form-card" id="jobs-card">
         <div class="row"><span class="row-copy"><span class="row-title">查询岗位资料</span><span class="row-hint">关闭后，Bot 会多问几个问题，自己拟定职责</span></span><span class="row-control auto" id="jobs-enabled-slot"></span></div>
         <div class="row"><span class="row-copy"><span class="row-title">资料来源</span><span class="row-hint" id="jobs-connector-hint">提供网页搜索的爬虫应用</span></span><span class="row-control" id="jobs-connector-slot"></span></div>
+        <div class="row"><span class="row-copy"><span class="row-title">学徒从 GitHub 学技能</span><span class="row-hint">学习期从公开仓库挑最多 3 个与职责相符的技能，通过安全检查并核对许可证后装给这个 Bot</span></span><span class="row-control auto" id="skills-enabled-slot"></span></div>
         <form class="row" id="jobs-test"><span class="row-copy"><span class="row-title">试查一个岗位</span><span class="row-hint">通常需要 10–50 秒</span></span><span class="row-control"><input id="jobs-title" type="text" required minlength="2" maxlength="60" autocomplete="off" aria-label="岗位名称" placeholder="岗位名称"><button id="jobs-run" class="btn" type="submit">查询</button></span></form>
         <div id="jobs-result"></div>
       </div>
@@ -210,6 +212,15 @@ export function createLearningPage({ api, toast, act }) {
       } catch (error) { list.replaceChildren(); throw error; }
     });
   });
+  const skillsEnabled = toggle(true, t('学徒从 GitHub 学技能'));
+  $('#skills-enabled-slot', panel).append(skillsEnabled);
+  const renderSkills = settings => { if (settings) skillsEnabled.checked = settings.enabled; };
+  skillsEnabled.addEventListener('change', () => void act(skillsEnabled, async () => {
+    try {
+      renderSkills(await api(SKILLS_API, { method: 'PUT', body: { enabled: skillsEnabled.checked } }));
+      toast(t('已保存'));
+    } catch (error) { skillsEnabled.checked = !skillsEnabled.checked; throw error; }
+  }));
   function jobRow(page) {
     const details = node('details', 'jobs-page');
     details.append(node('summary', '', page.title || page.url), node('div', 'row-hint', page.url), node('pre', '', page.text));
@@ -218,8 +229,9 @@ export function createLearningPage({ api, toast, act }) {
 
   async function load() {
     try {
-      [data, jobs] = await Promise.all([api(API), api(JOBS_API)]);
-      renderJobs();
+      let skills;
+      [data, jobs, skills] = await Promise.all([api(API), api(JOBS_API), api(SKILLS_API)]);
+      renderJobs(); renderSkills(skills);
       $('#learning-error', panel).hidden = true;
       renderForm(); renderStatus();
     } catch (error) { errorText('#learning-error', error); }

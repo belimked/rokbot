@@ -77,6 +77,9 @@ services:
       ROKBOT_HELP_PUBLIC_URL: ${ROKBOT_HELP_PUBLIC_URL:-}
       ROKBOT_HELP_HOST_ID: ${ROKBOT_HELP_HOST_ID:-}
       ROKBOT_HELP_SECRET: ${ROKBOT_HELP_SECRET:-}
+      # GitHub token (optional, read-only public access is enough): raises the limits apprentices use to find
+      # skills on GitHub. Stays in the Host service; never passed to the runtime or the Bots.
+      ROKBOT_GITHUB_TOKEN: ${ROKBOT_GITHUB_TOKEN:-}
       ROKBOT_UPDATE_DIR: ${ROKBOT_UPDATE_DIR:-/data/updates}
       ROKBOT_UPDATE_UPSTREAM_ORIGIN: ${ROKBOT_UPDATE_UPSTREAM_ORIGIN:-}
       # Desktop of the box: off by default; ROKBOT_REMOTE_BOX_DESKTOP=1 in .env turns it on.

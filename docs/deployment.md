@@ -97,6 +97,16 @@ ROKBOT_FORK_VNC_URL: ${ROKBOT_FORK_VNC_URL:-http://box:6081}
 - 再填上 `PUBLIC_URL`，客户端左下角头像菜单出现「我要反馈/吐槽」，打开帮助中心的反馈窗口（Host 签一张 10 分钟有效的票据，用户不用再登录）；客服回复后头像上出现红点。
 - 改完 `.env` 重建 Host（`python3 deploy.py update`）。四个变量都留空时没有系统助手和反馈入口，其余功能不受影响；之后再清空变量，已经建好的系统助手保留，只是不再补建。
 
+## 6. GitHub 令牌：学徒从 GitHub 学技能（可选）
+
+学徒学习期会从 GitHub 公开仓库挑技能（管理页「学习」里「学徒从 GitHub 学技能」，默认开，见 [client-ux-v2 §17](client-ux-v2.md)）。不配令牌也能用：未认证时 GitHub 每个出口 IP 每小时 60 次、搜索每分钟 10 次，Host 每天只列一次仓库（约 6 次），正文走 `raw.githubusercontent.com` 不占限额。同一出口 IP 后面有很多机器时可以配一个：
+
+| 变量 | 是什么 |
+| --- | --- |
+| `ROKBOT_GITHUB_TOKEN` | GitHub 个人令牌（fine-grained，只读公开仓库即可，不要给任何权限），不要写进仓库 |
+
+令牌只留在 Host 服务进程里，只发给 `api.github.com`；不进日志，也不传给运行时和 Bot 的运行环境。三个 compose 文件都已透传，改完 `.env` 重建 Host。
+
 ## 进阶部署与运维
 
 - AI 编程助手执行手册（环境检查、源码构建、可选预构建镜像、发版与排障）：[`docs/AGENT_DEPLOY.md`](AGENT_DEPLOY.md)

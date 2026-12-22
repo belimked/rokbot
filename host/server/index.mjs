@@ -137,6 +137,7 @@ import { helpCenterConfig, helpCenterUnread, helpWindowUrl, searchHelpCenter } f
 import { SystemAssistants } from "./system-assistant.mjs";
 import { JobDescriptions } from "./job-descriptions.mjs";
 import { ApprenticeLearning } from "./apprentice-learning.mjs";
+import { SkillLearning } from "./skill-learning.mjs";
 
 const publicDir = fileURLToPath(new URL("./public/", import.meta.url));
 const assetTypes = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
@@ -794,7 +795,13 @@ export async function createSelfHostServer(options = {}) {
     users: () => auth.users().map((user) => ({ id: user.id, name: user.displayName || user.username || user.id })) }).load();
   const jobDescriptions = await new JobDescriptions({ dataDir, connectors, applications, ...options.jobDescriptionOptions }).load();
   jobDescriptions.start();
-  apprentices = new ApprenticeLearning({ hostCall: internalHostClient(hostUrl, internalToken), jobDescriptions, learning,
+  // The GitHub token (optional) stays in this process: the runtime and the Bots' boxes are started
+  // from this environment later, so it is taken out of it here.
+  const githubToken = options.githubToken ?? process.env.ROKBOT_GITHUB_TOKEN ?? "";
+  delete process.env.ROKBOT_GITHUB_TOKEN;
+  const skillLearning = await new SkillLearning({ dataDir, hostCall: internalHostClient(hostUrl, internalToken),
+    complete: (agentId, messages, opts) => learning.complete(agentId, messages, opts), token: githubToken, ...options.skillLearningOptions }).load();
+  apprentices = new ApprenticeLearning({ hostCall: internalHostClient(hostUrl, internalToken), jobDescriptions, learning, skills: skillLearning,
     ...options.apprenticeOptions });
   if (options.apprenticeOptions?.start !== false) apprentices.start();
   // A copy of an expert is a new Bot of the account that asked: the same permission and the same
@@ -1841,6 +1848,11 @@ export async function createSelfHostServer(options = {}) {
     if (path === '/admin/api/experts') {
       requireAdmin(actor);
       const handled = await experts.handleAdmin({ request, response, path });
+      if (handled !== false) return handled;
+    }
+    if (path === '/admin/api/skill-learning') {
+      requireAdmin(actor);
+      const handled = await skillLearning.handle({ request, response, path, prefix: '/admin/api' });
       if (handled !== false) return handled;
     }
     if (path === '/admin/api/job-descriptions' || path.startsWith('/admin/api/job-descriptions/')) {
