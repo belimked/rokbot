@@ -275,7 +275,7 @@ export class SkillLearning {
     this.github = new GitHubSource({ fetchImpl, token, now, timeoutMs: requestMs });
     this.statePath = join(dataDir, SKILL_LEARNING_FILE);
     this.catalogPath = join(dataDir, SKILL_CATALOG_FILE);
-    this.state = { version: 1, enabled: true, bots: {} };
+    this.state = { version: 1, enabled: false, bots: {} };
     this.catalog = { version: 1, repos: {}, searches: {} };
     this.indexing = new Map();
     this.writes = Promise.resolve();
@@ -285,8 +285,9 @@ export class SkillLearning {
     // A damaged file is read as missing rather than stopping the Host from starting.
     const read = path => readJson(path, null).catch((error) => { this.log(`${path}: ${error.message}`); return null; });
     const state = await read(this.statePath), catalog = await read(this.catalogPath);
-    // Without the file (Hosts before this feature) it is on; only an explicit false turns it off.
-    if (state && typeof state === 'object') this.state = { version: 1, enabled: state.enabled !== false,
+    // Off until an administrator turns it on: the core keeps imported skills in one library for the
+    // whole Host, so what one apprentice learns every Bot of every account gets.
+    if (state && typeof state === 'object') this.state = { version: 1, enabled: state.enabled === true,
       bots: state.bots && typeof state.bots === 'object' && !Array.isArray(state.bots) ? state.bots : {} };
     if (catalog?.repos && typeof catalog.repos === 'object') this.catalog = { version: 1, repos: catalog.repos, searches: catalog.searches && typeof catalog.searches === 'object' ? catalog.searches : {} };
     return this;

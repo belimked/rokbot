@@ -54,7 +54,7 @@ export function createLearningPage({ api, toast, act }) {
       <div class="card form-card" id="jobs-card">
         <div class="row"><span class="row-copy"><span class="row-title">查询岗位资料</span><span class="row-hint">关闭后，Bot 会多问几个问题，自己拟定职责</span></span><span class="row-control auto" id="jobs-enabled-slot"></span></div>
         <div class="row"><span class="row-copy"><span class="row-title">资料来源</span><span class="row-hint" id="jobs-connector-hint">提供网页搜索的爬虫应用</span></span><span class="row-control" id="jobs-connector-slot"></span></div>
-        <div class="row"><span class="row-copy"><span class="row-title">学徒从 GitHub 学技能</span><span class="row-hint">学习期从公开仓库挑最多 3 个与职责相符的技能，通过安全检查并核对许可证后装给这个 Bot</span></span><span class="row-control auto" id="skills-enabled-slot"></span></div>
+        <div class="row"><span class="row-copy"><span class="row-title">学徒从 GitHub 学技能</span><span class="row-hint">学习期从公开仓库挑最多 3 个与职责相符的技能。注意：装上的技能这台 Host 的所有 Bot 都会带上，默认关闭</span></span><span class="row-control auto" id="skills-enabled-slot"></span></div>
         <form class="row" id="jobs-test"><span class="row-copy"><span class="row-title">试查一个岗位</span><span class="row-hint">通常需要 10–50 秒</span></span><span class="row-control"><input id="jobs-title" type="text" required minlength="2" maxlength="60" autocomplete="off" aria-label="岗位名称" placeholder="岗位名称"><button id="jobs-run" class="btn" type="submit">查询</button></span></form>
         <div id="jobs-result"></div>
       </div>

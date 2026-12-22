@@ -536,7 +536,7 @@ Host 重启后，还在学习中的会重新开始这几步，限时仍从 `star
 
 ### 17.3.1 从 GitHub 学技能（12-22）
 
-`host/server/skill-learning.mjs`（挑选、安装）和 `skill-safety.mjs`（静态检查、许可证）。管理页「学习」的岗位资料卡片里有开关「学徒从 GitHub 学技能」，默认开（`GET|PUT /admin/api/skill-learning { enabled }`，只有管理员能调）。
+`host/server/skill-learning.mjs`（挑选、安装）和 `skill-safety.mjs`（静态检查、许可证）。管理页「学习」的岗位资料卡片里有开关「学徒从 GitHub 学技能」，**默认关**——核心把导入的技能放在全 Host 共用的一个库里，一个学徒学了所有 Bot 都会带上，改成按 Bot 隔离之前不要默认开（`GET|PUT /admin/api/skill-learning { enabled }`，只有管理员能调）。
 
 - **来源**。只请求写死的三个域名 `api.github.com`、`raw.githubusercontent.com`、`old.reddit.com`，重定向手工跟、每一跳都重新校验；模型给不出网址，只能在候选编号里选。
   - 先用公认仓库清单 `CURATED_REPOS`（`anthropics/skills`、`coreyhaines31/marketingskills`、`alirezarezvani/claude-skills`）。每个仓库用两次 API（`commits/HEAD` 取提交号、`git/trees/<sha>?recursive=1` 列出全部文件），SKILL.md 正文和 LICENSE 走 `raw.githubusercontent.com`（不占 API 限额）。结果存 `/data/skill-github-catalog.json`（`skill-catalog.json` 是 Host 公共技能的清单，不能混用），全 Host 共用，1 天内不再列；列失败时用 7 天内的旧缓存；没有旧缓存、又是用不了的仓库（目录树过大、不存在）时，记下失败，1 天内不再列。

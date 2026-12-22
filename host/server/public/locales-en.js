@@ -1624,7 +1624,7 @@ export default {
   "关闭后，Bot 会多问几个问题，自己拟定职责": "When off, Bots ask a few more questions and draft their duties themselves",
   "资料来源": "Source",
   "学徒从 GitHub 学技能": "Apprentices learn skills from GitHub",
-  "学习期从公开仓库挑最多 3 个与职责相符的技能，通过安全检查并核对许可证后装给这个 Bot": "While learning, a Bot picks up to 3 skills matching its duties from public repositories and installs them once they pass the safety checks and the license check",
+  "学习期从公开仓库挑最多 3 个与职责相符的技能。注意：装上的技能这台 Host 的所有 Bot 都会带上，默认关闭": "While learning, picks up to 3 skills from public repositories that match its duties. Every Bot of this Host gets the skills installed this way. Off by default",
   "提供网页搜索的爬虫应用": "The crawler application that searches the web",
   "请先在「应用」中添加爬虫服务并完成授权": "Add the crawler service in Apps and authorize it first",
   "试查一个岗位": "Try a position",

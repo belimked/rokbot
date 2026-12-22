@@ -101,7 +101,7 @@ ROKBOT_FORK_VNC_URL: ${ROKBOT_FORK_VNC_URL:-http://box:6081}
 
 ## 6. GitHub 令牌：学徒从 GitHub 学技能（可选）
 
-学徒学习期会从 GitHub 公开仓库挑技能（管理页「学习」里「学徒从 GitHub 学技能」，默认开，见 [client-ux-v2 §17](client-ux-v2.md)）。不配令牌也能用：未认证时 GitHub 每个出口 IP 每小时 60 次、搜索每分钟 10 次，Host 每天只列一次仓库（约 6 次），正文走 `raw.githubusercontent.com` 不占限额。同一出口 IP 后面有很多机器时可以配一个：
+学徒学习期会从 GitHub 公开仓库挑技能（管理页「学习」里「学徒从 GitHub 学技能」，默认关，装上的技能全 Host 的 Bot 共用，见 [client-ux-v2 §17](client-ux-v2.md)）。不配令牌也能用：未认证时 GitHub 每个出口 IP 每小时 60 次、搜索每分钟 10 次，Host 每天只列一次仓库（约 6 次），正文走 `raw.githubusercontent.com` 不占限额。同一出口 IP 后面有很多机器时可以配一个：
 
 | 变量 | 是什么 |
 | --- | --- |

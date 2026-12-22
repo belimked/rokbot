@@ -134,12 +134,13 @@ function fakeHost(existing = []) {
   return { hostCall, workflows, imports };
 }
 
-async function setup(t, { net = fakeNet(), model = fakeModel(), host = fakeHost(), repos = ['good/skills'], token = '', now = Date.now, requestMs, dir } = {}) {
+async function setup(t, { net = fakeNet(), model = fakeModel(), host = fakeHost(), repos = ['good/skills'], token = '', now = Date.now, requestMs, dir, on = true } = {}) {
   dir ??= await mkdtemp(join(tmpdir(), 'rokbot-skill-learning-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const logs = [];
   const service = await new SkillLearning({ dataDir: dir, hostCall: host.hostCall, complete: model.complete, fetchImpl: net.fetchImpl, token, now, repos,
     ...(requestMs ? { requestMs } : {}), log: line => logs.push(line) }).load();
+  if (on) service.state.enabled = true; // off by default
   return { dir, service, net, model, host, logs };
 }
 const AGENT = { id: 'bot-1', name: '小李', title: '外贸跟单', description: '跟进订单进度并通知客户\n核对出货单据' };
@@ -288,6 +289,7 @@ test('only the allowed hosts are requested, at every redirect; the token never l
   try {
     const service = await new SkillLearning({ dataDir: dir, hostCall: fakeHost().hostCall, complete: fakeModel({ want: [], secondWant: ['gear-design'] }).complete,
       fetchImpl: net.fetchImpl, repos: ['good/skills'], log: () => {} }).load();
+    service.state.enabled = true;
     const result = await service.learn(AGENT);
     assert.deepEqual(result.installed.map(item => item.name), ['gear-design']);
     assert.deepEqual(net.calls.filter(call => call.url.includes('reddit.com')).map(call => new URL(call.url).pathname), ['/search.rss']);
@@ -404,19 +406,21 @@ test('a restart installs nothing twice, an interrupted run goes on, and a name a
 });
 
 test('switched off nothing is fetched or asked; older data directories work as before', async (t) => {
-  const run = await setup(t);
-  assert.equal(run.service.enabled(), true, 'on without a settings file');
+  const run = await setup(t, { on: false });
+  assert.equal(run.service.enabled(), false, 'off without a settings file');
+  assert.deepEqual(await run.service.save({ enabled: true }), { enabled: true });
+  assert.equal((await setup(t, { dir: run.dir, on: false })).service.enabled(), true, 'the admin\'s choice is kept');
   assert.deepEqual(await run.service.save({ enabled: false }), { enabled: false });
   assert.deepEqual(await run.service.learn(AGENT), { installed: [], rejected: [] });
   assert.equal(run.net.calls.length + run.model.asked.length, 0);
   await assert.rejects(run.service.save({ enabled: 'yes' }), /设置格式无效/);
-  const reloaded = await setup(t, { dir: run.dir });
+  const reloaded = await setup(t, { dir: run.dir, on: false });
   assert.equal(reloaded.service.enabled(), false, 'the admin\'s choice is kept');
 
-  for (const [content, enabled] of [['{"bots":{}}', true], ['{"enabled":false}', false], ['not json', true], ['[]', true]]) {
+  for (const [content, enabled] of [['{"bots":{}}', false], ['{"enabled":false}', false], ['{"enabled":true}', true], ['not json', false], ['[]', false]]) {
     const dir = await mkdtemp(join(tmpdir(), 'rokbot-skill-learning-'));
     await writeFile(join(dir, SKILL_LEARNING_FILE), content);
-    const old = await setup(t, { dir });
+    const old = await setup(t, { dir, on: false });
     assert.equal(old.service.enabled(), enabled, content);
   }
   // Without a model the step does nothing.
@@ -447,7 +451,7 @@ test('the setting is an admin API on the Host service', async (t) => {
     headers: { 'content-type': 'application/json', ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   assert.equal((await call('GET', undefined, { 'x-rokbot-csrf': '1' })).status, 401, 'no admin session');
   assert.equal((await call('PUT', { enabled: false }, { cookie })).status, 403, 'no CSRF header');
-  assert.deepEqual(await (await call('GET')).json(), { enabled: true }, 'on by default');
+  assert.deepEqual(await (await call('GET')).json(), { enabled: false }, 'off by default');
   assert.deepEqual(await (await call('PUT', { enabled: false })).json(), { enabled: false });
   assert.equal((await call('PUT', { enabled: 1 })).status, 400);
   assert.deepEqual(JSON.parse(await readFile(join(dir, SKILL_LEARNING_FILE), 'utf8')), { version: 1, enabled: false, bots: {} });
