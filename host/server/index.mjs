@@ -134,6 +134,7 @@ import { LearningService } from "./learning.mjs";
 import { ClientFeatures } from "./client-features.mjs";
 import { Experts } from "./experts.mjs";
 import { helpCenterConfig, helpCenterUnread, helpWindowUrl, searchHelpCenter } from "./help-center.mjs";
+import { HelpCases } from "./help-cases.mjs";
 import { SystemAssistants } from "./system-assistant.mjs";
 import { JobDescriptions } from "./job-descriptions.mjs";
 import { ApprenticeLearning } from "./apprentice-learning.mjs";
@@ -774,6 +775,13 @@ export async function createSelfHostServer(options = {}) {
     release: (agentId) => tenants.removeAgents([agentId]),
     ...options.systemAssistantOptions }).load();
   if (options.systemAssistantOptions?.start !== false) systemAssistants.start();
+  // Conversation context and daily failure cases for the help center (help-cases.mjs); read only.
+  const helpCases = new HelpCases({ dataDir, hostDataDir, env: options.helpEnv ?? process.env, config: helpCenter,
+    users: () => auth.users(), ownerOf: (agentId) => tenants.ownerOf(agentId),
+    ownedAgentIds: () => auth.users().flatMap((user) => [...tenants.agentIdsForUser(user.id)]),
+    redactor: () => vault.redactor(), isSystemAssistant: (agentId) => systemAssistants.has(agentId),
+    hostVersion: async () => (await readHostVersion()) ?? '', ...options.helpCasesOptions });
+  if (options.helpCasesOptions?.start !== false) await helpCases.start();
   // The system assistant is not one of the Bots an account adds, so it does not count toward the limit.
   const ownBotCount = (uid) => [...tenants.agentIdsForUser(uid)].filter((id) => !systemAssistants.has(id)).length;
   // A new apprentice learns its job first (apprentice-learning.mjs), then joins regular learning.
@@ -3343,6 +3351,7 @@ export async function createSelfHostServer(options = {}) {
     webServer,
     auth,
     systemAssistants,
+    helpCases,
     apprentices,
     tenants,
     models,
@@ -3416,6 +3425,7 @@ export async function createSelfHostServer(options = {}) {
       jobDescriptions.stop();
       apprentices.stop();
       systemAssistants.stop();
+      await helpCases.stop();
       if (modelContextSyncTimer) clearInterval(modelContextSyncTimer);
       await models.close();
       await voice.close(); await synthesis.close(); await voiceConfig.close();

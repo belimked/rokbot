@@ -14,7 +14,7 @@ const listen = server => new Promise(done => server.listen(0, '127.0.0.1', () =>
 const readBody = async req => { const chunks = []; for await (const c of req) chunks.push(c); return chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') : {}; };
 const reply = (res, status, value) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
 
-export async function helpHost(t, { helpEnv: envOverride = null, centerDown = false, coreReply = null } = {}) {
+export async function helpHost(t, { helpEnv: envOverride = null, centerDown = false, coreReply = null, centerReply = null, serverOptions = {} } = {}) {
   const { createSelfHostServer } = await import('../server/index.mjs');
   const dataDir = await mkdtemp(join(tmpdir(), 'rokbot-help-http-'));
   const hostDataDir = join(dataDir, 'host-data');
@@ -36,16 +36,19 @@ export async function helpHost(t, { helpEnv: envOverride = null, centerDown = fa
   const centerCalls = [];
   const center = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
-    centerCalls.push([req.method, url.pathname + url.search, req.headers.authorization, req.method === 'POST' ? await readBody(req) : null]);
+    const body = req.method === 'POST' ? await readBody(req) : null;
+    centerCalls.push([req.method, url.pathname + url.search, req.headers.authorization, body]);
     if (centerDown) return reply(res, 502, { error: 'kb-unavailable' });
     if (req.headers.authorization !== `Bearer ${SECRET}`) return reply(res, 401, { error: 'unauthorized' });
     if (url.pathname === '/api/kb/search') return reply(res, 200, { items: [{ title: '怎么招学徒', text: '点 ＋ → 招一个学徒', source: 'kb/hire.md', score: 0.8 }] });
+    const answer = centerReply?.(req.method, url.pathname, body);
+    if (answer !== undefined) return reply(res, answer.status ?? 200, answer.json);
     if (url.pathname === '/api/host/unread') return reply(res, 200, { unread: url.searchParams.get('user') === PRIMARY_USER_ID ? 2 : 0 });
     return reply(res, 404, { error: 'not-found' });
   });
   const coreUrl = await listen(core), centerUrl = await listen(center);
   const helpEnv = envOverride ?? { ROKBOT_HELP_API_URL: centerUrl, ROKBOT_HELP_PUBLIC_URL: 'https://help.example.com', ROKBOT_HELP_HOST_ID: 'vm-61', ROKBOT_HELP_SECRET: SECRET };
-  const server = await createSelfHostServer({ dataDir, hostDataDir, hostUrl: coreUrl, vncUrl: coreUrl, forkVncUrl: coreUrl, internalToken: INTERNAL, helpEnv });
+  const server = await createSelfHostServer({ dataDir, hostDataDir, hostUrl: coreUrl, vncUrl: coreUrl, forkVncUrl: coreUrl, internalToken: INTERNAL, helpEnv, ...serverOptions });
   await server.start(0, '127.0.0.1', 0);
   const origin = `http://127.0.0.1:${server.server.address().port}`;
   t.after(async () => {
