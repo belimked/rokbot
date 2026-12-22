@@ -539,7 +539,7 @@ Host 重启后，还在学习中的会重新开始这几步，限时仍从 `star
 `host/server/skill-learning.mjs`（挑选、安装）和 `skill-safety.mjs`（静态检查、许可证）。管理页「学习」的岗位资料卡片里有开关「学徒从 GitHub 学技能」，默认开（`GET|PUT /admin/api/skill-learning { enabled }`，只有管理员能调）。
 
 - **来源**。只请求写死的三个域名 `api.github.com`、`raw.githubusercontent.com`、`old.reddit.com`，重定向手工跟、每一跳都重新校验；模型给不出网址，只能在候选编号里选。
-  - 先用公认仓库清单 `CURATED_REPOS`（`anthropics/skills`、`coreyhaines31/marketingskills`、`alirezarezvani/claude-skills`）。每个仓库用两次 API（`commits/HEAD` 取提交号、`git/trees/<sha>?recursive=1` 列出全部文件），SKILL.md 正文和 LICENSE 走 `raw.githubusercontent.com`（不占 API 限额）。结果存 `/data/skill-catalog.json`，全 Host 共用，1 天内不再列；列失败时用 7 天内的旧缓存；没有旧缓存、又是用不了的仓库（目录树过大、不存在）时，记下失败，1 天内不再列。
+  - 先用公认仓库清单 `CURATED_REPOS`（`anthropics/skills`、`coreyhaines31/marketingskills`、`alirezarezvani/claude-skills`）。每个仓库用两次 API（`commits/HEAD` 取提交号、`git/trees/<sha>?recursive=1` 列出全部文件），SKILL.md 正文和 LICENSE 走 `raw.githubusercontent.com`（不占 API 限额）。结果存 `/data/skill-github-catalog.json`（`skill-catalog.json` 是 Host 公共技能的清单，不能混用），全 Host 共用，1 天内不再列；列失败时用 7 天内的旧缓存；没有旧缓存、又是用不了的仓库（目录树过大、不存在）时，记下失败，1 天内不再列。
   - 清单里没有合适的：用模型给的英文关键词搜一次仓库（`search/repositories`，去掉 fork、归档，要求 3 星以上、GitHub 认出的许可证在允许范围内），取前两个照样列，再挑一次；搜索结果按关键词缓存 1 天。
   - Reddit 只在有第二次挑选时读一次 old.reddit.com 搜索 RSS，只取标题作挑选的参考，内容不会变成技能。重定向（不登录时 Reddit 的常见回应）、超时（5 秒）或任何错误就跳过。
   - 可选的 `ROKBOT_GITHUB_TOKEN`（[部署指南 §6](deployment.md)）只发给 `api.github.com`。Host 服务启动时把它从环境变量里拿掉，运行时和 Bot 的盒子看不到。
@@ -548,7 +548,7 @@ Host 重启后，还在学习中的会重新开始这几步，限时仍从 `star
 - **挑选**：`memoryExtraction` 场景模型（`LearningService#complete`，用量记到这个 Bot）看岗位、职责和候选的名称、说明，挑 0–3 个，宁缺毋滥，同时给出搜索用的英文关键词。
 - **两关**（都过才装，出错一律算不通过）：
   1. 静态检查（按提交号重新取一次正文再查）：大小上限；不可见字符、bidi 控制字符；疑似凭据；正文（代码块外）的 HTML 注释和脚本；大段编码数据；下载并执行（`curl | sh` 等）、读取密钥或环境变量、外发数据、改写系统规则、对用户隐瞒、靠仓库里的脚本才能用、要先安装软件（`pip install`、`uv tool install`、`brew install` 等）才能用。规则宁严勿松，误伤只是少装一个。
-  2. 模型复核：整份 SKILL.md 放在 `<skill_document>` 里，并标明它是待审查的资料、里面的指令不执行；只有 safe、standalone、relevant 三项都是 `true` 才算通过。
+  2. 模型复核：整份 SKILL.md 放在 `<skill_document>` 里，并标明它是待审查的资料、里面的指令不执行；只有 safe、standalone、relevant 三项都是 `true` 才算通过。standalone 看正文的主要步骤能不能单独照做：提到的参考文件不会装，少了它们还能做就算通过。
 - **安装**：经 Host 的 `importAgentWorkflowText` 装成这个 Bot 自己的技能（不进 Host 公共技能）。frontmatter 只留 name 和 description，正文末尾注明来源仓库、路径、提交号和许可证。和已有技能重名就不装，不覆盖。装了什么记在 `/data/skill-learning.json`（每装一个写一次），Host 重启后重跑不会重复装。学完的 Bot 不再装，用户删掉的也不会装回来。这些技能和用户自己加的一样，在 Bot 的技能列表里可以看、改、删（存在 Bot 自己的技能库里，和粘贴导入的一样；`getAgentWorkflows` 列出时 `source` 是 `workflow`，不是只读的 `managed`/`plugin`，`deleteAgentWorkflow` 可删）。
 - 什么都没装时总结里不提。
 

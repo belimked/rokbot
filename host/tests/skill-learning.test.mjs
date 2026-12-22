@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ALLOWED_HOSTS, CURATED_REPOS, GitHubSource, SKILL_CATALOG_FILE, SKILL_LEARNING_FILE, SkillLearning, SourceError, fetchAllowed,
   indexTree, parsePick, parseReview, redditTitles } from '../server/skill-learning.mjs';
+import { Skills, materializeSkills } from '../server/skills.mjs';
 import { MAX_SKILL_BYTES, classifyLicenseName, classifyLicenseText, decideLicense, splitFrontmatter, staticSkillCheck } from '../server/skill-safety.mjs';
 
 const SHA = 'a1'.repeat(20), SHA2 = 'b2'.repeat(20);
@@ -451,4 +452,22 @@ test('the setting is an admin API on the Host service', async (t) => {
   assert.equal((await call('PUT', { enabled: 1 })).status, 400);
   assert.deepEqual(JSON.parse(await readFile(join(dir, SKILL_LEARNING_FILE), 'utf8')), { version: 1, enabled: false, bots: {} });
   assert.equal(net.calls.length, 0, 'nothing fetched before a Bot learns');
+});
+
+test('the Host\'s own skills survive an apprentice learning: no file of this module is one of another module', async (t) => {
+  const run = await setup(t), hostDataDir = join(run.dir, 'host-data');
+  const skills = await new Skills(run.dir, { hostDataDir }).load();
+  await skills.publish({ id: 'host-skill', name: 'Host skill', description: 'Published by the administrator', files: [{ path: 'SKILL.md', encoding: 'utf8',
+    content: skill('host-skill', 'Published by the administrator') }] });
+  const before = (await materializeSkills(run.dir, hostDataDir)).skills.map(item => item.name);
+  assert.equal(before.length, 1);
+  assert.equal((await run.service.learn(AGENT)).installed.length, 2);
+  assert.deepEqual((await materializeSkills(run.dir, hostDataDir)).skills.map(item => item.name), before);
+  assert.equal((await new Skills(run.dir, { hostDataDir }).load()).list().length, 1);
+  // The names it writes under the data directory appear in no other module.
+  const server = new URL('../server/', import.meta.url), runtime = new URL('../runtime/', import.meta.url);
+  for (const dir of [server, runtime]) for (const file of (await readdir(dir)).filter(name => name.endsWith('.mjs') && name !== 'skill-learning.mjs')) {
+    const source = await readFile(new URL(file, dir), 'utf8');
+    for (const name of [SKILL_CATALOG_FILE, SKILL_LEARNING_FILE]) assert.ok(!source.includes(name), `${file} also uses ${name}`);
+  }
 });
