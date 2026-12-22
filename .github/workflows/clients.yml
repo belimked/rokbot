@@ -24,6 +24,11 @@ on:
         description: '要构建的平台（逗号分隔）'
         type: string
         default: 'mac,windows,android'
+      mac_runner:
+        description: 'macOS 构建机（arm64 排不到时选 -intel，产物仍是 Apple 芯片版）'
+        type: choice
+        options: ['macos-15', 'macos-15-intel']
+        default: 'macos-15'
 
 permissions:
   contents: read
@@ -44,7 +49,7 @@ concurrency:
 jobs:
   mac:
     if: contains(inputs.platforms, 'mac')
-    runs-on: macos-15
+    runs-on: ${{ inputs.mac_runner }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
