@@ -13,6 +13,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const skip = existsSync(join(HERE, '../server/node_modules/ws')) ? false : 'host/server/node_modules not installed';
 const MINE = 'aaaaaaaa-1111-4111-8111-111111111111';
 const THEIRS = 'bbbbbbbb-2222-4222-8222-222222222222';
+const DELETED = 'cccccccc-3333-4333-8333-333333333333';
 const TOKEN = 'ghp_' + 'Q'.repeat(36);
 
 test('help cases over HTTP: a context request is answered with the account\'s own Bots, the daily cases are posted', { skip }, async t => {
@@ -40,8 +41,12 @@ test('help cases over HTTP: a context request is answered with the account\'s ow
   ] });
   const bob = await admin('POST', '/admin/api/users', { username: 'bob', password: 'bob-password-123', role: 'member' });
   writeBot(hostDataDir, THEIRS, { name: '小王', entries: [userMessage('o1', at, '报价单 汇率 BOB-ONLY'), failureNotice('o2', at + 60_000)] });
-  await server.tenants.assignAgentOwner(MINE, PRIMARY_USER_ID);
+  host.agents.push({ id: THEIRS, name: '小王' });
   await server.tenants.assignAgentOwner(THEIRS, bob.json.user.id);
+  // Left behind by a deletion: its directory is there, the runtime's roster no longer lists it.
+  writeBot(hostDataDir, DELETED, { name: 'New Agent', entries: [userMessage('d1', at, '报价单 汇率 DELETED-ONLY'), failureNotice('d2', at + 60_000)] });
+  // MINE has no ownership record (or only the one the Host gives legacy Bots): the primary account's.
+  assert.ok([null, PRIMARY_USER_ID].includes(server.tenants.ownerOf(MINE)));
 
   await server.helpCases.start();
   const posted = path => centerCalls.filter(([method, p]) => method === 'POST' && p === path);
@@ -56,7 +61,8 @@ test('help cases over HTTP: a context request is answered with the account\'s ow
   assert.ok(answer.failures.some(f => f.agentId === MINE && f.kind === 'turn-error' && f.botName === '小李'));
   assert.ok(answer.failures.every(f => f.agentId === MINE));
   const text = JSON.stringify(answer);
-  assert.ok(!text.includes(TOKEN) && !text.includes('BOB-ONLY') && !text.includes(THEIRS));
+  assert.ok(!text.includes(TOKEN) && !text.includes('BOB-ONLY') && !text.includes(THEIRS) && !text.includes('DELETED-ONLY') && !text.includes(DELETED));
+  assert.ok(host.coreCalls.some(([method]) => method === 'listAgents'));
   assert.deepEqual(unknown, { id: 32, status: 'failed', error: 'user-not-found', truncated: false, bots: [], failures: [] });
   assert.ok(centerCalls.every(([, , authorization]) => authorization === `Bearer ${SECRET}`));
 
@@ -65,7 +71,7 @@ test('help cases over HTTP: a context request is answered with the account\'s ow
   assert.ok(days.length >= 2, String(days.length));
   assert.equal(new Set(days.map(d => d.date)).size, days.length);
   assert.ok(days.every(d => Array.isArray(d.cases) && d.stats && typeof d.hostVersion === 'string'));
-  assert.ok(!JSON.stringify(days).includes(TOKEN));
+  assert.ok(!JSON.stringify(days).includes(TOKEN) && !JSON.stringify(days).includes('DELETED-ONLY'));
   // Nothing new for devices: the feature has no route of its own.
   const token = await host.pair(PRIMARY_USER_ID);
   for (const path of ['/api/host/context', '/local/help/cases', '/internal/help/cases'])

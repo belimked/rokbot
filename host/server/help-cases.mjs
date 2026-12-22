@@ -7,6 +7,9 @@
 //   - every day from 01:30 Asia/Shanghai (plus a fixed 0–10 minute spread) it posts the day before's
 //     failure cases to POST /api/host/failure-cases, retrying every 15 minutes and catching up on the
 //     last three days after a restart. What was sent is kept in <data>/help-cases.json.
+// The Bots looked at are the runtime's current roster (listAgents), each the account's that the
+// product's own rule gives it to (TenantStore#canAccessAgent: the recorded owner, or the primary
+// account without a record); without the roster a request gets read-failed and a day is not sent.
 // It runs only when the help center is configured; ROKBOT_HELP_CASES=0 turns it off. A help center
 // without these endpoints (404) is skipped quietly. Every text is redacted before it leaves; without
 // a working redactor nothing is sent (context: status "failed"). Logs never carry conversation text.
@@ -14,7 +17,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { JsonStore } from './storage.mjs';
-import { accountBots, agentProfile, AGENT_ID_RE, readConversations } from './transcript-reader.mjs';
+import { accountBots, botOwner, enabledUser, publicName, readConversations, rosterBot, rosterRows } from './transcript-reader.mjs';
 import {
   boundedDailyBody, buildCase, CONTEXT_LIMITS, contextBody, detectFailures, mergeFailures, previousDate,
   safeTextWith, selectContext, shanghaiDate, shanghaiDayRange, shanghaiDayStart,
@@ -63,16 +66,19 @@ const learningPeriods = (records, agentId, limitMs) => {
 
 export class HelpCases {
   /**
-   * `config()` is helpCenterConfig(); `users()` the public user records; `ownerOf(id)` and
-   * `ownedAgentIds()` the ownership records; `redactor()` the vault's redact(text, { detect }) (may throw);
+   * `config()` is helpCenterConfig(); `users()` the public user records; `listAgents()` the
+   * runtime's current roster (hostCall('listAgents'), throws when the runtime cannot answer);
+   * `canAccessAgent(userId, agentId)` the product's ownership rule (TenantStore#canAccessAgent: the
+   * recorded owner, or the primary account without a record); `redactor()` the vault's
+   * redact(text, { detect }) (may throw);
    * `isSystemAssistant(id)`; `hostVersion()` a string or null.
    */
   constructor({
-    dataDir, hostDataDir, env = process.env, config, users, ownerOf, ownedAgentIds, redactor, isSystemAssistant = () => false,
+    dataDir, hostDataDir, env = process.env, config, users, listAgents, canAccessAgent, redactor, isSystemAssistant = () => false,
     hostVersion = async () => '', fetchImpl = globalThis.fetch, now = Date.now, read = readConversations, log = console,
     pollMs = POLL_MS, retryMs = RETRY_MS, firstPollMs = POLL_MS, firstDailyMs = 60_000, random = Math.random,
   }) {
-    Object.assign(this, { dataDir, hostDataDir, env, config, users, ownerOf, ownedAgentIds, redactor, isSystemAssistant, hostVersion,
+    Object.assign(this, { dataDir, hostDataDir, env, config, users, listAgents, canAccessAgent, redactor, isSystemAssistant, hostVersion,
       fetchImpl, now, read, log, pollMs, retryMs, firstPollMs, firstDailyMs, random });
     this.store = new JsonStore(join(dataDir, HELP_CASES_FILE), { version: 1, days: {} });
     this.usageDir = join(dataDir, 'usage');
@@ -186,9 +192,14 @@ export class HelpCases {
     const until = Math.min(Number.isFinite(item.until) && item.until > 0 ? item.until : this.now(), this.now());
     let since = Number.isFinite(item.since) && item.since > 0 ? item.since : until - CONTEXT_DEFAULT_SPAN_MS;
     since = Math.max(since, until - CONTEXT_MAX_SPAN_MS);
+    let users;
+    try { users = await this.users(); } catch { return fail('read-failed'); }
+    if (!enabledUser(item.userId, users)) return fail('user-not-found');
     if (since >= until) return { id, status: 'none', error: null, truncated: false, bots: [], failures: [] };
     let account;
-    try { account = await this.#account(item.userId); } catch { return fail('read-failed'); }
+    // Without the roster nothing is known about the account's Bots: read-failed, never "none".
+    try { account = accountBots({ userId: item.userId, users, agents: await this.#roster(), canAccess: this.#canAccess(), hostDataDir: this.hostDataDir }); }
+    catch { return fail('read-failed'); }
     if (!account) return fail('user-not-found');
     if (!account.bots.length) return { id, status: 'none', error: null, truncated: false, bots: [], failures: [] };
     let read;
@@ -230,8 +241,16 @@ export class HelpCases {
     return null;
   }
 
-  async #account(userId) {
-    return accountBots({ userId, users: await this.users(), ownerOf: id => this.ownerOf(id), agentIds: await this.ownedAgentIds(), hostDataDir: this.hostDataDir });
+  /** The runtime's current Bots; throws (code roster-unavailable) when it cannot be had. */
+  async #roster() {
+    let value;
+    try { value = await this.listAgents(); }
+    catch { throw Object.assign(new Error('roster unavailable'), { code: 'roster-unavailable' }); }
+    return rosterRows(value);
+  }
+
+  #canAccess() {
+    return (userId, agentId) => { try { return this.canAccessAgent(userId, agentId) === true; } catch { return false; } };
   }
 
   async #learning() {
@@ -306,16 +325,16 @@ export class HelpCases {
     const safeText = safeTextWith(this.#redact());
     const { start, end } = shanghaiDayRange(date);
     const since = start - DAILY_BEFORE_MS, until = Math.min(end + DAILY_AFTER_MS, this.now());
-    const users = (await this.users()).filter(user => user && !user.disabled && typeof user.id === 'string');
-    const agentIds = await this.ownedAgentIds();
+    const users = await this.users();
+    // Without the roster the day is not sent (and retried): never an empty day for want of a list.
+    const rows = await this.#roster();
+    const canAccess = this.#canAccess();
     const byOwner = new Map();
-    for (const agentId of new Set(agentIds)) {
-      if (typeof agentId !== 'string' || !AGENT_ID_RE.test(agentId)) continue;
-      const owner = this.ownerOf(agentId);
-      const user = users.find(item => item.id === owner);
-      if (!user) continue; // no owner, an unknown or disabled one: not reported
-      const bot = agentProfile(this.hostDataDir, agentId);
-      if (bot) byOwner.set(agentId, { bot, user: { id: user.id, name: String(user.displayName || user.username || '').slice(0, 64) } });
+    for (const row of rows) {
+      const user = botOwner(row.id, users, canAccess);
+      if (!user) continue; // a disabled account's, or one whose recorded owner is gone: no one's
+      const bot = rosterBot(this.hostDataDir, row);
+      if (bot) byOwner.set(row.id, { bot, user: { id: user.id, name: publicName(user) } });
     }
     const hostVersion = await Promise.resolve().then(() => this.hostVersion()).catch(() => '');
     const stats = { users: 0, activeBots: 0, userMessages: 0, failedTurns: 0 };

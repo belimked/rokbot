@@ -777,8 +777,8 @@ export async function createSelfHostServer(options = {}) {
   if (options.systemAssistantOptions?.start !== false) systemAssistants.start();
   // Conversation context and daily failure cases for the help center (help-cases.mjs); read only.
   const helpCases = new HelpCases({ dataDir, hostDataDir, env: options.helpEnv ?? process.env, config: helpCenter,
-    users: () => auth.users(), ownerOf: (agentId) => tenants.ownerOf(agentId),
-    ownedAgentIds: () => auth.users().flatMap((user) => [...tenants.agentIdsForUser(user.id)]),
+    users: () => auth.users(), listAgents: () => internalHostClient(hostUrl, internalToken)('listAgents', {}),
+    canAccessAgent: (userId, agentId) => tenants.canAccessAgent(userId, agentId),
     redactor: () => vault.redactor(), isSystemAssistant: (agentId) => systemAssistants.has(agentId),
     hostVersion: async () => (await readHostVersion()) ?? '', ...options.helpCasesOptions });
   if (options.helpCasesOptions?.start !== false) await helpCases.start();

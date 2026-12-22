@@ -13,9 +13,12 @@
 // checkpoints. The reading runs in a worker thread, so a large database does not block the
 // service's event loop; a range is found by binary search on seq, never by loading the whole table.
 //
-// Which Bots belong to whom is decided here and nowhere else: a Bot is a person's only when the
-// ownership record names that person. A Bot without a record is nobody's (not even the primary
-// account's), a disabled or unknown account has none.
+// Which Bots there are comes from the runtime's current roster (listAgents), never from the agents/
+// directory or the ownership records: a deleted Bot whose directory or record was left behind is
+// not on it. Whose a Bot is follows the product's own rule, TenantStore#canAccessAgent, passed in
+// as `canAccess`: the recorded owner, or the primary account when there is no record (as the clients
+// show it). A disabled or unknown account has none, and a Bot whose recorded owner is gone is no
+// one's (canAccessAgent gives it to that owner only, who cannot ask).
 import { createHash } from 'node:crypto';
 import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, constants } from 'node:fs';
 import { join } from 'node:path';
@@ -83,21 +86,59 @@ export function agentProfile(hostDataDir, agentId) {
 }
 
 /**
- * The account and its Bots, or null when the account is unknown or disabled. `users` are the
- * public user records (auth.users()), `ownerOf` the ownership record (TenantStore#ownerOf) and
- * `agentIds` every Bot that has an ownership record.
+ * The rows of a listAgents reply (an array, or { agents }), each id once. Throws on any other
+ * shape: a roster that cannot be read is not an empty one.
  */
-export function accountBots({ userId, users, ownerOf, agentIds, hostDataDir }) {
+export function rosterRows(value) {
+  const rows = Array.isArray(value) ? value : Array.isArray(value?.agents) ? value.agents : null;
+  if (!rows) throw Object.assign(new Error('roster unavailable'), { code: 'roster-unavailable' });
+  const seen = new Set();
+  return rows.filter(row => {
+    const id = row?.id;
+    if (typeof id !== 'string' || !AGENT_ID_RE.test(id) || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
+/** A roster row as a Bot: its name and title from the roster, falling back to its own files. */
+export function rosterBot(hostDataDir, row) {
+  const profile = agentProfile(hostDataDir, row.id);
+  if (!profile) return null; // no real directory of its own: nothing to read
+  const name = str(row.name).trim().slice(0, 120), title = str(row.title).trim().slice(0, 200);
+  return { agentId: row.id, name: name || profile.name, title: title || profile.title, isGroup: row.isGroup === true || profile.isGroup };
+}
+
+/** The enabled account a Bot of the roster belongs to under `canAccess`, or null. */
+export function botOwner(agentId, users, canAccess) {
+  const owners = (users ?? []).filter(user => user && !user.disabled && typeof user.id === 'string' && USER_ID_RE.test(user.id) && canAccess(user.id, agentId) === true);
+  return owners.length === 1 ? owners[0] : null;
+}
+
+/** The enabled account of that id, or null. */
+export function enabledUser(userId, users) {
   if (typeof userId !== 'string' || !USER_ID_RE.test(userId)) return null;
   const user = (users ?? []).find(item => item?.id === userId);
-  if (!user || user.disabled) return null;
+  return user && !user.disabled ? user : null;
+}
+
+export const publicName = user => str(user.displayName || user.username).slice(0, 64);
+
+/**
+ * The account and its Bots, or null when the account is unknown or disabled. `users` are the
+ * public user records (auth.users()), `agents` the runtime's roster (listAgents) and
+ * `canAccess(userId, agentId)` the product's ownership rule (TenantStore#canAccessAgent).
+ */
+export function accountBots({ userId, users, agents, canAccess, hostDataDir }) {
+  const user = enabledUser(userId, users);
+  if (!user) return null;
   const bots = [];
-  for (const agentId of new Set(agentIds ?? [])) {
-    if (typeof agentId !== 'string' || !AGENT_ID_RE.test(agentId) || ownerOf(agentId) !== userId) continue;
-    const profile = agentProfile(hostDataDir, agentId);
-    if (profile) bots.push(profile);
+  for (const row of rosterRows(agents)) {
+    if (botOwner(row.id, users, canAccess)?.id !== user.id) continue;
+    const bot = rosterBot(hostDataDir, row);
+    if (bot) bots.push(bot);
   }
-  return { user: { id: user.id, name: str(user.displayName || user.username).slice(0, 64) }, bots };
+  return { user: { id: user.id, name: publicName(user) }, bots };
 }
 
 /**

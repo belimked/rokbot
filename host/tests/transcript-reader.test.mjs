@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import {
-  accountBots, agentDirectory, normalizeEntry, readCancellationsSync, readConversations, readConversationsSync,
-  readToolJournalSync, readTranscriptRangeSync, READ_TEXT_CHARS,
+  accountBots, agentDirectory, botOwner, normalizeEntry, readCancellationsSync, readConversations, readConversationsSync,
+  readToolJournalSync, readTranscriptRangeSync, READ_TEXT_CHARS, rosterRows,
 } from '../server/transcript-reader.mjs';
+import { PRIMARY_USER_ID, TenantStore } from '../server/tenants.mjs';
 import { appendEntries, botText, failureNotice, userMessage, writeBot, writeToolCall, writeUsage } from './help-cases-fixture.mjs';
 
 const T0 = Date.UTC(2026, 11, 21, 2, 0, 0);
@@ -81,28 +82,46 @@ test('readConversationsSync: reads while the runtime writes (WAL) and never bloc
   assert.deepEqual(readConversationsSync({ hostDataDir: dir, bots: [{ agentId: 'bot-2' }] }).transcripts['bot-2'], { entries: [], truncated: false });
 });
 
-test('agentDirectory refuses odd ids and links; accountBots takes only Bots whose record names the account', t => {
+test('agentDirectory refuses odd ids and links; accountBots: the roster, under the product\'s ownership rule', async t => {
   const dir = temp(t);
-  writeBot(dir, 'mine', { name: '小张', title: '外贸跟单' });
-  writeBot(dir, 'theirs', { name: '小王' });
-  writeBot(dir, 'orphan', { name: '没人' });
-  writeBot(dir, 'room', { name: '群', group: { members: ['mine'] } });
-  symlinkSync(join(dir, 'agents', 'theirs'), join(dir, 'agents', 'linked'));
-  writeFileSync(join(dir, 'agents', 'active-agent.json'), '{}');
-  assert.equal(agentDirectory(dir, '../agents/mine'), null);
-  assert.equal(agentDirectory(dir, 'linked'), null);
-  assert.equal(agentDirectory(dir, 'active-agent.json'), null);
-  const owners = { mine: 'alice', room: 'alice', theirs: 'bob', linked: 'alice', gone: 'alice' };
-  const users = [{ id: 'alice', username: 'alice', displayName: '小明' }, { id: 'bob', username: 'bob' }, { id: 'carol', username: 'carol', disabled: true }];
-  const args = userId => ({ userId, users, ownerOf: id => owners[id] ?? null, agentIds: [...Object.keys(owners), 'orphan'], hostDataDir: dir });
+  const hostDataDir = join(dir, 'host-data');
+  const tenants = await new TenantStore(dir, { hostDataDir }).load();
+  writeBot(hostDataDir, 'mine', { name: '小张', title: '外贸跟单' });
+  writeBot(hostDataDir, 'theirs', { name: '小王' });
+  writeBot(hostDataDir, 'unowned', { name: '老 Bot' });
+  writeBot(hostDataDir, 'room', { name: '群', group: { members: ['mine'] } });
+  writeBot(hostDataDir, 'deleted', { name: 'New Agent' });
+  writeBot(hostDataDir, 'orphaned', { name: '前同事的' });
+  writeBot(hostDataDir, 'gone-from-roster', { name: '删了' });
+  symlinkSync(join(hostDataDir, 'agents', 'theirs'), join(hostDataDir, 'agents', 'linked'));
+  writeFileSync(join(hostDataDir, 'agents', 'active-agent.json'), '{}');
+  assert.equal(agentDirectory(hostDataDir, '../agents/mine'), null);
+  assert.equal(agentDirectory(hostDataDir, 'linked'), null);
+  assert.equal(agentDirectory(hostDataDir, 'active-agent.json'), null);
+  for (const [id, owner] of [['mine', 'alice'], ['room', 'alice'], ['theirs', 'bob'], ['linked', 'alice'], ['orphaned', 'ex-staff'], ['gone-from-roster', 'alice'], ['carols', 'carol']])
+    await tenants.assignAgentOwner(id, owner);
+  writeBot(hostDataDir, 'carols', { name: '小赵' });
+  const users = [{ id: 'alice', username: 'alice', displayName: '小明' }, { id: 'bob', username: 'bob' }, { id: 'carol', username: 'carol', disabled: true },
+    { id: PRIMARY_USER_ID, username: 'admin', isPrimary: true }];
+  // The runtime's roster: not the deleted Bot (its directory is still there), not the one whose record outlived it.
+  const roster = { agents: ['mine', 'theirs', 'unowned', 'room', 'orphaned', 'linked', 'carols'].map(id => ({ id, name: id === 'room' ? '销售群' : '', title: '', isGroup: id === 'room' })) };
+  const args = userId => ({ userId, users, agents: roster, canAccess: (u, a) => tenants.canAccessAgent(u, a), hostDataDir });
   const alice = accountBots(args('alice'));
   assert.deepEqual(alice.user, { id: 'alice', name: '小明' });
-  assert.deepEqual(alice.bots.map(bot => [bot.agentId, bot.name, bot.title, bot.isGroup]), [['mine', '小张', '外贸跟单', false], ['room', '群', '', true]]);
+  assert.deepEqual(alice.bots.map(bot => [bot.agentId, bot.name, bot.title, bot.isGroup]), [['mine', '小张', '外贸跟单', false], ['room', '销售群', '', true]]);
   assert.deepEqual(accountBots(args('bob')).bots.map(bot => bot.agentId), ['theirs']);
+  // No ownership record: the primary account's, as the clients show it; nobody else's.
+  assert.deepEqual(accountBots(args(PRIMARY_USER_ID)).bots.map(bot => bot.agentId), ['unowned']);
   assert.equal(accountBots(args('carol')), null, 'disabled account');
   assert.equal(accountBots(args('nobody')), null, 'unknown account');
   assert.equal(accountBots(args('../x')), null);
-  assert.equal(accountBots(args('default')), null, 'the primary account is not a fallback owner');
+  // A Bot whose recorded owner is gone is no one's.
+  for (const userId of ['alice', 'bob', PRIMARY_USER_ID]) assert.ok(!accountBots(args(userId)).bots.some(bot => bot.agentId === 'orphaned'));
+  assert.equal(botOwner('orphaned', users, (u, a) => tenants.canAccessAgent(u, a)), null);
+  assert.equal(botOwner('carols', users, (u, a) => tenants.canAccessAgent(u, a)), null, 'a disabled account\'s Bot');
+  // A reply that is not a roster is not an empty one.
+  for (const bad of [null, {}, { agents: 'x' }, 'oops']) assert.throws(() => rosterRows(bad), { code: 'roster-unavailable' });
+  assert.deepEqual(rosterRows([{ id: 'a' }, { id: 'a' }, { id: '../b' }, null]).map(row => row.id), ['a']);
 });
 
 test('the tool journal and the cancelled requests are read for the given Bots only', t => {
