@@ -46,6 +46,7 @@ services:
       ROKBOT_HELP_PUBLIC_URL: ${ROKBOT_HELP_PUBLIC_URL:-}
       ROKBOT_HELP_HOST_ID: ${ROKBOT_HELP_HOST_ID:-}
       ROKBOT_HELP_SECRET: ${ROKBOT_HELP_SECRET:-}
+      ROKBOT_HELP_CASES: ${ROKBOT_HELP_CASES:-}
       ROKBOT_UPDATE_DIR: ${ROKBOT_UPDATE_DIR:-/data/updates}
       # Desktop of the box: off by default (the Bot gets no screen tools and the clients no computer view);
       # ROKBOT_REMOTE_BOX_DESKTOP=1 in .env turns it on. Idle fork desktops
