@@ -577,6 +577,18 @@ test('Host routes: sign-in, cookie API, sign-out, VNC bridge and admin upload', 
     assert.equal(reply.status, 404, path);
     assert.equal((await reply.json()).error, '帮助中心未配置', path);
   }
+  // "Add a new device" is routed on the web listener too: the code is for this browser's account.
+  const offer = await web('/local/pairing-codes', { cookie: browser, headers: { 'x-rokbot-web': '1' } }).then(r => r.json());
+  assert.deepEqual(offer, { available: true, serverUrl: origin, webUrl: `${webOrigin}/web/` });
+  const made = await web('/local/pairing-codes', { method: 'POST', cookie: browser, headers: json, body: '{}' });
+  assert.equal(made.status, 201);
+  const code = await made.json();
+  assert.match(code.pairingKey, /^[A-Z2-9]{6}$/);
+  assert.deepEqual(await web(`/local/pairing-codes/${code.id}`, { cookie: browser, headers: { 'x-rokbot-web': '1' } }).then(r => r.json()),
+    { status: 'pending', expiresAt: code.expiresAt });
+  assert.equal((await web(`/local/pairing-codes/${code.id}/x`, { cookie: browser, headers: { 'x-rokbot-web': '1' } })).status, 404);
+  assert.equal((await web('/local/pairing-codes', { method: 'POST', cookie: browser, headers: { 'content-type': 'application/json' }, body: '{}' })).status, 403,
+    'the cookie counts only with the page header');
   assert.equal((await web('/local/experts/0123456789abcdef/use', { method: 'POST', cookie: browser, headers: json, body: '{}' })).status, 400, 'routed: the request id is checked');
   assert.equal((await web('/local/experts/../use', { method: 'POST', cookie: browser, headers: json, body: '{}' })).status, 404);
   // Kernel replies that carry secret values never reach the browser (device-secret-methods.mjs).

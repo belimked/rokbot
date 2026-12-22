@@ -16,6 +16,9 @@ export function createDevices(context) {
         <select id="notification-frequency" aria-label="通知频率"><option value="every-reply">每条回复</option><option value="task-complete">仅任务完成</option></select>
       </label>
     </div></section>
+    <section class="section"><div class="section-head"><h2 class="section-title">添加设备</h2></div><div class="card">
+      <label class="row"><span class="row-copy"><span class="row-title">允许用户自己添加设备</span><span class="row-hint">开启后，已登录的用户可以在客户端左下角的菜单里给自己的账号生成配对码，换电脑、加手机不用找管理员。</span></span><input id="self-pairing" type="checkbox" role="switch" aria-label="允许用户自己添加设备" /></label>
+    </div></section>
     <section id="pairing-panel" class="section" hidden><div class="section-head"><h2 class="section-title">配对码</h2></div><div class="card">
       <div class="row"><span class="row-copy"><span id="pairing-value" class="pairing-value" data-private></span><span id="pairing-expiry" class="row-hint"></span></span><button id="copy-key" class="btn" type="button">复制</button></div>
     </div></section>
@@ -113,7 +116,7 @@ export function createDevices(context) {
           : null;
     const identityLine = device.clientDeviceId ? `ID: ${device.clientDeviceId}` : `ID: ${device.id.slice(0, 8)}`;
     const meta = [t('{0}{1} · 最近连接 {2}', label, device.appVersion ? ` · ${device.appVersion}` : '', date(device.lastSeenAt)),
-      device.bundleId, identityLine, hostLine,
+      device.bundleId, identityLine, hostLine, addedByLine(device),
       notice.lastAttemptAt && t('最近尝试 {0}{1}', date(notice.lastAttemptAt), notice.lastDeliveredAt ? t(' · 服务接收 {0}', date(notice.lastDeliveredAt)) : '')];
     const actions = [];
     if (device.revokedAt) actions.push(badge(t('已撤销 · {0}', date(device.revokedAt))));
@@ -150,6 +153,13 @@ export function createDevices(context) {
     row.querySelector('.item-title span').dataset.private = '';
     for (const error of [notice.lastError, notice.registrationError].filter(Boolean)) row.querySelector('.item-copy').append(node('p', 'error', error));
     return row;
+  }
+  // 「添加新设备」: the device of the same account whose code this one used (device-self-pairing.mjs).
+  function addedByLine(device) {
+    const from = device.addedBy?.deviceId;
+    if (!from) return null;
+    const name = devices.find(item => item.id === from)?.name;
+    return name ? t('由 {0} 添加', name) : t('由另一台设备添加');
   }
   function operate(control, device, work) {
     return busy(control, async () => {
@@ -195,13 +205,32 @@ export function createDevices(context) {
       $('#pairing-panel').hidden = false; $('#copy-key').disabled = false;
     } catch (error) { toast(error.message, true); }
   }));
+  // Administrators only (the Host checks too); on by default.
+  const selfPairing = $('#self-pairing');
+  let selfPairingSaving = false;
+  selfPairing.addEventListener('change', async () => {
+    const wanted = selfPairing.checked;
+    selfPairingSaving = true;
+    try {
+      await busy(selfPairing, async () => {
+        const result = await api('/admin/api/self-pairing', { method: 'PUT', body: { enabled: wanted } });
+        selfPairing.checked = result.enabled !== false; toast(t('已保存'));
+      });
+    } catch (error) { selfPairing.checked = !wanted; toast(error.message, true); }
+    finally { selfPairingSaving = false; }
+  });
+  async function loadSelfPairing() {
+    try { const result = await api('/admin/api/self-pairing'); if (!selfPairingSaving) selfPairing.checked = result.enabled !== false; }
+    catch { selfPairing.disabled = true; }
+  }
   setInterval(() => {
     if (pairingKey && Date.now() >= pairingExpires) { $('#pairing-expiry').textContent = t('配对码已过期'); $('#copy-key').disabled = true; }
   }, 1000);
   return {
-    async load() { await Promise.all([notifications.load(), push.load()]); },
+    async load() { await Promise.all([notifications.load(), push.load(), loadSelfPairing()]); },
     status(state, active) {
       devices = state.devices; agents = state.host.agents;
+      selfPairing.disabled = state.hostConfigReadOnly === true;
       render();
       if (pairingId && Date.now() < pairingExpires && !state.pairingKeys?.some(key => key.id === pairingId)) {
         $('#pairing-expiry').textContent = t('配对码已使用'); $('#copy-key').disabled = true;

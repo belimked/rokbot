@@ -549,3 +549,45 @@ Host 重启后，还在学习中的会重新开始这几步，限时仍从 `star
 - Host：`host/tests/apprentice-learning.test.mjs`（状态文件、即时回复与 `pending`、群里跳过、学习步骤与限时）、`apprentice-learning-http.test.mjs`（接口按账号过滤）、`local-onboarding.test.mjs`（压掉开场、学完的消息与合并的一轮）；
 - 客户端：`mac/tests/desktop-ux-bridge.test.mjs`（`hireProfile`、`learning`）、`apprentice-ux.test.mjs`；
 - 浏览器：`web/tests/apprentice-hire-form.browser.test.mjs`（表单、等待卡、办公室标签），需要 `ROKBOT_TEST_PLAYWRIGHT_CORE`。
+
+## 18. 「添加新设备」：用户自己生成配对码
+
+已登录的人在左下头像菜单点「添加新设备」，给**自己的账号**生成一个配对码，在新电脑或手机上填地址和配对码就能连上，不用再找管理员。不改 recipe，和 §16 一样在界面模块和主进程里做。
+
+### 18.1 Host
+
+- 设备接口（设备认证，三条都在 `WEB_DEVICE_PATHS` 里；`host/server/device-self-pairing.mjs`）：
+  - `GET /local/pairing-codes` → `{ available: true, serverUrl, webUrl }`；网页版没开时 `webUrl` 为 `null`；
+  - `POST /local/pairing-codes` → 201 `{ id, pairingKey, expiresAt, ttlSeconds, serverUrl, webUrl }`。复用管理页的 `createPairing`（6 位、5 分钟、只能用一次），账号永远是这台设备所属的账号；请求里带了别的 `userId` 直接 403「只能给自己的账号添加设备」。同一台设备再生成，之前没用掉的那个立刻作废；
+  - `GET /local/pairing-codes/<id>` → `{ status: 'pending' | 'used' | 'expired' }`，只能查本设备生成的，别的一律 404；
+- 频率：每台设备、每个账号各 10 分钟 10 次，超了 429「生成配对码太频繁了，请 N 分钟后再试」；
+- 作废：生成它的设备被撤销、账号被停用、管理员关掉开关时，没用掉的配对码都作废；兑换时还会再查一次生成它的设备是否还在、是否同一账号；
+- 新设备一律是 `pairedWith: 'pairing-key'`，记下 `addedBy: { deviceId }`；管理页「设备与通知」在设备下面显示「由 <设备名> 添加」（那台设备已删掉时显示「由另一台设备添加」）。新设备拿到的是账号本身的角色，拿不到管理员密码配对设备的模型设置权限；
+- 哪些设备能生成：桌面、iOS、Android、网页版，配对方式是管理员密码、用户密码、配对码、网页登录（`admin-web`、`user-web`）或旧版没记配对方式的设备。Host 目前没有试用门户、访客、API 类设备令牌；以后加了新的设备类型或配对方式，不在名单里就不能生成，要先评估再加进 `canAddDevices`；
+- 管理员开关：「设备与通知 → 添加设备 → 允许用户自己添加设备」（`GET/PUT /admin/api/self-pairing { enabled }`，存在 `/data/self-pairing.json`，默认开，只有管理员能改）。关掉后设备接口回 403，客户端菜单里这一项消失；
+- 配对码本身不写日志，Host 只存它的哈希；状态查询用的是 id。
+
+### 18.2 客户端（桌面、网页版）
+
+- `add-device.cjs`（界面）+ `add-device-bridge.mjs`（请求，经 `ux-bridge.mjs` 的 `add-device-available`、`add-device-create`、`add-device-status`）。桌面由 `apprentice-ux.cjs` 直接 `require`；网页版打包成 `client/desktop/add-device.js`，`bridge.js` 在 `apprentice-ux.js` 之前引入；
+- 菜单：复制官方「设置」一行（同 16.2），放在「我要反馈/吐槽」上面（没有反馈项时放在「设置」上面），图标 `data-icon-name="rokbot-add-device"`。打开菜单时，上次询问超过 1 分钟就再问一次；另外每 5 分钟、`refresh()` 时也问。Host 回 404（旧 Host）或 403（开关关着）时不显示；
+- 弹窗（复用 `.rokbot-ux-veil` / `.rokbot-ux-dialog` / `.rokbot-ux-button`，跟随官方主题变量）：
+  - 标题「添加新设备」；「服务地址」一行、「网页版地址」一行，没配的那行不显示。桌面的服务地址优先用自己连 Host 时填的地址（公网地址、填写的地址；Tailcat 链接原样显示），否则用 Host 给的；
+  - 大字号的 6 位配对码、倒计时「还剩 4:59 · 5 分钟内有效，只能用一次」；提示「在新设备上打开 RokBot，填上面的地址和配对码。」和警告「不要把配对码发给别人，拿到的人能登录你的账号。」；
+  - 按钮：关闭、重新生成、复制（主按钮；把地址和配对码一起复制，各占一行）。没有剪贴板接口（http 地址）时退回 `execCommand('copy')`；
+  - 每 3 秒问一次状态：用掉了显示「新设备已连上」；到时间或 Host 说过期了显示「已过期，请重新生成」，复制按钮变灰；生成太频繁显示 Host 的原话；开关在这期间被关掉时显示「管理员已关闭这个功能」，菜单项随之消失；
+  - 键盘：Esc 关闭，Tab/Shift+Tab 在弹窗里循环，焦点被官方菜单抢走时拉回来；有配对码后焦点在「复制」，复制变灰时移到「重新生成」；关闭后焦点回到头像按钮。配对码带逐字的 `aria-label`，状态变化经 `role="status"` 朗读；
+  - 关闭弹窗即停止倒计时和询问；弹窗里的按键、粘贴、复制事件都不往外冒，不会进到对话输入框，也不会发给 Bot；
+- 中英文跟随界面语言。不做二维码；手机客户端不改。
+
+### 18.3 新旧版本混用
+
+- 旧客户端连新 Host：没有这一项，管理页照样能生成配对码；
+- 新客户端连旧 Host：`/local/pairing-codes` 404，菜单里没有这一项，其余不受影响；
+- 网页版用旧界面包连新 Host 同上（界面包没有这个文件时 `RokBotAddDevice` 不存在，菜单照旧）。
+
+### 18.4 测试
+
+- Host：`host/tests/device-self-pairing.test.mjs`（只能给自己账号、带别人的 `userId`、一次性、过期、再生成作废旧的、频率、撤销与停用后作废、开关与只有管理员能改、`addedBy`、`canAddDevices`）；`host/tests/web-client.test.mjs`（网页版路由）；
+- 客户端：`mac/tests/desktop-add-device.test.mjs`（三个动作、404/403、地址过滤、文案、复制内容）、`apprentice-ux.test.mjs`、`web/tests/web-apprentice-ux.test.mjs`（打包与引入顺序）；
+- 浏览器：`web/tests/add-device-menu.browser.test.mjs`（菜单位置与隐藏、弹窗各状态、复制、键盘、停止询问、英文与深色），需要 `ROKBOT_TEST_PLAYWRIGHT_CORE`。

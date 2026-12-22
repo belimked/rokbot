@@ -92,6 +92,7 @@ const publicDevice = (
     createdAt,
     revokedAt,
     lastSeenAt,
+    addedBy,
   },
   user = null,
 ) => ({
@@ -107,6 +108,8 @@ const publicDevice = (
   createdAt,
   revokedAt,
   lastSeenAt,
+  // 「添加新设备」: the device of the same account whose pairing code this one redeemed.
+  addedBy: addedBy?.deviceId ? { deviceId: addedBy.deviceId } : null,
 });
 
 /** What a member is told at the Host console; the apps show their own copy of it (app-error.mjs). */
@@ -747,7 +750,11 @@ export class Auth {
     });
   }
 
-  async createPairing({ userId = PRIMARY_USER_ID, createdBy = userId } = {}) {
+  /**
+   * `createdByDevice`: a signed-in device adding another device of its own account (device-self-pairing.mjs).
+   * Its earlier unused code ends here, and the new device records which device added it.
+   */
+  async createPairing({ userId = PRIMARY_USER_ID, createdBy = userId, createdByDevice = null } = {}) {
     validateUserId(userId);
     const targetUser = this._rawUser(userId);
     if (this.store.value.users?.length > 0) {
@@ -761,7 +768,8 @@ export class Auth {
     const id = randomUUID();
     await this.store.mutate((state) => {
       state.pairing = keepNewestOf(
-        state.pairing.filter((item) => item.expiresAt > Date.now()),
+        state.pairing.filter((item) => item.expiresAt > Date.now() &&
+          !(createdByDevice && item.createdByDevice === createdByDevice)),
         userId,
         MAX_PAIRING_CODES_PER_USER - 1,
       );
@@ -776,6 +784,7 @@ export class Auth {
         expiresAt,
         userId,
         createdBy,
+        ...(createdByDevice ? { createdByDevice } : {}),
       });
     });
     return {
@@ -884,8 +893,16 @@ export class Auth {
         if ((state.users ?? []).length > 0) {
           check(owner && !owner.disabled, 401, "配对码关联用户已禁用或不存在");
         }
+        // A code a device made for its account ends with that device (revoked, or moved to another account).
+        if (entry.createdByDevice) {
+          const from = state.devices.find((item) => item.id === entry.createdByDevice);
+          check(from && !from.revokedAt && ownerOf(from) === ownerId, 401, "配对码无效、已使用或已过期");
+        }
         return {
           userId: ownerId,
+          addedBy: entry.createdByDevice
+            ? { deviceId: entry.createdByDevice, pairingId: entry.id }
+            : null,
           consume: () => state.pairing.splice(index, 1),
         };
       },
@@ -950,6 +967,9 @@ export class Auth {
       if (typeof authResult === "object" && authResult?.userId) {
         finalUserId = authResult.userId;
       }
+      const addedBy = typeof authResult === "object" && authResult?.addedBy
+        ? { ...authResult.addedBy, at: new Date().toISOString() }
+        : null;
       const now = new Date().toISOString();
       let sameUserMatches = [];
       if (clientDeviceId) {
@@ -992,6 +1012,8 @@ export class Auth {
         primary.pairedWith = pairedWith;
         primary.userId = finalUserId;
         primary.lastSeenAt = now;
+        if (addedBy) primary.addedBy = addedBy;
+        else delete primary.addedBy;
         finalId = primary.id;
         reused = true;
         for (const dup of sameUserMatches.slice(1)) {
@@ -1019,6 +1041,7 @@ export class Auth {
           createdAt: now,
           revokedAt: null,
           lastSeenAt: now,
+          ...(addedBy ? { addedBy } : {}),
         });
       }
     });
@@ -1168,6 +1191,8 @@ export class Auth {
       const device = state.devices.find((item) => item.id === id);
       check(device, 404, "设备不存在");
       device.revokedAt ??= new Date().toISOString();
+      // The codes it made for adding a device end with it.
+      state.pairing = state.pairing.filter((item) => item.createdByDevice !== id);
     });
   }
 }

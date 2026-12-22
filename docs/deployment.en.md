@@ -45,6 +45,7 @@ The first build downloads the original files from their official public sources 
 2. Open the admin console at `http://127.0.0.1:18080/admin`, enter the setup key and set an admin password (12–128 characters).
 3. Connect a client:
    - **Native clients:** first get a client as described in [Getting the clients](clients.en.md#getting-the-clients). Create a 6-digit pairing code under Devices & notifications in the admin console. Then enter the Host address and the code in the macOS, Windows, Linux, Android or iOS client. You can also sign in with the admin password.
+     Someone already signed in can also choose "Add a new device" in the avatar menu at the bottom left of the client to make a pairing code for their own account (also 6 characters, 5 minutes, one use). This is controlled by "Let users add their own devices" under Devices & notifications → Adding devices in the admin console and is on by default. When it is off, the menu item is gone and unused codes made by devices stop working. The device list shows "Added by <device name>".
    - **Web client:** enabled by default at `http://127.0.0.1:18081/web/`. The web client bundle is not part of the default build. Before first use, build the bundle as described in [`web/README.en.md`](../web/README.en.md) and upload it on the Web client page of the admin console (in source mode you can also pass `--web-bundle` to `deploy.py up` to build it into the image).
 
 ## 3. Configure models

@@ -11,6 +11,7 @@ import { mkdir, readFile, rm } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Auth, handleConnectPair, isAdminPairedDevice, memberConsoleClosed } from "./auth.mjs";
+import { createSelfPairing } from "./device-self-pairing.mjs";
 import { DeviceModelSettings, Models } from "./models.mjs";
 import { createAutoApproveStore } from "../runtime/auto-approve-rules.mjs";
 import { isConfiguredModelRouting, publicModelRouting } from "../runtime/model-routing.mjs";
@@ -693,6 +694,8 @@ export async function createSelfHostServer(options = {}) {
     return push.enqueue(item);
   } }).load();
   const notificationSettings = await new NotificationSettings(dataDir).load();
+  // 「添加新设备」: a signed-in device makes a pairing code for its own account (device-self-pairing.mjs).
+  const selfPairing = await createSelfPairing({ auth, dataDir, ...(options.selfPairingLimit ? { limit: options.selfPairingLimit } : {}) });
   const tickets = new VncTickets(auth, options.ticketOptions);
   const connections = new DeviceConnections();
   federation.onRoleChange = () => connections.close();
@@ -1872,6 +1875,10 @@ export async function createSelfHostServer(options = {}) {
       if (targetUserId !== userId) requireAdmin(actor);
       return sendJson(response, 201, await auth.createPairing({ userId: targetUserId, createdBy: userId }));
     }
+    if (path === "/admin/api/self-pairing") {
+      const handled = await selfPairing.handleAdmin({ request, response, path, actor, requireAdmin, body: () => jsonBody(request, 4096) });
+      if (handled !== false) return handled;
+    }
     if (path === "/admin/api/web-client") {
       if (method !== "GET") requireAdmin(actor);
       if (method === "PUT") {
@@ -2772,6 +2779,12 @@ export async function createSelfHostServer(options = {}) {
       const found = device(request, web);
       limiter.check(`experts:${found.id}`, 60);
       const handled = await experts.handleDevice({ request, response, path, user: found });
+      if (handled !== false) return handled;
+    }
+    if (path === "/local/pairing-codes" || path.startsWith("/local/pairing-codes/")) {
+      const found = device(request, web);
+      const handled = await selfPairing.handleDevice({ request, response, path, found, limiter,
+        addresses: () => ({ serverUrl: mainOrigin, webUrl: webClient.available ? `${peerOrigin(origin, true)}/web/` : null }) });
       if (handled !== false) return handled;
     }
     if (request.method === "GET" && (path === "/local/help/ticket" || path === "/local/help/unread")) {

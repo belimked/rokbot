@@ -5,6 +5,8 @@
 // A Host that does not know a route yet (404) answers as if the thing were absent: built-in
 // switches, no experts, nothing said about room. The interface must not break on an older Host.
 
+import { createAddDeviceBridge } from './add-device-bridge.mjs';
+
 /** The names an apprentice is created with; the Host's first turn knows them (local-onboarding.mjs). */
 export const APPRENTICE_NAMES = ['新学徒', 'New apprentice'];
 
@@ -113,11 +115,13 @@ export function feedbackUrl(value) {
  * local-exec.mjs on the desktop (null on the Web, which has no software of this computer to use).
  * `openFeedback(address)`: opens the help center's feedback window. It is called at once, while
  * the click still counts (the Web opens its window then), with a promise of the address, which is
- * null when the Host has no help center.
+ * null when the Host has no help center. `clientAddress()`: the server address this client connected
+ * with, shown by 「添加新设备」 (add-device-bridge.mjs); the Web passes none.
  */
 export function createUxBridge({ request, command, openAgent = () => {}, version = () => '', localExec = () => null, openFeedback = null,
-  timeout = ms => AbortSignal.timeout(ms) }) {
+  clientAddress = () => null, timeout = ms => AbortSignal.timeout(ms) }) {
   const hiring = new Map();
+  const addDevice = createAddDeviceBridge({ request, timeout, clientAddress });
   const absent = async (work, fallback) => {
     try { return await work(); } catch (error) { if (error?.httpStatus === 404) return fallback; throw error; }
   };
@@ -249,6 +253,7 @@ export function createUxBridge({ request, command, openAgent = () => {}, version
     handle(payload) {
       // Not async before this point: "feedback" must reach openFeedback within the click.
       if (payload?.action === 'feedback') return feedback();
+      if (addDevice.handles(payload?.action)) return addDevice.handle(payload);
       return answer(payload);
     },
   };

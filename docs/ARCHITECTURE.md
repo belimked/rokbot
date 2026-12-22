@@ -79,6 +79,8 @@ flowchart LR
 
 管理接口：管理员密码用 scrypt 保存（12–128 位），登录后用 Cookie 会话；非 GET 请求必须带 `x-rokbot-csrf: 1`，带 `Origin` 时必须和对外地址一致；登录、初始化、模型测试按 IP 每分钟限 5 次；配对码 6 位、5 分钟有效、只能用一次，配对后设备拿到独立令牌，可在管理页吊销。`host/tools/host-admin.mjs` 在命令行完成初始化、配置并测试模型、生成配对码和查看状态。
 
+「添加新设备」：已配对的设备用 `POST /local/pairing-codes` 给自己的账号生成同样的配对码（不能指定其他账号；每台设备、每个账号 10 分钟 10 次；设备被吊销或账号停用即作废），`GET /local/pairing-codes/<id>` 查是否已用，管理员开关在 `/admin/api/self-pairing`（`device-self-pairing.mjs`，见[客户端界面 §18](client-ux-v2.md)）。
+
 [凭证保险箱](vault.md) 将 `box-env` 凭证卡片和管理员录入的值按条加密；主密钥单独存放，不进日常卷备份。P1 的 Box 环境变量注入仅用于过渡，不提供 Bot 之间的凭证隔离。
 
 ### 模型适配层

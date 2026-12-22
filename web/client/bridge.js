@@ -15,6 +15,7 @@ import { installWebviewFrames } from './webview.js';
 import { installLayoutFixes, computerStageOpen, phoneBack, showConversation } from './layout.js';
 import './desktop/composer-assist.js';
 import './desktop/group-create.js';
+import './desktop/add-device.js';
 import './desktop/apprentice-ux.js';
 import './desktop/settings-nav.js';
 import './desktop/about-settings.js';

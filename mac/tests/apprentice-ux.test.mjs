@@ -334,6 +334,6 @@ test('"Feedback" in the account menu: both languages, asked every two minutes, t
   const source = fs.readFileSync(path.join(DESKTOP, 'apprentice-ux.cjs'), 'utf8');
   assert.match(source, /const reply = await call\('feedback-unread'\);/);
   assert.match(source, /const opening = call\('feedback'\);/);
-  assert.match(source, /syncFeedbackItem\(popup, items\.find\(item => iconOf\(item\) === MENU_ICONS\.settings\)\)/);
+  assert.match(source, /const settingsItem = items\.find\(item => iconOf\(item\) === MENU_ICONS\.settings\);\s*syncFeedbackItem\(popup, settingsItem\);/);
   assert.match(source, /if \(entry\.nextElementSibling !== settings\) settings\.parentNode\.insertBefore\(entry, settings\);/);
 });

@@ -734,6 +734,12 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
     (doc.head || doc.documentElement)?.appendChild?.(style);
   }
 
+  // 「添加新设备」 in the account menu (add-device.cjs): required on the desktop, loaded before this on the Web.
+  function addDeviceModule() {
+    try { if (typeof require === 'function') return require('./add-device.cjs'); } catch {}
+    return globalThis.RokBotAddDevice ?? null;
+  }
+
   function installApprenticeUx({
     document: doc = globalThis.document,
     window: win = globalThis.window,
@@ -785,6 +791,9 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
       return node;
     };
     const later = (fn, ms) => { const id = setTimeout(() => { timers.delete(id); if (!destroyed) fn(); }, ms); timers.add(id); return id; };
+    const addDevice = (() => {
+      try { return addDeviceModule()?.createAddDevice?.({ document: doc, window: win, call, zh, layer, now, onChange: () => scheduleSync() }) ?? null; } catch { return null; }
+    })();
 
     const el = (tag, className, content) => {
       const node = doc.createElement(tag);
@@ -1463,7 +1472,9 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
         if (!signOut || !items.some(item => iconOf(item) === MENU_ICONS.settings)) continue;
         setAttr(popup, 'data-rokbot-ux-account-menu', '');
         for (const item of items) setAttr(item, 'data-rokbot-ux-hidden', MENU_ICONS.hidden.includes(iconOf(item)) ? '' : null);
-        syncFeedbackItem(popup, items.find(item => iconOf(item) === MENU_ICONS.settings));
+        const settingsItem = items.find(item => iconOf(item) === MENU_ICONS.settings);
+        syncFeedbackItem(popup, settingsItem);
+        addDevice?.syncItem(popup, settingsItem);
         let tag = signOut.querySelector(':scope > .rokbot-ux-menu-version');
         if (!version) { tag?.remove(); continue; }
         if (!tag) { tag = el('span', 'rokbot-ux-menu-version'); tag.setAttribute('aria-hidden', 'true'); signOut.appendChild(tag); }
@@ -1907,16 +1918,16 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
     doc.addEventListener('visibilitychange', onVisible);
     const stopProgress = typeof onProgress === 'function' ? onProgress(() => { stateSoon(); roomSoon(); }) : null;
     const every = (fn, ms) => { const id = setInterval(() => { if (!destroyed && doc.visibilityState !== 'hidden') fn(); }, ms); id.unref?.(); return id; };
-    const intervals = [every(() => { void loadState(); void loadRoom(); }, 30_000), every(() => { void loadInterface(); void loadExperts(); void loadCost(); }, 5 * 60_000),
+    const intervals = [every(() => { void loadState(); void loadRoom(); }, 30_000), every(() => { void loadInterface(); void loadExperts(); void loadCost(); void addDevice?.load(); }, 5 * 60_000),
       every(() => { void loadFeedback(); }, FEEDBACK_POLL_MS),
       // While one is learning, its end shows within 15 s.
       every(() => { if (anyLearning()) void loadLearning(true); }, LEARNING_POLL_MS)];
 
-    void loadInterface(); void loadState(); void loadRoom(); void loadExperts(); void loadAccount(); void loadAbout(); void loadCost(); void loadFeedback(); void loadLearning(true);
+    void loadInterface(); void loadState(); void loadRoom(); void loadExperts(); void loadAccount(); void loadAbout(); void loadCost(); void loadFeedback(); void loadLearning(true); void addDevice?.load();
     try { sync(); } catch {}
 
     return {
-      refresh: () => Promise.all([loadInterface(), loadState(), loadRoom(), loadExperts(), loadAccount(), loadAbout(), loadCost(true), loadFeedback(), loadLearning(true)]).then(() => { try { sync(); } catch {} }),
+      refresh: () => Promise.all([loadInterface(), loadState(), loadRoom(), loadExperts(), loadAccount(), loadAbout(), loadCost(true), loadFeedback(), loadLearning(true), addDevice?.load()]).then(() => { try { sync(); } catch {} }),
       hire,
       openHireForm: anchor => openHireForm(anchor ?? null),
       openExperts: () => openExperts(null),
@@ -1932,7 +1943,7 @@ html[data-rokbot-ux-settings="simple"] .sand-settings-pane-header [data-rokbot-u
         try { stopProgress?.(); } catch {}
         for (const id of intervals) clearInterval(id);
         for (const id of timers) clearTimeout(id);
-        closeMenu(); closeHireForm(); closeExperts(); closeCostPage(false); toastEl?.remove();
+        closeMenu(); closeHireForm(); closeExperts(); closeCostPage(false); toastEl?.remove(); addDevice?.destroy();
         syncHeading(doc.querySelector('.sand-settings-layout'), false);
         for (const node of doc.querySelectorAll('.rokbot-ux-dot, .rokbot-ux-badge, .rokbot-ux-preview, .rokbot-ux-room, .rokbot-ux-down, .rokbot-ux-learning, .rokbot-ux-empty, .rokbot-ux-cost-line, .rokbot-ux-settings-card, .rokbot-ux-menu-version, [data-rokbot-ux-feedback]')) node.remove();
         for (const name of ['data-rokbot-ux-hidden', 'data-rokbot-ux-keep', 'data-rokbot-ux-account-menu', 'data-rokbot-ux-fixed-menu', 'data-rokbot-ux-unread-dot', 'data-rokbot-ux-learning']) for (const node of doc.querySelectorAll(`[${name}]`)) node.removeAttribute(name);

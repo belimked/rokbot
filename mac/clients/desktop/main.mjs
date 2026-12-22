@@ -189,6 +189,8 @@ const uxBridge = createUxBridge({
   version: () => app.getVersion(),
   localExec: () => localExec?.handlers ?? null,
   openFeedback: async address => { const url = await address; if (url) await feedbackWindow.open(url); },
+  // 「添加新设备」 shows the address this app connected with (a Tailcat link stays a link, not the local tunnel).
+  clientAddress: () => config?.publicServer || config?.address || (!config?.tailcat && config?.server) || null,
 });
 // HTML attachment previews read through the current gateway (draft attachments from the staging folder).
 let stagedAttachments = null;

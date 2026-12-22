@@ -14,6 +14,8 @@ const REPO = path.resolve(HERE, '../..');
 test('bridge.js imports the interface and installs it with the shared request bridge', async () => {
   const bridge = await readFile(path.join(REPO, 'web/client/bridge.js'), 'utf8');
   assert.ok(bridge.includes("import './desktop/apprentice-ux.js';"));
+  // 「添加新设备」 (add-device.cjs) is there before the interface that puts it in the account menu.
+  assert.ok(bridge.indexOf("import './desktop/add-device.js';") > 0 && bridge.indexOf("import './desktop/add-device.js';") < bridge.indexOf("import './desktop/apprentice-ux.js';"));
   assert.ok(bridge.includes("import { createUxBridge } from './desktop/ux-bridge.mjs';"));
   assert.match(bridge, /createUxBridge\(\{ request: gateway\.request, command: gateway\.command, openAgent, version: \(\) => androidBoot\.appVersion \|\| '', openFeedback \}\)/);
   assert.match(bridge, /installApprenticeUx\?\.\(\{[\s\S]*?openSettings: \(\) => emit\('open-settings', \{\}\)/);
@@ -35,10 +37,16 @@ test('the bundle carries both files under client/desktop', async t => {
   const files = await bundleFiles({ dist, preload: 'module.exports = {};', vncPreload: 'module.exports = {};', icon, icon512, build });
   assert.deepEqual(files.get('client/desktop/apprentice-ux.js'), await readFile(path.join(REPO, 'mac/clients/desktop/apprentice-ux.cjs')));
   assert.deepEqual(files.get('client/desktop/ux-bridge.mjs'), await readFile(path.join(REPO, 'mac/clients/desktop/ux-bridge.mjs')));
+  assert.deepEqual(files.get('client/desktop/add-device.js'), await readFile(path.join(REPO, 'mac/clients/desktop/add-device.cjs')));
+  assert.deepEqual(files.get('client/desktop/add-device-bridge.mjs'), await readFile(path.join(REPO, 'mac/clients/desktop/add-device-bridge.mjs')));
 });
 
 test('ux-bridge.mjs runs in a browser: no Node module is imported', async () => {
   const source = await readFile(path.join(REPO, 'mac/clients/desktop/ux-bridge.mjs'), 'utf8');
-  assert.doesNotMatch(source, /^\s*import\s/m);
+  // Only its sibling of 「添加新设备」, which is packaged next to it (client/desktop/add-device-bridge.mjs).
+  assert.deepEqual(source.match(/^[ \t]*import\s.*$/gm), ["import { createAddDeviceBridge } from './add-device-bridge.mjs';"]);
   assert.doesNotMatch(source, /require\(/);
+  const sibling = await readFile(path.join(REPO, 'mac/clients/desktop/add-device-bridge.mjs'), 'utf8');
+  assert.doesNotMatch(sibling, /^\s*import\s/m);
+  assert.doesNotMatch(sibling, /require\(/);
 });
