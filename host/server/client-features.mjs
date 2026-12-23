@@ -17,9 +17,15 @@
 // for the whole Host. A client that cannot read it uses its packaged defaults, so nothing here is
 // needed for a client to start. It only hides entries; it is not an access rule.
 //   PUT  /admin/api/client-features/interface  saves the switches
+//
+// The office has a rendered style whose artwork is not part of this repository. An administrator puts
+// it at <data>/office-pack.json (tools/office-pack.mjs builds it); it travels inside the sandboxed
+// page, because that page has no network. Without the file only the drawn styles are offered.
 import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
 import { check, hash, HttpError, jsonBody, sendJson } from './security.mjs';
 import { JsonStore } from './storage.mjs';
 
@@ -41,6 +47,23 @@ export const CLIENT_FEATURES = [{
 
 const FILES = new URL('./client-features/', import.meta.url);
 const USER_LIMIT = 500;
+export const OFFICE_PACK = 'office-pack.json';
+// The desktop clients take a page of at most 4 MiB (mac/clients/desktop/feature-bridge.mjs); the rest is for the code.
+const PACK_LIMIT = 3.9 * 1024 * 1024;
+const compress = promisify(gzip);
+
+/** A pack this version can draw, or null. The page carries it as JSON, so it must not end its element. */
+export function readOfficePack(text) {
+  if (typeof text !== 'string' || Buffer.byteLength(text) > PACK_LIMIT) return null;
+  let pack;
+  try { pack = JSON.parse(text); } catch { return null; }
+  const picture = value => typeof value === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(value);
+  const nav = pack?.nav, looks = Object.entries(pack?.looks ?? {});
+  const good = pack?.version === 1 && /^[a-z][a-z0-9-]{0,30}$/.test(pack.id) && Array.isArray(pack.title) && picture(pack.background) && picture(pack.depth)
+    && Array.isArray(nav?.grid) && nav.grid.length === nav.rows && nav.seats?.length === 18 && looks.length > 2 && ['boss', 'assist'].every(id => pack.looks[id])
+    && looks.every(([id, look]) => picture(look?.sit?.image) && picture(look.sit.depth) && (id === 'boss' || picture(look.walk?.image)));
+  return good ? text.replace(/</g, '\\u003c') : null;
+}
 
 /** What a client shows when the Host says nothing; the clients package the same values. */
 export const INTERFACE_DEFAULTS = Object.freeze({
@@ -99,6 +122,7 @@ export class ClientFeatures {
     // The account's system assistant(s): the clients leave out their delete entries.
     this.fixedBots = fixedBots;
     this.store = new JsonStore(join(dataDir, 'client-features.json'), { version: 1, settings: {}, answers: {} });
+    this.packFile = join(dataDir, OFFICE_PACK);
     this.code = new Map();
   }
 
@@ -116,15 +140,20 @@ export class ClientFeatures {
   }
   #answer(feature, userId) { return this.store.value.answers?.[userId]?.[feature.id] ?? null; }
 
-  /** The drawing code and its version; read once, the files only change with the Host. */
-  #source(feature) {
-    if (!this.code.has(feature.id)) {
-      const pending = Promise.all(['scene.js', 'frame.js'].map(name => this.read(`${feature.id}/${name}`)))
-        .then(parts => ({ code: parts.join('\n'), version: hash(parts.join('\n')).slice(0, 16) }));
-      pending.catch(() => this.code.delete(feature.id));
-      this.code.set(feature.id, pending);
-    }
-    return this.code.get(feature.id);
+  /** The drawing code and its version. The code only changes with the Host; the artwork when its file does. */
+  async #source(feature) {
+    const file = feature.id === 'office' ? await stat(this.packFile).catch(() => null) : null, stamp = file?.isFile() ? `${file.size}-${file.mtimeMs}` : '';
+    const known = this.code.get(feature.id);
+    if (known?.stamp === stamp) return known.pending;
+    const pending = (async () => {
+      const pack = stamp && file.size <= PACK_LIMIT ? readOfficePack(await readFile(this.packFile, 'utf8')) : null;
+      if (stamp && !pack) console.warn(`[rokbot] ${OFFICE_PACK} is not usable; the office shows its drawn styles`);
+      const parts = await Promise.all(['scene.js', ...(pack ? ['world.js'] : []), 'frame.js'].map(name => this.read(`${feature.id}/${name}`)));
+      return { code: parts.join('\n'), pack, version: hash([...parts, ...(pack ? [pack] : [])].join('\n')).slice(0, 16) };
+    })();
+    pending.catch(() => { if (this.code.get(feature.id)?.pending === pending) this.code.delete(feature.id); });
+    this.code.set(feature.id, { stamp, pending });
+    return pending;
   }
 
   async listFor(userId) {
@@ -184,11 +213,14 @@ export class ClientFeatures {
   async frame(userId, id) {
     const feature = this.#feature(id), answer = this.#answer(feature, userId);
     check(this.#offered(feature, userId) && answer?.enabled && answer.consent >= feature.consent, 404, '没有开启这个功能');
-    const { code, version } = await this.#source(feature), nonce = randomBytes(16).toString('base64');
+    const { code, version, pack } = await this.#source(feature), nonce = randomBytes(16).toString('base64');
+    // Which Bots are the account's assistants decides who gets the assistant's desk. A data block, not a script.
+    const assistants = [...(this.fixedBots(userId) ?? [])].filter(item => typeof item === 'string');
+    const artwork = pack ? `<script type="application/json" id="office-pack">{"boss":"你","assistants":${JSON.stringify(assistants).replace(/</g, '\\u003c')},"pack":${pack}}</script>\n` : '';
     return { version, csp: featureFrameCsp(nonce), html: `<!doctype html>
 <html><head><meta charset="utf-8"><title>${feature.id}</title>
 <style>html,body{margin:0;height:100%;overflow:hidden;background:transparent}canvas{display:block;width:100%;height:100%}</style></head><body><canvas id="scene"></canvas>
-<script type="module" nonce="${nonce}">${inline(code)}</script></body></html>` };
+${artwork}<script type="module" nonce="${nonce}">${inline(code)}</script></body></html>` };
   }
 
   overview() {
@@ -218,9 +250,11 @@ export class ClientFeatures {
     if (id && !frame && request.method === 'PUT') return sendJson(response, 200, await this.choose(userId, id, await jsonBody(request, 4096)));
     if (id && frame && request.method === 'GET') {
       const page = await this.frame(userId, id);
-      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': page.csp, 'cache-control': 'no-store',
+      // With artwork the page is several megabytes of base64, which gzip brings back to its real size.
+      const small = page.html.length > 1024 * 1024 && /\bgzip\b/.test(String(request.headers?.['accept-encoding'] ?? '')) ? await compress(page.html, { level: 6 }) : null;
+      response.writeHead(200, { ...(small ? { 'content-encoding': 'gzip', 'content-length': small.length } : {}), 'content-type': 'text/html; charset=utf-8', 'content-security-policy': page.csp, 'cache-control': 'no-store',
         'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'same-origin', 'x-rokbot-feature-version': page.version });
-      response.end(page.html);
+      response.end(small ?? page.html);
       return true;
     }
     throw new HttpError(405, 'Method not allowed');

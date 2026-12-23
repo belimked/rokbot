@@ -246,6 +246,16 @@ function rokOfficeChoices(value) {
     .map(([id, zh, en]) => [id, rokOfficeCut(String(zh ?? id), 12), rokOfficeCut(String(en ?? zh ?? id), 24)]);
 }
 
+/** The rooms a style has: { style: [room] } for those that do not have all of them, such as an office that is one floor. */
+function rokOfficeOnly(value, rooms, styles) {
+  const only = {};
+  for (const [style] of styles) {
+    const ids = value && typeof value === 'object' && Object.hasOwn(value, style) && Array.isArray(value[style]) ? rooms.filter(room => value[style].includes(room[0])).map(room => room[0]) : [];
+    if (ids.length) only[style] = ids;
+  }
+  return only;
+}
+
 function rokOfficeSpot(value) {
   const x = rokOfficeNumber(value?.x, 200), y = rokOfficeNumber(value?.y, 200);
   if (x === null || y === null) return null;
@@ -300,11 +310,12 @@ function rokOfficeRemote(frame, { onReady, onSeats, onFrame, onFail, wait = 8000
     if (message.type === 'ready' && !rooms.length) {
       rooms = rokOfficeChoices(message.rooms);
       if (!rooms.length) { fail('no rooms'); return; }
-      settle('ready'); onReady({ rooms, styles: rokOfficeChoices(message.styles), gathers: message.gathers === true });
+      const styles = rokOfficeChoices(message.styles);
+      settle('ready'); onReady({ rooms, styles, gathers: message.gathers === true, only: rokOfficeOnly(message.only, rooms, styles) });
     }
     if (message.type === 'places' && asked && message.seq === asked.seq) {
-      const { key, ids } = asked;
-      asked = null; settle('places'); onSeats({ key, ...rokOfficeSeats(message, ids, rooms) });
+      const { key, ids, style } = asked;
+      asked = null; settle('places'); onSeats({ key, style, ...rokOfficeSeats(message, ids, rooms) });
     }
     if (message.type === 'frame') { drew = true; settle('frame'); onFrame(rokOfficePositions(message.positions)); }
   }
@@ -314,7 +325,7 @@ function rokOfficeRemote(frame, { onReady, onSeats, onFrame, onFail, wait = 8000
   frame.addEventListener('load', loaded);
   expect('ready');
   return { stop,
-    seat(key, request) { asked = { key, seq: seq += 1, ids: request.bots.map(bot => bot.id) }; settle('places'); expect('places'); post({ type: 'places', seq, ...request }); },
+    seat(key, request) { asked = { key, seq: seq += 1, style: request.style ?? null, ids: request.bots.map(bot => bot.id) }; settle('places'); expect('places'); post({ type: 'places', seq, ...request }); },
     draw(options) { if (!drew) expect('frame'); post({ type: 'draw', options }); } };
 }
 
@@ -831,10 +842,10 @@ function RokOffice({ state }) {
     return () => html.removeAttribute('data-rok-office');
   }, [state.folded]);
 
-  const rooms = remote?.rooms ?? ROK_OFFICE_ROOMS;
   // The styles are those of whoever draws: the frame of the Host, or else the packaged scene.
   const offered = remote ? remote.styles : engine?.OFFICE_SCENE?.styles, styles = Z.useMemo(() => (remote ? offered ?? [] : rokOfficeChoices(offered)), [offered]);
   const style = (styles.find(item => item[0] === state.style) ?? styles[0])?.[0] ?? null;
+  const rooms = Z.useMemo(() => { const all = remote?.rooms ?? ROK_OFFICE_ROOMS, only = remote?.only?.[style]; return only ? all.filter(item => only.includes(item[0])) : all; }, [remote, style]);
   // A Host with an older scene has no seats for everyone in the office.
   const gathers = remote ? remote.gathers === true : true;
   // Seats go by creation, so the order of the list never moves anyone.
@@ -876,7 +887,9 @@ function RokOffice({ state }) {
   const [left, setLeft] = Z.useState([]), stood = Z.useRef(null);
   Z.useEffect(() => {
     const before = stood.current, places = layout?.places ?? null;
-    stood.current = places && { places, room };
+    stood.current = places && { places, room, style: layout.style };
+    // Another style has other rooms; nobody went anywhere.
+    if (before && before.style !== layout?.style) return;
     // With a Bot picked the view follows it, so `before.room` is where the user was looking.
     const gone = rokOfficeMoves(before?.places, places, before?.room).filter(({ id }) => positions.current[id] || id === state.focus)
       .map(move => ({ ...move, key: `${move.id}-${Date.now()}`, at: positions.current[move.id] ?? null }));
@@ -1010,10 +1023,10 @@ function RokOffice({ state }) {
         : rokOfficeEl('h1', null, roomName(room))),
     focused ? null : rokOfficeEl('div', { className: 'rok-of__head' },
       rokOfficeEl('p', null, summary),
-      rokOfficeEl('nav', { className: 'rok-of__rooms', 'aria-label': rokOfficeText('场所', 'Rooms') }, rooms.map(([id]) =>
+      rooms.length < 2 ? null : rokOfficeEl('nav', { className: 'rok-of__rooms', 'aria-label': rokOfficeText('场所', 'Rooms') }, rooms.map(([id]) =>
         rokOfficeEl('button', { key: id, type: 'button', 'aria-pressed': id === room, onClick: () => store.show(id) }, rokOfficeEl('span', null, roomName(id)), rokOfficeEl('span', null, inRoom(id))))),
       gathers && bots.length ? rokOfficeEl('button', { type: 'button', className: 'rok-of__gather', 'aria-pressed': state.gathered, onClick: () => store.gather(!state.gathered) }, rokOfficeIcon(state.gathered ? ROK_OFFICE_ICONS.leave : ROK_OFFICE_ICONS.gather, { size: 16 }),
-        state.gathered ? rokOfficeText('让大家自由活动', 'Let everyone go') : rokOfficeText('全部叫回办公室', 'Call everyone in')) : null,
+        state.gathered ? rokOfficeText('让大家自由活动', 'Let everyone go') : rooms.length < 2 ? rokOfficeText('都回工位', 'Everyone to their desk') : rokOfficeText('全部叫回办公室', 'Call everyone in')) : null,
       layout?.hidden.length ? rokOfficeEl('p', null, rokOfficeText(`另有 ${layout.hidden.length} 个没有座位，可在左侧列表打开`, `${layout.hidden.length} more without a seat; open them from the list`)) : null),
     focused ? null : rokOfficeEl('div', { className: 'rok-of__tools' },
       rokOfficeEl('button', { type: 'button', className: 'rok-of__add', onClick: () => store.create(), title: addLabel, 'aria-label': addLabel }, rokOfficeIcon(ROK_OFFICE_ICONS.plus), rokOfficeEl('span', null, addLabel)),

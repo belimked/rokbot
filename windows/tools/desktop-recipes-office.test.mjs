@@ -255,6 +255,18 @@ test('the scene from the Host seats and draws, and only its own frame is heard',
   assert.deepEqual(sent.map(message => message.type), ['places', 'places', 'draw']);
 });
 
+test('a style may have fewer rooms, and the seats say which style they belong to', () => {
+  const { scene, events, say } = stage(), rooms = [['library', '图书馆', 'Library'], ['office', '办公室', 'Office']], styles = [['yanlin', '岩霖办公室', 'Yanlin office'], ['classic', '经典', 'Classic']];
+  say({ type: 'ready', rooms, styles, only: { yanlin: ['office', 'cellar'], classic: ['cellar'], ghost: ['office'] } });
+  assert.deepEqual(plain(events[0][1].only), { yanlin: ['office'] });
+  scene.seat('k', { style: 'yanlin', bots: [{ id: 'a' }] });
+  say({ type: 'places', seq: 1, places: [['a', 'office', { x: 1, y: 1 }]] });
+  assert.equal(events[1][1].style, 'yanlin');
+  const older = stage();
+  older.say({ type: 'ready', rooms, styles });
+  assert.deepEqual(plain(older.events[0][1].only), {}, 'a Host that names none has them all');
+});
+
 test('a silent or failing frame gives way to the packaged scene once', () => {
   const silent = stage();
   silent.target.document.hidden = true; silent.elapse();

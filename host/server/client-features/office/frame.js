@@ -1,12 +1,19 @@
 // --- The office scene in its sandboxed frame -----------------------------------------------------
-// Follows scene.js in one module (client-features.mjs). The client (extensions/office.js) keeps
-// every control, name and click on its own page above this frame; here is only the drawing.
+// Follows scene.js, and world.js where the Host has the rendered office, in one module
+// (client-features.mjs). The client (extensions/office.js) keeps every control, name and click on
+// its own page above this frame; here is only the drawing.
 //   client -> frame  { rokbotScene: 1, type: 'places', seq, bots, groups, style }
 //                    { rokbotScene: 1, type: 'draw', options }
-//   frame -> client  ready { rooms, styles, gathers }, places { seq, places, hidden, tags, hide }, frame { positions }, error { message }
+//   frame -> client  ready { rooms, styles, gathers, only }, places { seq, places, hidden, tags, hide }, frame { positions }, error { message }
 const say = message => window.parent.postMessage({ rokbotScene: 1, ...message }, '*');
 const fail = error => say({ type: 'error', message: String(error?.message ?? error).slice(0, 300) });
-let running = null, shown = '', at = 0;
+// The rendered office and its artwork (office-pack.json of the Host); null leaves the drawn styles.
+const world = (() => {
+  const text = document.getElementById('office-pack')?.textContent;
+  return text ? JSON.parse(text) : null;
+})();
+const rendered = style => world !== null && style === world.pack.id;
+let running = null, engine = '', people = [], shown = '', at = 0;
 // Positions go out when they change, and once a second so the client knows the scene is alive.
 const onFrame = positions => {
   const text = JSON.stringify(positions), now = performance.now();
@@ -20,13 +27,26 @@ addEventListener('message', event => {
   if (event.source !== window.parent || event.data?.rokbotScene !== 1) return;
   const { type, seq, bots, groups, style, options } = event.data;
   try {
-    if (type === 'places') {
+    if (type === 'places' && rendered(style)) {
+      const { nav, looks } = world.pack, goals = OfficeWorld.plan(nav, bots, { fixed: world.assistants }), given = OfficeWorld.looks(bots, Object.keys(looks), world.assistants);
+      people = bots.map(bot => ({ id: bot.id, name: String(bot.name ?? '').slice(0, 14), look: given.get(bot.id), goal: goals.get(bot.id) }));
+      if (engine === 'world') running.set({ people });
+      say({ type: 'places', seq, places: [...OfficeWorld.places(nav, goals)].map(([id, place]) => [id, place.room, place.spot]), hidden: [], tags: {}, hide: [] });
+    } else if (type === 'places') {
       const { places, hidden, tags = {}, hide = [] } = officePlaces(bots, { groups, style });
       say({ type: 'places', seq, places: [...places].map(([id, place]) => [id, place.room, place.spot]), hidden, tags, hide });
     }
     if (type === 'draw') {
-      if (running) running.set({ ...options, onFrame }); else running = PixelOffice.mount(document.getElementById('scene'), { ...options, onFrame });
+      const wanted = rendered(options.style) ? 'world' : 'drawn', canvas = document.getElementById('scene');
+      if (running && engine !== wanted) { running.stop(); running = null; }
+      engine = wanted;
+      if (running) running.set({ ...options, onFrame });
+      else if (wanted === 'world') running = OfficeWorld.mount(canvas, world.pack, { ...options, people, bossName: world.boss, onFrame, onFail: fail });
+      else running = PixelOffice.mount(canvas, { ...options, onFrame });
     }
   } catch (error) { fail(error); }
 });
-say({ type: 'ready', rooms: OFFICE_SCENE.rooms, styles: OFFICE_SCENE.styles, gathers: OFFICE_SCENE.gathers === true });
+// The first style is what everyone sees who has not picked one.
+const styles = world ? [[world.pack.id, ...world.pack.title], ...OFFICE_SCENE.styles] : OFFICE_SCENE.styles;
+// `only`: the rooms of a style that does not have all of them. Older clients list every room and find the others empty.
+say({ type: 'ready', rooms: OFFICE_SCENE.rooms, styles, gathers: OFFICE_SCENE.gathers === true, ...(world ? { only: { [world.pack.id]: [OfficeWorld.ROOM] } } : {}) });
