@@ -30,7 +30,7 @@ export const RENDERER_PATCHES = {
     {
       file: 'assets/index.eager-app-BDcuaw5P.js',
       input: 'windows-recipe',
-      sha256: '743e713d6c87bdbd7461566a3e3755f3b5085322ecc9bfbaa88a80c537a38cd0',
+      sha256: '996027671a7814f24892449ab7a5085a749ea9273f9ca26bce12f8dc6ae220cf',
       edits: [
         ['function Og(e){return e.windowWidth>=Dg(e.sidebar,mg)}', 'function Og(e){return!0}'],
         ['function mxe(e){return Math.max(0,Dg(e.sidebar,mg)-e.windowWidth)}', 'function mxe(e){return 0}'],
