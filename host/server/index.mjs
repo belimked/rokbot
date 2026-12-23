@@ -803,6 +803,7 @@ export async function createSelfHostServer(options = {}) {
   learning.start();
   const clientFeatures = await new ClientFeatures({ dataDir, desktop: remoteDesktopOn,
     fixedBots: (uid) => [systemAssistants.agentFor(uid ?? PRIMARY_USER_ID)].filter(Boolean),
+    canAccess: canAccessAgent,
     users: () => auth.users().map((user) => ({ id: user.id, name: user.displayName || user.username || user.id })) }).load();
   const jobDescriptions = await new JobDescriptions({ dataDir, connectors, applications, ...options.jobDescriptionOptions }).load();
   jobDescriptions.start();
@@ -2791,7 +2792,9 @@ export async function createSelfHostServer(options = {}) {
     if (path === "/local/features" || path.startsWith("/local/features/")) {
       // The Web client reads the interface switches from the same list.
       const found = device(request, web);
-      limiter.check(`features:${found.id}`, 120);
+      // Trying on clothes asks for many small parts.
+      const parts = path.startsWith("/local/features/office/parts/");
+      limiter.check(`${parts ? "office-parts" : "features"}:${found.id}`, parts ? 900 : 120);
       const handled = await clientFeatures.handleDevice({ request, response, path, userId: found.userId });
       if (handled !== false) return handled;
     }

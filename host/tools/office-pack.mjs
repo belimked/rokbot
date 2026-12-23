@@ -1,24 +1,26 @@
 #!/usr/bin/env node
-// Builds the artwork pack of the rendered office (server/client-features/office/world.js) from the
-// designer's delivery folder. The artwork is not part of this repository: the pack is one JSON file
-// that is copied to a Host as <data>/office-pack.json. A Host without it offers the drawn styles only.
+// Builds the artwork of the rendered office (server/client-features/office/world.js) from the
+// designer's delivery folder: office-pack.json, and office-closet/ for choosing how people look
+// (closet.js). None of it is part of this repository; both are copied to a Host's data folder. A Host
+// without them offers the drawn styles only.
 //
-//   node host/tools/office-pack.mjs <delivery folder> <output.json>
+//   node host/tools/office-pack.mjs <delivery folder> <output folder>
 //
 // Needs ffmpeg with libwebp. The desktop clients take at most 4 MiB for the whole page of a feature
 // (feature-bridge.mjs), so everything is cropped, recompressed and checked against PACK_LIMIT.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const PACK_LIMIT = 3.8 * 1024 * 1024;
+export const PACK_LIMIT = 3.85 * 1024 * 1024;
 const CELL = 200, ROWS = 4;
 // Depths are kept in centimetres. Background: metres - 60 in two bytes. Sitting: metres - 88.7 in one.
 const NEAR = 60, SIT_NEAR = 88.7, STEP = 0.01;
 const NAMED = { ads: '大力_线上营销', video: '视频制作', social: '花姐_社媒营销', mail: '小吕_邮件营销', content: '晶晶_内容营销',
   brand: '周洋_品牌管理', sales: '阿菜_销售', research: '小米_市场研究', assist: '特别助理', boss: '老板' };
+const FACE = 192, FACE_BACKS = ['#F6E3BD', '#DDE5F2', '#E3EBDD', '#F8E6C4', '#F9E0CE', '#DFE9F1', '#F8E1DA', '#DCEDEC'];
 const PRESETS = { 清爽: 'fresh', 利落: 'neat', 文艺: 'artsy', 工程: 'builder', 户外: 'outdoor', 学院: 'scholar', 街头: 'street', 运动: 'sporty' };
 
 const ffmpeg = (args, input) => execFileSync('ffmpeg', ['-v', 'error', ...args], { input, maxBuffer: 1 << 30 });
@@ -69,6 +71,30 @@ function sitting(metres, cols, { crop }, rows) {
   return webp(out, cols * w, rows * h);
 }
 
+/** Head and shoulders for the dialog, from the designer's portrait or a standing figure on a plain ground. */
+const portrait = file => ffmpeg(['-i', file, '-vf', `scale=${FACE}:${FACE}:flags=lanczos`, '-frames:v', '1', '-c:v', 'libwebp', '-quality', '82', '-f', 'webp', '-']).toString('base64');
+function portraitOf(large, back) {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(back.slice(i, i + 2), 16)), flat = new Uint8ClampedArray(large.length);
+  for (let i = 0; i < flat.length; i += 4) { const a = large[i + 3] / 255; flat[i] = r + (large[i] - r) * a; flat[i + 1] = g + (large[i + 1] - g) * a; flat[i + 2] = b + (large[i + 2] - b) * a; flat[i + 3] = 255; }
+  return ffmpeg(['-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', '700x856', '-i', '-', '-vf', `crop=580:580:60:20,scale=${FACE}:${FACE}:flags=lanczos`, '-c:v', 'libwebp', '-quality', '82', '-f', 'webp', '-'], Buffer.from(flat.buffer)).toString('base64');
+}
+
+/** The closet: the designer's parts, lists and code as they are, and the small pictures of the trial page. */
+export async function buildCloset(folder, target) {
+  const root = join(folder, '2_同事形象衣橱'), from = join(root, '开发素材');
+  const thumbs = JSON.parse(/\bTH=(\{[^}]*\})/.exec(await readFile(join(root, '打开试玩.html'), 'utf8'))[1]), catalog = JSON.parse(await readFile(join(from, 'catalog.json'), 'utf8'));
+  const wanted = [...['hair', 'outfit', 'hat', 'eyes', 'glasses', 'prop'].flatMap(key => Object.keys(catalog[key]).map(id => `${key}_${id}`)), 'phone', ...catalog.presets.map((_, i) => `set_${i}`)];
+  const missing = wanted.filter(key => !/^[A-Za-z0-9+/]+=*$/.test(thumbs[key] ?? ''));
+  if (missing.length) throw new Error(`no small picture of ${missing.join(', ')}`);
+  await rm(target, { recursive: true, force: true });
+  await mkdir(join(target, 'parts'), { recursive: true });
+  for (const name of ['catalog.json', 'colors.json', 'avatar.js']) await copyFile(join(from, name), join(target, name));
+  const parts = await readdir(join(from, 'parts'));
+  for (const name of parts) await copyFile(join(from, 'parts', name), join(target, 'parts', name));
+  await writeFile(join(target, 'thumbs.json'), JSON.stringify(thumbs));
+  return parts.length;
+}
+
 export async function buildPack(folder, { quality = 88, log = () => {} } = {}) {
   const office = join(folder, '1_办公室'), closet = join(folder, '2_同事形象衣橱', '开发素材'), layers = join(office, '分层素材');
   const nav = JSON.parse(await readFile(join(office, '可行走区域', '可行走区域.json'), 'utf8'));
@@ -89,7 +115,7 @@ export async function buildPack(folder, { quality = 88, log = () => {} } = {}) {
       const cell = depths(join(layers, '坐姿深度', `${id}_${key}_${col}.exr`), CELL * CELL);
       for (let y = 0; y < CELL; y++) metres.set(cell.subarray(y * CELL, (y + 1) * CELL), (row * CELL + y) * 4 * CELL + col * CELL);
     }
-    pack.looks[id] = { sit: { ...sit, depth: sitting(metres, 4, sit, sitRows) }, ...(id === 'boss' ? {} : { walk: sheet(pixels(join(office, '人物动作图', `${name}_走路.png`)), 8, ROWS, quality) }) };
+    pack.looks[id] = { ...(id === 'boss' ? {} : { face: portrait(join(office, '人物头像', `${name}_高清.png`)) }), sit: { ...sit, depth: sitting(metres, 4, sit, sitRows) }, ...(id === 'boss' ? {} : { walk: sheet(pixels(join(office, '人物动作图', `${name}_走路.png`)), 8, ROWS, quality) }) };
     log(`${id} ${JSON.stringify(pack.looks[id]).length}`);
   }
 
@@ -100,11 +126,12 @@ export async function buildPack(folder, { quality = 88, log = () => {} } = {}) {
     const { build } = await import(pathToFileURL(join(work, 'avatar.mjs')));
     const colors = JSON.parse(await readFile(join(closet, 'colors.json'), 'utf8')), catalog = JSON.parse(await readFile(join(closet, 'catalog.json'), 'utf8'));
     const load = async name => pixels(join(closet, 'parts', `${name}.webp`));
-    for (const { name, look } of catalog.presets) {
+    for (const [index, { name, look }] of catalog.presets.entries()) {
       const id = PRESETS[name];
       if (!id) throw new Error(`unknown preset ${name}`);
       const walk = await build(look, 'walk', colors, load), sit = await build(look, 'sit', colors, load), seated = sheet(sit.color, 4, ROWS, quality);
-      pack.looks[id] = { sit: { ...seated, depth: sitting(sit.depth, 4, seated, ROWS) }, walk: sheet(walk.color, 8, ROWS, quality) };
+      const large = await build(look, 'hd', colors, load);
+      pack.looks[id] = { face: portraitOf(large.color, FACE_BACKS[index % FACE_BACKS.length]), sit: { ...seated, depth: sitting(sit.depth, 4, seated, ROWS) }, walk: sheet(walk.color, 8, ROWS, quality) };
       log(`${id} ${JSON.stringify(pack.looks[id]).length}`);
     }
   } finally { await rm(work, { recursive: true, force: true }); }
@@ -113,10 +140,12 @@ export async function buildPack(folder, { quality = 88, log = () => {} } = {}) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [folder, output] = process.argv.slice(2);
-  if (!folder || !output) { console.error('usage: node host/tools/office-pack.mjs <delivery folder> <output.json>'); process.exit(2); }
+  if (!folder || !output) { console.error('usage: node host/tools/office-pack.mjs <delivery folder> <output folder>'); process.exit(2); }
   if (!(await readdir(folder)).includes('1_办公室')) { console.error(`${folder}: no 1_办公室 in it`); process.exit(2); }
   const text = JSON.stringify(await buildPack(folder, { log: line => console.log(line) }));
   if (Buffer.byteLength(text) > PACK_LIMIT) { console.error(`the pack is ${text.length} bytes, more than ${PACK_LIMIT}`); process.exit(1); }
-  await writeFile(output, text);
-  console.log(`${output}: ${Buffer.byteLength(text)} bytes, sha256 ${createHash('sha256').update(text).digest('hex')}`);
+  await mkdir(output, { recursive: true });
+  await writeFile(join(output, 'office-pack.json'), text);
+  console.log(`office-pack.json: ${Buffer.byteLength(text)} bytes, sha256 ${createHash('sha256').update(text).digest('hex')}`);
+  console.log(`office-closet: ${await buildCloset(folder, join(output, 'office-closet'))} parts`);
 }

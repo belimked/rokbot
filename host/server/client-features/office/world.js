@@ -187,17 +187,18 @@ export const OfficeWorld = (() => {
   const LAMPS = [[1114, 890, 330, 0.95], [1450, 1610, 300, 0.7], [1640, 1700, 330, 0.75], [1790, 1760, 280, 0.55], [1370, 360, 380, 0.75], [2110, 1400, 380, 0.7], [2380, 1010, 520, 0.6], [880, 740, 440, 0.6], [420, 900, 420, 0.65], [1240, 1290, 380, 0.45], [1620, 1040, 360, 0.4]];
 
   const bytes = text => { const raw = atob(text), out = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i); return out; };
-  const picture = text => createImageBitmap(new Blob([bytes(text)], { type: 'image/webp' }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+  const picture = text => createImageBitmap(new Blob([bytes(text)]), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
   const sheetOf = (width, height) => { const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height; return canvas; };
-  async function pixels(text) {
+  async function read(text) {
     const image = await picture(text), { width, height } = image, context = sheetOf(width, height).getContext('2d', { willReadFrequently: true });
     context.drawImage(image, 0, 0); image.close();
-    return context.getImageData(0, 0, width, height).data;
+    return context.getImageData(0, 0, width, height);
   }
+  const pixels = async text => (await read(text)).data;
 
   function mount(canvas, pack, options) {
     const { nav } = pack, [W, H] = pack.size;
-    const st = { night: false, focus: null, pad: [0, 0, 0, 0], bots: [], people: [], still: false, onFrame: null, onFail: null, ...options };
+    const st = { night: false, focus: null, pad: [0, 0, 0, 0], bots: [], people: [], worn: new Map(), still: false, onFrame: null, onFail: null, ...options };
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
     let ground = null, depth = null, edge = '#ebebea', stopped = false, raf = 0, last = 0, clock = 0, dirty = true;
     const cast = new Map(), actors = new Map(); // look -> its sheets; id -> where it is
@@ -213,15 +214,24 @@ export const OfficeWorld = (() => {
       const [r, g, b] = corner.getImageData(0, 0, 1, 1).data;
       edge = `rgb(${r},${g},${b})`; depth = map; ground = image; dirty = true;
     })().catch(failed);
-    function sheets(look) {
-      if (cast.has(look)) return cast.get(look);
-      const source = pack.looks[look], entry = { ready: false };
-      cast.set(look, entry);
+    function load(key, source, onError) {
+      const entry = { key, ready: false };
+      cast.set(key, entry);
       void (async () => {
-        const read = async part => part && { crop: part.crop, cols: part.cols, data: await pixels(part.image), far: part.depth ? await pixels(part.depth) : null };
-        entry.sit = await read(source.sit); entry.walk = await read(source.walk); entry.ready = true; dirty = true;
-      })().catch(failed);
+        const open = async part => {
+          if (!part) return part;
+          const [, , w, h] = part.crop, data = await pixels(part.image), far = part.depth ? await pixels(part.depth) : null, size = part.cols * w * part.rows * h * 4;
+          if (data.length !== size || (far && far.length !== size)) throw new Error('a sheet of the wrong size');
+          return { crop: part.crop, cols: part.cols, data, far };
+        };
+        entry.sit = await open(source.sit); entry.walk = await open(source.walk); entry.ready = true; dirty = true;
+      })().catch(onError);
       return entry;
+    }
+    /** What somebody chose for this Bot; until that is there, and if it cannot be read, the look it was given. */
+    function sheets(person) {
+      const own = st.worn.get(person.id), key = own && `${person.id}~${own.version}`, mine = own && (cast.get(key) ?? load(key, own, error => console.warn('office look:', error)));
+      return mine?.ready ? mine : cast.get(person.look) ?? load(person.look, pack.looks[person.look], failed);
     }
 
     // ---- people
@@ -298,12 +308,12 @@ export const OfficeWorld = (() => {
     })();
     const zero = pack.near * 100;
     /** A picture of the person for the pixel (X, Y) of its cell: { image, x, y } or null when nothing of it shows. */
-    function stamp(person, actor, sheet, row, col, X, Y, z) {
+    function stamp(who, actor, sheet, row, col, X, Y, z) {
       const [cx, cy, w, h] = sheet.crop, standing = actor.mode !== 'seat';
       const x0 = standing ? Math.min(cx, SHADOW[0]) : cx, y0 = standing ? Math.min(cy, SHADOW[1]) : cy, x1 = standing ? Math.max(cx + w, SHADOW[0] + SHADOW[2]) : cx + w, y1 = standing ? Math.max(cy + h, SHADOW[1] + SHADOW[3]) : cy + h, bw = x1 - x0, bh = y1 - y0;
       actor.canvas ??= sheetOf(1, 1);
       if (actor.canvas.width !== bw || actor.canvas.height !== bh) { actor.canvas.width = bw; actor.canvas.height = bh; actor.drawn = ''; }
-      const key = `${person.look}${standing}${row}${col}|${X},${Y}`;
+      const key = `${who}${standing}${row}${col}|${X},${Y}`;
       if (actor.drawn === key) return { image: actor.canvas, x: X + x0, y: Y + y0 };
       const context = actor.canvas.getContext('2d'), image = context.createImageData(bw, bh), out = image.data;
       const at = (x, y) => (X + x < 0 || Y + y < 0 || X + x >= W || Y + y >= H ? 65535 : depth[(Y + y) * W + X + x]);
@@ -452,7 +462,7 @@ export const OfficeWorld = (() => {
       let lively = moving;
       const list = people.map(person => ({ person, actor: actors.get(person.id) })).map(entry => ({ ...entry, z: distance(entry.actor.x, entry.actor.y) })).sort((a, b) => b.z - a.z);
       for (const { person, actor } of list) {
-        const sheet = sheets(person.look), seated = actor.mode === 'seat', part = sheet.ready && (seated ? sheet.sit : sheet.walk ?? sheet.sit);
+        const sheet = sheets(person), seated = actor.mode === 'seat', part = sheet.ready && (seated ? sheet.sit : sheet.walk ?? sheet.sit);
         const [px, py] = toPixel(actor.x, actor.y), X = Math.round(px - CELL / 2), Y = Math.round(py - FOOT);
         positions[person.id] = { x: ox + px * s, top: oy + (Y + (part ? part.crop[1] : 30)) * s, foot: oy + py * s, pose: seated ? person.goal.act : actor.mode };
         if (!part) continue;
@@ -460,7 +470,7 @@ export const OfficeWorld = (() => {
         const types = act === 'type' || (act === 'boss' && t % 9 < 5), away = nav.seats[actor.seat]?.face === 'N' ? 1 : 0;
         const row = seated ? (act === 'sleep' ? 2 + away : away) : WALK_ROWS.indexOf(actor.dir), col = st.still ? 0 : seated ? (types ? Math.floor(t * 7) % 4 : act === 'sleep' ? Math.floor(t * 1.6) % 4 : 0) : actor.mode === 'walk' ? Math.floor(actor.step) % 8 : 0;
         if (actor.mode === 'walk' || actor.fade < 1) lively = true;
-        const figure = stamp(person, actor, part, row, col, X, Y, distance(actor.x, actor.y, seated ? 0.75 : 0));
+        const figure = stamp(sheet.key, actor, part, row, col, X, Y, distance(actor.x, actor.y, seated ? 0.75 : 0));
         g.globalAlpha = actor.fade; g.drawImage(figure.image, ox + figure.x * s, oy + figure.y * s, figure.image.width * s, figure.image.height * s); g.globalAlpha = 1;
       }
       if (st.night) {
@@ -515,8 +525,12 @@ export const OfficeWorld = (() => {
     };
     if (reduce) st.still = true;
     raf = requestAnimationFrame(loop);
-    return { set(next) { Object.assign(st, next); if (reduce) st.still = true; dirty = true; }, stop() { stopped = true; cancelAnimationFrame(raf); ground?.close?.(); } };
+    return { set(next) {
+      Object.assign(st, next); if (reduce) st.still = true; dirty = true;
+      // Pictures of a look nobody wears any more.
+      for (const key of cast.keys()) { const at = key.lastIndexOf('~'); if (at > 0 && st.worn.get(key.slice(0, at))?.version !== key.slice(at + 1)) cast.delete(key); }
+    }, stop() { stopped = true; cancelAnimationFrame(raf); ground?.close?.(); } };
   }
 
-  return { plan, places, looks, mount, route, nearest, cellOf, spots, toPixel, ROOM, PARTS };
+  return { plan, places, looks, mount, read, route, nearest, cellOf, spots, toPixel, ROOM, PARTS };
 })();

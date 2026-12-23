@@ -1,5 +1,6 @@
 // Features the Host offers to this client (host/server/client-features.mjs), main-process side:
 // - list / choose go to the Host's /local/features API;
+// - part / looks / look / dress / undress serve the closet of the office (what a Bot wears there);
 // - `sand-canvas://feature/<id>` (a scheme the renderer's CSP already admits in frames) is answered
 //   with the Host's /local/features/<id>/frame, fetched with this device's credential.
 // The drawing code in that frame comes from the Host, so this client sets the frame's policy itself
@@ -10,6 +11,7 @@ import { CANVAS_SCHEME } from './canvas-bridge.mjs';
 export const FEATURE_FRAME_HOST = 'feature';
 const ID = /^[a-z][a-z0-9-]{0,40}$/;
 const FRAME_LIMIT = 4 * 1024 * 1024;
+const AGENT = /^[A-Za-z0-9_-]{1,100}$/, PART = /^[a-z][a-z0-9_]{0,59}$/, PART_LIMIT = 1024 * 1024, LOOK_LIMIT = 1536 * 1024;
 
 /** The feature id of a frame URL, or null for any other sand-canvas:// address. */
 export function parseFeatureFrameUrl(value) {
@@ -47,7 +49,7 @@ export function createFeatureBridge({ getConfig, request, fetchImpl = (...args) 
       } catch { return refused(502); }
     },
     /** `{ features }`, or `{ unsupported: true }` from a Host that predates this. */
-    async handle({ action, id, enabled, consent } = {}) {
+    async handle({ action, id, enabled, consent, name, agentId, value } = {}) {
       if (action === 'list') {
         try { return await request('/local/features', null, AbortSignal.timeout(15000), 'GET'); }
         catch (error) { if (error?.httpStatus === 404) return { unsupported: true }; throw error; }
@@ -55,6 +57,24 @@ export function createFeatureBridge({ getConfig, request, fetchImpl = (...args) 
       if (action === 'choose') {
         if (!ID.test(String(id)) || typeof enabled !== 'boolean') throw new Error('Invalid feature choice');
         return await request(`/local/features/${id}`, { enabled, consent }, AbortSignal.timeout(15000), 'PUT');
+      }
+      if (action === 'part') {
+        const config = getConfig();
+        if (!PART.test(String(name)) || !config?.server || !config?.token) throw new Error('Invalid part');
+        const response = await fetchImpl(`${config.server}/local/features/office/parts/${name}`, { headers: { Authorization: `Bearer ${config.token}` }, redirect: 'error', signal: AbortSignal.timeout(30000) });
+        if (!response.ok || Number(response.headers.get('content-length')) > PART_LIMIT) { void response.body?.cancel().catch(() => {}); throw new Error(`Part ${response.status}`); }
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (bytes.length > PART_LIMIT) throw new Error('Part too large');
+        return bytes;
+      }
+      if (action === 'looks') return await request('/local/features/office/looks', null, AbortSignal.timeout(15000), 'GET');
+      if (['look', 'dress', 'undress'].includes(action)) {
+        if (!AGENT.test(String(agentId))) throw new Error('Invalid Bot');
+        const path = `/local/features/office/looks/${agentId}`;
+        if (action === 'look') return await request(path, null, AbortSignal.timeout(20000), 'GET');
+        if (action === 'undress') return await request(path, null, AbortSignal.timeout(15000), 'DELETE');
+        if (!value || typeof value !== 'object' || JSON.stringify(value).length > LOOK_LIMIT) throw new Error('Invalid look');
+        return await request(path, value, AbortSignal.timeout(60000), 'PUT');
       }
       throw new Error('Unknown feature action');
     },

@@ -79,7 +79,7 @@ function RokOfficeFace({ engine, look }) {
   return rokOfficeEl('canvas', { ref: face, width: 44, height: 52, 'aria-hidden': true });
 }
 
-function RokOfficeCreate({ agents, engine, theme }) {
+function RokOfficeCreate({ agents, engine, theme, dressed = false, closet = false }) {
   const store = rokOfficeStore(), client = wf(), { createAgent } = t_(client);
   rokOfficeInstallCreateCss();
   // One id per dialog: trying again after a lost answer never adds the Bot twice.
@@ -104,7 +104,8 @@ function RokOfficeCreate({ agents, engine, theme }) {
       const { agent: created } = await createAgent({ clientNonce: nonce, ...rokOfficeNewBot(draft) }, { isKickstartRequested: true });
       // The chat shows that the greeting is on its way.
       void Promise.resolve(client.launcher?.kickstartAwaitingFirstMessage?.(created.id)).catch(() => {});
-      store.created(created.id, { hat: look.wear.hat, ...(draft.cloth !== null || !ROK_OFFICE_JOBS.includes(rokOfficeJob(agent)) ? { cloth: look.wear.kind } : {}) });
+      if (closet) store.wardrobe(created.id);
+      store.created(created.id, dressed ? {} : { hat: look.wear.hat, ...(draft.cloth !== null || !ROK_OFFICE_JOBS.includes(rokOfficeJob(agent)) ? { cloth: look.wear.kind } : {}) });
     } catch (failure) {
       console.warn('[rokbot] office:', failure);
       setPending(false); setError(rokOfficeText('没能添加，请检查连接后重试。', 'Could not add it. Check the connection and try again.'));
@@ -121,7 +122,7 @@ function RokOfficeCreate({ agents, engine, theme }) {
 
   return rokOfficeEl('div', { className: 'rok-of__veil', onMouseDown: event => { if (event.target === event.currentTarget) close(); } },
     rokOfficeEl('div', { ref: dialog, className: 'rok-of__new', role: 'dialog', 'aria-modal': true, 'aria-labelledby': 'rok-of-new-title', onKeyDown },
-      rokOfficeEl('aside', { style: { background: `${look.color}2b` } }, rokOfficeEl(RokOfficeFace, { engine, look }),
+      dressed ? null : rokOfficeEl('aside', { style: { background: `${look.color}2b` } }, rokOfficeEl(RokOfficeFace, { engine, look }),
         rokOfficeEl('b', null, agent.name || rokOfficeText('新学徒', 'New apprentice')), agent.title ? rokOfficeEl('span', null, agent.title) : null),
       rokOfficeEl('form', { onSubmit: event => void submit(event), noValidate: true },
         rokOfficeEl('header', null, rokOfficeEl('h2', { id: 'rok-of-new-title' }, rokOfficeText('招一个学徒', 'Take on an apprentice')),
@@ -134,14 +135,15 @@ function RokOfficeCreate({ agents, engine, theme }) {
           rokOfficeEl('label', null, rokOfficeText('职责', 'Duties'),
             rokOfficeEl('textarea', { value: draft.duties, maxLength: ROK_OFFICE_DUTIES_MAX, rows: 3, onChange: event => change({ duties: event.target.value }) }),
             rokOfficeEl('small', null, rokOfficeText('可以先不填，添加后它会和你一起定。', 'You can leave this empty. It will work them out with you.'))),
-          rokOfficeEl('div', null, rokOfficeEl('h3', null, rokOfficeText('形象', 'Looks')),
+          rokOfficeEl('div', null, rokOfficeEl('h3', null, dressed ? rokOfficeText('聊天列表里的头像', 'Avatar in the chat list') : rokOfficeText('形象', 'Looks')),
             rokOfficeEl('div', { className: 'rok-of__shapes', role: 'radiogroup', 'aria-label': rokOfficeText('头的形状', 'Head') }, ROK_OFFICE_SHAPES.map(([id, zh, en]) =>
               rokOfficeEl('button', { key: id, type: 'button', role: 'radio', 'aria-checked': id === draft.avatarShape, 'aria-label': rokOfficeText(zh, en), title: rokOfficeText(zh, en), onClick: () => change({ avatarShape: id }) },
                 rokOfficeEl(RokOfficeFace, { engine, look: { ...look, shape: ROK_OFFICE_HEADS[id] ?? 'round', wear: { ...look.wear, hat: '' } } })))),
             rokOfficeEl('div', { className: 'rok-of__tints', role: 'radiogroup', 'aria-label': rokOfficeText('颜色', 'Color') }, ROK_OFFICE_TINTS.map(([id, zh, en]) =>
               rokOfficeEl('button', { key: id, type: 'button', role: 'radio', 'aria-checked': id === draft.avatarColor, 'aria-label': rokOfficeText(zh, en), title: rokOfficeText(zh, en), style: { background: ROK_OFFICE_COLORS[id] }, onClick: () => change({ avatarColor: id }) })))),
-          chips(rokOfficeText('帽子', 'Hat'), ROK_OFFICE_HATS, look.wear.hat, hat => change({ hat })),
-          chips(rokOfficeText('衣服', 'Clothes'), ROK_OFFICE_CLOTHES, look.wear.kind, cloth => change({ cloth }))),
+          closet ? rokOfficeEl('small', null, rokOfficeText('添加以后，接着给它选在办公室里的样子。', 'Next you choose how it looks in the office.')) : null,
+          dressed ? null : chips(rokOfficeText('帽子', 'Hat'), ROK_OFFICE_HATS, look.wear.hat, hat => change({ hat })),
+          dressed ? null : chips(rokOfficeText('衣服', 'Clothes'), ROK_OFFICE_CLOTHES, look.wear.kind, cloth => change({ cloth }))),
         rokOfficeEl('footer', null,
           error ? rokOfficeEl('span', { className: 'rok-of__note', role: 'alert', 'data-error': '' }, error) : null,
           rokOfficeEl('button', { type: 'button', disabled: pending, onClick: close }, rokOfficeText('取消', 'Cancel')),

@@ -13,6 +13,7 @@ function rokFeaturesParse(value) {
   const text = (part, limit) => ({ zh: String(part?.zh ?? '').slice(0, limit), en: String(part?.en ?? '').slice(0, limit) });
   return (Array.isArray(value) ? value : []).filter(item => item && Object.hasOwn(ROK_KNOWN_FEATURES, item.id)).map(item => ({
     id: item.id, consent: Number.isInteger(item.consent) ? item.consent : 1, version: typeof item.version === 'string' ? item.version.slice(0, 64) : null,
+    ...(typeof item.closet === 'string' && item.closet ? { closet: item.closet.slice(0, 64) } : {}),
     title: text(item.title, 60), description: text(item.description, 400), uses: text(item.uses, 400),
     enabled: typeof item.enabled === 'boolean' ? item.enabled : null, renew: item.renew === true }));
 }

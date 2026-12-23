@@ -51,6 +51,12 @@ contextBridge.exposeInMainWorld('localBot', {
   featuresList: () => ipcRenderer.invoke('rokbot-local:features', { action: 'list' }),
   featuresChoose: ({ id, enabled, consent } = {}) => ipcRenderer.invoke('rokbot-local:features', { action: 'choose', id, enabled, consent }),
   featureFrameUrl: ({ id, version } = {}) => `sand-canvas://feature/${encodeURIComponent(String(id ?? ''))}?v=${encodeURIComponent(String(version ?? ''))}`,
+  // What the Bots wear in the rendered office (renderer extensions/office-closet.js).
+  officePart: name => ipcRenderer.invoke('rokbot-local:features', { action: 'part', name }),
+  officeLooks: () => ipcRenderer.invoke('rokbot-local:features', { action: 'looks' }),
+  officeLook: agentId => ipcRenderer.invoke('rokbot-local:features', { action: 'look', agentId }),
+  officeDress: (agentId, value) => ipcRenderer.invoke('rokbot-local:features', { action: 'dress', agentId, value }),
+  officeUndress: agentId => ipcRenderer.invoke('rokbot-local:features', { action: 'undress', agentId }),
   // Canvases (renderer extensions/canvas.js): frames over sand-canvas://, data from /local/canvases.
   canvasList: ({ agentId } = {}) => ipcRenderer.invoke('rokbot-local:canvas', { action: 'list', agentId }),
   canvasGet: ({ id } = {}) => ipcRenderer.invoke('rokbot-local:canvas', { action: 'get', id }),

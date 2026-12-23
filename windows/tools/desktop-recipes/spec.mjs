@@ -521,6 +521,7 @@ export function specForTarget(target = 'windows') {
         { append: extension('client-features.js') },
         { append: extension('office.js') },
         { append: extension('office-create.js') },
+        { append: extension('office-closet.js') },
       ] : []),
       { append: extension('settings-links.js') },
     ]),

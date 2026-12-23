@@ -50,3 +50,17 @@ test('choices go to the Host; one that predates features is told apart from a fa
   error = Object.assign(new Error('x'), { httpStatus: 500 });
   await assert.rejects(bridge.handle({ action: 'list' }));
 });
+
+test('the closet of the office asks for parts and looks by name only', async () => {
+  const requests = [], fetched = [];
+  let reply = () => new Response(new Uint8Array([1, 2, 3]));
+  const bridge = createFeatureBridge({ getConfig: () => ({ server: 'http://h:8000', token: 'dev-token' }), request: async (path, body, signal, method) => { requests.push([method, path, body]); return {}; },
+    fetchImpl: async (url, init) => { fetched.push([url, init.headers.Authorization, init.redirect]); return reply(); } });
+  assert.deepEqual([...await bridge.handle({ action: 'part', name: 'hair_bob_walk' })], [1, 2, 3]);
+  assert.deepEqual(fetched, [['http://h:8000/local/features/office/parts/hair_bob_walk', 'Bearer dev-token', 'error']]);
+  await bridge.handle({ action: 'looks' }); await bridge.handle({ action: 'look', agentId: 'a-1' }); await bridge.handle({ action: 'dress', agentId: 'a-1', value: { look: 1 } }); await bridge.handle({ action: 'undress', agentId: 'a-1' });
+  assert.deepEqual(requests, [['GET', '/local/features/office/looks', null], ['GET', '/local/features/office/looks/a-1', null], ['PUT', '/local/features/office/looks/a-1', { look: 1 }], ['DELETE', '/local/features/office/looks/a-1', null]]);
+  for (const bad of [{ action: 'part', name: '../x' }, { action: 'look', agentId: '../x' }, { action: 'dress', agentId: 'a' }, { action: 'dress', agentId: 'a', value: { look: 'x'.repeat(2e6) } }]) await assert.rejects(bridge.handle(bad));
+  reply = () => new Response('{}', { status: 404 });
+  await assert.rejects(bridge.handle({ action: 'part', name: 'hair_bob_walk' }));
+});

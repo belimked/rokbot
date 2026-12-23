@@ -10,6 +10,10 @@
 //   GET  /local/features             offered features with this account's answer
 //   PUT  /local/features/<id>        { enabled, consent }
 //   GET  /local/features/<id>/frame  the sandboxed page (only for an account that turned it on)
+//   GET  /local/features/office-closet/frame     the page that dresses a Bot of the rendered office
+//   GET  /local/features/office/parts/<name>     what that page puts people together from
+//   GET  /local/features/office/looks            { looks: { agentId: version } }
+//   GET|PUT|DELETE /local/features/office/looks/<agentId>  what one Bot wears (office-looks.mjs)
 //   GET  /admin/api/client-features  settings, accounts and answers; PUT saves the settings
 //
 // The same list carries the interface switches (`interface`): which entries the clients show, the
@@ -26,6 +30,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
+import { LOOK_LIMIT, OfficeLooks } from './office-looks.mjs';
 import { check, hash, HttpError, jsonBody, sendJson } from './security.mjs';
 import { JsonStore } from './storage.mjs';
 
@@ -49,7 +54,7 @@ const FILES = new URL('./client-features/', import.meta.url);
 const USER_LIMIT = 500;
 export const OFFICE_PACK = 'office-pack.json';
 // The desktop clients take a page of at most 4 MiB (mac/clients/desktop/feature-bridge.mjs); the rest is for the code.
-const PACK_LIMIT = 3.9 * 1024 * 1024;
+const PACK_LIMIT = 3.85 * 1024 * 1024;
 const compress = promisify(gzip);
 
 /** A pack this version can draw, or null. The page carries it as JSON, so it must not end its element. */
@@ -114,7 +119,7 @@ function featureSettings(raw, users = null) {
 }
 
 export class ClientFeatures {
-  constructor({ dataDir, users, features = CLIENT_FEATURES, read = path => readFile(new URL(path, FILES), 'utf8'), desktop = () => true, fixedBots = () => [] }) {
+  constructor({ dataDir, users, features = CLIENT_FEATURES, read = path => readFile(new URL(path, FILES), 'utf8'), desktop = () => true, fixedBots = () => [], canAccess = () => false }) {
     this.features = features;
     this.users = users;
     this.read = read;
@@ -122,6 +127,7 @@ export class ClientFeatures {
     // The account's system assistant(s): the clients leave out their delete entries.
     this.fixedBots = fixedBots;
     this.store = new JsonStore(join(dataDir, 'client-features.json'), { version: 1, settings: {}, answers: {} });
+    this.looks = new OfficeLooks({ dataDir, canAccess });
     this.packFile = join(dataDir, OFFICE_PACK);
     this.code = new Map();
   }
@@ -161,8 +167,9 @@ export class ClientFeatures {
     for (const feature of this.features) {
       if (!this.#offered(feature, userId)) continue;
       const settings = this.#settings(feature.id), answer = this.#answer(feature, userId);
-      const version = await this.#source(feature).then(source => source.version, () => null);
-      list.push({ id: feature.id, consent: feature.consent, version,
+      const { version = null, pack = null } = await this.#source(feature).catch(() => ({}));
+      const closet = pack ? await this.looks.closet() : null;
+      list.push({ id: feature.id, consent: feature.consent, version, ...(closet ? { closet: closet.version } : {}),
         title: settings.title ? { zh: settings.title, en: settings.title } : feature.title,
         description: settings.description ? { zh: settings.description, en: settings.description } : feature.description,
         uses: feature.uses,
@@ -210,9 +217,28 @@ export class ClientFeatures {
     return this.listFor(userId);
   }
 
-  async frame(userId, id) {
+  /** The feature, for an account that turned it on. */
+  #opened(userId, id) {
     const feature = this.#feature(id), answer = this.#answer(feature, userId);
     check(this.#offered(feature, userId) && answer?.enabled && answer.consent >= feature.consent, 404, '没有开启这个功能');
+    return feature;
+  }
+
+  async #closetFrame(userId) {
+    this.#opened(userId, 'office');
+    const closet = await this.looks.closet(), nonce = randomBytes(16).toString('base64');
+    check(closet, 404, '这台主机没有形象素材');
+    const [body, code] = await Promise.all(['closet.html', 'closet.js'].map(name => this.read(`office/${name}`)));
+    const data = JSON.stringify({ catalog: closet.catalog, colors: closet.colors, thumbs: closet.thumbs }).replace(/</g, '\\u003c');
+    return { version: closet.version, csp: featureFrameCsp(nonce), html: `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>closet</title></head><body>${body}
+<script type="application/json" id="closet-data">${data}</script>
+<script type="module" nonce="${nonce}">${inline(`${closet.avatar}\n{ // its own names, whatever the designer's file declares\n${code}\n}`)}</script></body></html>` };
+  }
+
+  async frame(userId, id) {
+    if (id === 'office-closet') return this.#closetFrame(userId);
+    const feature = this.#opened(userId, id);
     const { code, version, pack } = await this.#source(feature), nonce = randomBytes(16).toString('base64');
     // Which Bots are the account's assistants decides who gets the assistant's desk. A data block, not a script.
     const assistants = [...(this.fixedBots(userId) ?? [])].filter(item => typeof item === 'string');
@@ -241,8 +267,27 @@ ${artwork}<script type="module" nonce="${nonce}">${inline(code)}</script></body>
     return this.overview();
   }
 
+  /** What the Bots of the rendered office wear. */
+  async #looksRoute({ request, response, userId, part, looks, agentId }) {
+    this.#opened(userId, 'office');
+    const { method } = request;
+    if (part && method === 'GET') {
+      const bytes = await this.looks.part(part);
+      response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': bytes.length, 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'same-origin' });
+      response.end(bytes);
+      return true;
+    }
+    if (looks && !agentId && method === 'GET') return sendJson(response, 200, { looks: await this.looks.list(userId) });
+    if (agentId && method === 'GET') return sendJson(response, 200, await this.looks.get(userId, agentId));
+    if (agentId && method === 'PUT') return sendJson(response, 200, await this.looks.save(userId, agentId, await jsonBody(request, LOOK_LIMIT)));
+    if (agentId && method === 'DELETE') { await this.looks.remove(userId, agentId); return sendJson(response, 200, {}); }
+    throw new HttpError(405, 'Method not allowed');
+  }
+
   /** Device routes; false when the path is not one of them. */
   async handleDevice({ request, response, path, userId }) {
+    const office = /^\/local\/features\/office\/(?:parts\/([a-z0-9_]{1,60})|(looks)(?:\/([A-Za-z0-9_-]{1,100}))?)$/.exec(path);
+    if (office) return this.#looksRoute({ request, response, userId, part: office[1], looks: office[2], agentId: office[3] });
     const match = /^\/local\/features(?:\/([a-z][a-z0-9-]{0,40})(\/frame)?)?$/.exec(path);
     if (!match) return false;
     const [, id, frame] = match;

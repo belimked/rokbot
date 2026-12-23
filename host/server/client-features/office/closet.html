@@ -1,0 +1,40 @@
+<style>
+*{box-sizing:border-box;margin:0}
+body{height:100vh;overflow:hidden;background:#fff;color:#201a16;font:14px/1.5 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;display:grid;grid-template-columns:minmax(260px,36%) 1fr}
+button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
+button:focus-visible{outline:3px solid #2f5fc4;outline-offset:1px}
+#left{min-height:0;display:flex;flex-direction:column;gap:12px;padding:16px 20px 20px;transition:background .3s}
+#large{flex:1;min-height:0;width:100%;object-fit:contain}
+.moves{flex:none;display:flex;gap:8px}
+.moves div{flex:1;padding-bottom:6px;border-radius:12px;background:#fffa;text-align:center;font-size:13px}
+.moves canvas{display:block;width:84px;height:84px;margin:auto}
+.done{flex:none;display:flex;gap:10px}
+.done button{flex:1;padding:11px;border:2px solid #201a16;border-radius:12px;background:#fff;font-weight:700}
+#ok{background:#201a16;color:#fff}
+#ok:disabled{opacity:.5;cursor:default}
+#right{min-width:0;min-height:0;overflow:auto;padding:16px 24px 24px}
+h2{margin-bottom:8px;font-size:15px}
+#sets{display:grid;grid-template-columns:repeat(8,1fr);gap:8px;margin-bottom:16px}
+.option{overflow:hidden;padding-bottom:6px;border:3px solid transparent;border-radius:12px;background:#f6f1e7;text-align:center;font-size:13px}
+.option img{display:block;width:100%}
+.option:hover{background:#efe6d4}
+.option[aria-pressed="true"]{border-color:#e6a23c}
+.option.off{opacity:.38}
+#tabs{display:flex;flex-wrap:wrap;gap:2px;margin-bottom:12px;border-bottom:2px solid #eee7da}
+.tab{padding:7px 13px;color:#6f6458}
+.tab[aria-pressed="true"]{color:#201a16;font-weight:700;box-shadow:0 3px 0 #e6a23c}
+#options{display:grid;grid-template-columns:repeat(6,1fr);gap:8px}
+#options[hidden]{display:none}
+.none{display:grid;place-items:center;min-height:96px}
+#colors{display:flex;flex-wrap:wrap;align-items:center;gap:11px;margin-top:14px;font-weight:700}
+.dot{width:32px;height:32px;border:3px solid #fff;border-radius:50%;box-shadow:0 0 0 1px #cfc3af}
+.dot[aria-pressed="true"]{box-shadow:0 0 0 4px #e6a23c}
+#note{min-height:22px;margin-top:10px}
+#note[data-bad="1"]{color:#a0441f}
+@media(max-width:820px){#sets,#options{grid-template-columns:repeat(4,1fr)}}
+@media(max-height:560px){.moves{display:none}}
+</style>
+<section id="left"><canvas id="large" width="700" height="856" role="img" aria-label="当前形象"></canvas>
+<div class="moves"><div><canvas id="walk" width="200" height="200"></canvas>走路</div><div><canvas id="type" width="200" height="200"></canvas>打字</div><div><canvas id="sleep" width="200" height="200"></canvas>睡觉</div></div>
+<div class="done"><button type="button" id="random">随机换一套</button><button type="button" id="ok" disabled>就用这个样子</button></div></section>
+<section id="right"><h2>先选一套</h2><div id="sets"></div><div id="tabs"></div><div id="options"></div><div id="colors"></div><div id="note" role="status"></div></section>
