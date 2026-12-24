@@ -21,8 +21,10 @@ async function until(what, test, limit = 30_000) {
 }
 
 let host;
+const asked = [];
 function startHost() {
   host = createServer((request, response) => {
+    asked.push(request.url);
     if (request.url === "/healthz") return response.setHeader("Content-Type", "application/json").end('{"ok":true,"engine":true,"version":"test"}');
     if (request.url === "/report.txt") return response.setHeader("Content-Disposition", "attachment; filename=report.txt").end("report");
     response.setHeader("Content-Type", "text/html; charset=utf-8").setHeader("Content-Security-Policy", "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost");
@@ -55,6 +57,7 @@ async function page() {
 // The policy, not the environment variable: WebView2 ignores that one for administrators.
 execFileSync("reg", ["add", "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments", "/v", "pi-robot.exe", "/t", "REG_SZ", "/d", `--remote-debugging-port=${DEBUG}`, "/f"]);
 const powershell = (command) => execFileSync("powershell", ["-NoProfile", "-Command", command], { encoding: "utf8" });
+const notices = () => powershell('[Console]::OutputEncoding=[Text.Encoding]::UTF8; [void][Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]; [Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory("app.pirobot.desktop") | ForEach-Object { $_.Content.InnerText }');
 const launch = (...args) => spawn(exe, args, { detached: true, stdio: "ignore" }).unref();
 const count = () => execFileSync("tasklist", ["/fi", "imagename eq pi-robot.exe", "/nh"], { encoding: "utf8" }).split("pi-robot.exe").length - 1;
 const kill = async () => { execFileSync("taskkill", ["/f", "/t", "/im", "pi-robot.exe"]); await until("the end", () => count() === 0); };
@@ -95,6 +98,8 @@ await step("the Host's page may show notices and nothing else", async () => {
   check(await call("notify", { title: "图纸助手", body: "报价单做好了", bot: "b_1" }) === "done", `notice: ${await call("notify", { title: "x", body: "x", bot: "b_1" })}`);
   await sleep(1500);
   desktop("3-notice");
+  // The machine may keep quiet; Windows' own list tells whether the notice arrived.
+  check(notices().includes("报价单做好了"), `Windows has: ${notices()}`);
   for (const [command, args] of [["connect", { address: "http://127.0.0.1:1" }], ["start", {}], ["plugin:opener|open_url", { url: "https://example.com" }], ["plugin:autostart|enable", {}], ["plugin:window|close", { label: "main" }]]) {
     const answer = await call(command, args);
     check(answer.startsWith("refused"), `${command} was allowed`);
@@ -105,7 +110,11 @@ await step("the Host's page may show notices and nothing else", async () => {
 await step("files are saved, the page stays", async () => {
   const window = await page();
   await window.run('document.getElementById("file").click()');
-  await until("the download", () => existsSync(join(process.env.USERPROFILE, "Downloads", "report.txt")));
+  const downloads = join(process.env.USERPROFILE, "Downloads");
+  await until("the download", () => existsSync(join(downloads, "report.txt"))).catch((error) => {
+    throw new Error(`${error.message}; asked for ${asked.join(" ")}; downloads: ${existsSync(downloads) ? readdirSync(downloads).join(" ") : "no folder"}; at ${powershell("(New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path").trim()}`);
+  });
+  await until("its notice", () => notices().includes("report.txt"));
   check(await window.run("document.title") === "stand-in", "the page was left");
   window.close();
 });

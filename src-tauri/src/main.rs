@@ -2,7 +2,7 @@
 // stay in the tray, show notices with the window closed, start with Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::{collections::HashSet, fs, sync::Mutex, time::Duration};
+use std::{collections::HashSet, fs, path::PathBuf, sync::Mutex, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -10,7 +10,7 @@ use tauri::{
     ipc::CapabilityBuilder,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    webview::NewWindowResponse,
+    webview::{DownloadEvent, NewWindowResponse},
 };
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
@@ -87,7 +87,9 @@ fn ask(host: &Url) -> Result<(), String> {
         ureq::Error::StatusCode(502..=504) => "Host 没有运行".into(),
         ureq::Error::StatusCode(_) => "这个地址不是 pi-robot".into(),
         ureq::Error::Timeout(_) => "没有回应".into(),
-        other => format!("连不上（{other}）"),
+        ureq::Error::HostNotFound => "找不到这个网址".into(),
+        other if other.to_string().to_lowercase().contains("cert") => "证书有问题，不安全".into(),
+        _ => "连不上，请检查网址和网络".to_string(),
     })?;
     let body: serde_json::Value = answer.body_mut().read_json().map_err(|_| "这个地址不是 pi-robot".to_string())?;
     if body.get("engine").is_none() || body.get("version").is_none() {
@@ -104,14 +106,15 @@ fn start(state: tauri::State<State>) -> Option<Url> {
 #[tauri::command]
 async fn connect(app: AppHandle, address: String) -> Result<(), String> {
     let found = tauri::async_runtime::spawn_blocking(move || {
-        let mut problem = "这不是一个网址".to_string();
+        let mut problem = None;
         for host in candidates(&address) {
             match ask(&host) {
                 Ok(()) => return Ok(host),
-                Err(error) => problem = format!("{}：{error}", host.as_str().trim_end_matches('/')),
+                // The likelier address is tried first, so its problem is the one to tell.
+                Err(error) => problem = problem.or(Some(error)),
             }
         }
-        Err(problem)
+        Err(problem.unwrap_or("这不是一个网址".into()))
     });
     let host = found.await.map_err(|error| error.to_string())??;
     let origin = host.origin().ascii_serialization();
@@ -142,16 +145,24 @@ fn open_outside(app: &AppHandle, url: &Url) {
 
 // --- notices
 
+/// What a click on a notice does, after showing the window or instead of it.
+#[cfg_attr(not(windows), allow(dead_code))]
+enum Click {
+    Show,
+    Bot(String),
+    Folder(PathBuf),
+}
+
 #[tauri::command]
 fn notify(app: AppHandle, title: String, body: String, bot: String) -> Result<(), String> {
     if let Some(window) = main_window(&app) {
         let _ = window.request_user_attention(Some(UserAttentionType::Informational));
     }
-    toast(&app, &title, &body, Some(bot))
+    toast(&app, &title, &body, Click::Bot(bot))
 }
 
 #[cfg(windows)]
-fn toast(app: &AppHandle, title: &str, body: &str, bot: Option<String>) -> Result<(), String> {
+fn toast(app: &AppHandle, title: &str, body: &str, click: Click) -> Result<(), String> {
     use tauri_winrt_notification::Toast;
     let handle = app.clone();
     // The installer registers this id with the entry in the start menu.
@@ -159,8 +170,12 @@ fn toast(app: &AppHandle, title: &str, body: &str, bot: Option<String>) -> Resul
         .title(title)
         .text1(body)
         .on_activated(move |_| {
+            if let Click::Folder(file) = &click {
+                let _ = handle.opener().reveal_item_in_dir(file);
+                return Ok(());
+            }
             show(&handle);
-            if let (Some(window), Some(bot)) = (main_window(&handle), &bot) {
+            if let (Some(window), Click::Bot(bot)) = (main_window(&handle), &click) {
                 let _ = window.eval(format!("dispatchEvent(new CustomEvent('pi-robot-open', {{ detail: {} }}))", serde_json::json!(bot)));
             }
             Ok(())
@@ -170,7 +185,7 @@ fn toast(app: &AppHandle, title: &str, body: &str, bot: Option<String>) -> Resul
 }
 
 #[cfg(not(windows))]
-fn toast(_: &AppHandle, _: &str, _: &str, _: Option<String>) -> Result<(), String> {
+fn toast(_: &AppHandle, _: &str, _: &str, _: Click) -> Result<(), String> {
     Err("only on Windows".into())
 }
 
@@ -210,6 +225,20 @@ fn build(app: &mut tauri::App) -> Result<(), Failure> {
                 let _ = window.navigate(url); // a file: the page stays, the download starts
             }
             NewWindowResponse::Deny
+        })
+        .on_download(|webview, event| {
+            // The folder and a free name are WebView2's choice already: the user's downloads.
+            if let DownloadEvent::Finished { path, success, .. } = event {
+                let app = webview.app_handle();
+                let _ = match path.filter(|_| success) {
+                    Some(file) => {
+                        let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        toast(app, "已保存到“下载”", &name, Click::Folder(file))
+                    }
+                    None => toast(app, "下载没有完成", "请再试一次", Click::Show),
+                };
+            }
+            true
         })
         .build()?;
 
@@ -265,7 +294,7 @@ fn main() {
                 let _ = window.hide();
                 let app = window.app_handle();
                 if !app.state::<State>().settings.lock().unwrap().told_about_tray {
-                    let _ = toast(app, "pi-robot 还在运行", "有回复时会通知你。要退出，请右键点任务栏右下角的图标", None);
+                    let _ = toast(app, "pi-robot 还在运行", "有回复时会通知你。要退出，请右键点任务栏右下角的图标", Click::Show);
                     let _ = change(app, |settings| settings.told_about_tray = true);
                 }
             }
