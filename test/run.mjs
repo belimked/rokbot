@@ -52,15 +52,18 @@ async function page() {
   };
 }
 
-const environment = { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG}` };
-const launch = (...args) => spawn(exe, args, { env: environment, detached: true, stdio: "ignore" }).unref();
+// The policy, not the environment variable: WebView2 ignores that one for administrators.
+execFileSync("reg", ["add", "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments", "/v", "pi-robot.exe", "/t", "REG_SZ", "/d", `--remote-debugging-port=${DEBUG}`, "/f"]);
+const powershell = (command) => execFileSync("powershell", ["-NoProfile", "-Command", command], { encoding: "utf8" });
+const launch = (...args) => spawn(exe, args, { detached: true, stdio: "ignore" }).unref();
 const count = () => execFileSync("tasklist", ["/fi", "imagename eq pi-robot.exe", "/nh"], { encoding: "utf8" }).split("pi-robot.exe").length - 1;
 const kill = async () => { execFileSync("taskkill", ["/f", "/t", "/im", "pi-robot.exe"]); await until("the end", () => count() === 0); };
 const desktop = (name) => execFileSync("powershell", ["-NoProfile", "-Command", `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $s=[Windows.Forms.Screen]::PrimaryScreen.Bounds; $b=New-Object Drawing.Bitmap $s.Width,$s.Height; [Drawing.Graphics]::FromImage($b).CopyFromScreen(0,0,0,0,$b.Size); $b.Save("$PWD\\shots\\${name}.png")`]);
 const fill = (address) => `{ const i = document.getElementById("address"); i.value = ${JSON.stringify(address)}; document.querySelector("form").requestSubmit(); }`;
 
 async function step(name, run) {
-  try { await run(); console.log(`ok    ${name}`); } catch (error) { try { desktop("failed"); } catch { /* the reason matters more */ } console.log(`FAIL  ${name}: ${error.message}`); process.exit(1); }
+  try { await run(); console.log(`ok    ${name}`); } catch (error) {
+    try { desktop("failed"); console.log(powershell("Get-CimInstance Win32_Process -Filter \"name='msedgewebview2.exe'\" | Select-Object -First 1 -ExpandProperty CommandLine")); } catch { /* the reason matters more */ } console.log(`FAIL  ${name}: ${error.message}`); process.exit(1); }
 }
 
 await step("installs without questions", async () => {
@@ -68,6 +71,7 @@ await step("installs without questions", async () => {
   execFileSync(join(bundle, setup), ["/S"]);
   await until("the program", () => existsSync(exe));
   rmSync(settings, { force: true });
+  powershell(`Add-Type -AssemblyName System.Drawing; [Drawing.Icon]::ExtractAssociatedIcon("${exe}").ToBitmap().Save("$PWD\\shots\\0-icon.png")`);
 });
 
 await startHost();
