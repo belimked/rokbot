@@ -111,7 +111,11 @@ await step("files are saved, the page stays", async () => {
   const window = await page();
   await window.run('document.getElementById("file").click()');
   const downloads = join(process.env.USERPROFILE, "Downloads");
-  await until("the download", () => existsSync(join(downloads, "report.txt"))).catch((error) => {
+  await until("the download", () => existsSync(join(downloads, "report.txt"))).catch(async (error) => {
+    const before = asked.length;
+    await window.run('location.href = "/report.txt"');
+    await sleep(3000);
+    console.log(`opened directly: asked for ${asked.slice(before).join(" ")}`);
     throw new Error(`${error.message}; asked for ${asked.join(" ")}; downloads: ${existsSync(downloads) ? readdirSync(downloads).join(" ") : "no folder"}; at ${powershell("(New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path").trim()}`);
   });
   await until("its notice", () => notices().includes("report.txt"));

@@ -222,7 +222,12 @@ fn build(app: &mut tauri::App) -> Result<(), Failure> {
             } else if url.query().is_none() && [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|kind| url.path().to_lowercase().ends_with(kind)) {
                 return NewWindowResponse::Allow; // a picture, in a window of its own
             } else if let Some(window) = main_window(&opening) {
-                let _ = window.navigate(url); // a file: the page stays, the download starts
+                // A file: the page stays, the download starts. Not from in here: WebView2 drops a
+                // navigation that begins while it waits for this answer.
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(100));
+                    let _ = window.navigate(url);
+                });
             }
             NewWindowResponse::Deny
         })
