@@ -1,0 +1,11 @@
+{
+  "identifier": "local",
+  "description": "The page built into the client, where the Host is chosen. What the Host's own page may do is granted in main.rs.",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "allow-start",
+    "allow-connect"
+  ]
+}

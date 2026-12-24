@@ -1,0 +1,22 @@
+:root {
+  color-scheme: light dark;
+  --page: #fafaf9; --card: #ffffff; --line: rgb(23 23 23 / 0.1); --text: #171716; --second: #525250; --muted: #6e6e6b; --accent: #41682f; --on-accent: #ffffff; --bad: #b3261e;
+  font: 14px/20px "Segoe UI", "Microsoft YaHei UI", sans-serif; color: var(--text); background: var(--page);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --page: #161615; --card: #1c1c1b; --line: rgb(237 237 235 / 0.1); --text: #ededeb; --second: #a8a8a4; --muted: #8b8b87; --accent: #a5c48b; --on-accent: #16200f; --bad: #f0837b; }
+}
+* { box-sizing: border-box; }
+body, h1, p { margin: 0; }
+main { display: flex; flex-direction: column; justify-content: center; gap: 12px; width: min(400px, 100%); min-height: 100vh; margin: 0 auto; padding: 32px 24px 12vh; }
+img { image-rendering: pixelated; margin-bottom: 12px; }
+h1 { font-size: 24px; line-height: 32px; font-weight: 500; }
+#status { color: var(--second); }
+form { display: grid; gap: 12px; margin-top: 20px; }
+label { display: grid; gap: 8px; font-weight: 500; }
+input { height: 40px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--card); color: inherit; box-shadow: inset 0 0 0 1px var(--line); font: inherit; font-weight: 400; }
+input::placeholder { color: var(--muted); }
+#error { min-height: 20px; color: var(--bad); overflow-wrap: anywhere; }
+button { height: 36px; border: 0; border-radius: 8px; background: var(--accent); color: var(--on-accent); font: inherit; font-weight: 500; cursor: pointer; }
+button:disabled { opacity: 0.45; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

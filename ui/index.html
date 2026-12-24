@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>pi-robot</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main>
+      <img src="icon.svg" alt="" width="64" height="64" />
+      <h1>连接你的 Host</h1>
+      <p id="status" role="status">填 pi-robot 的网址，和在浏览器里打开的一样</p>
+      <form>
+        <label>网址<input id="address" autocomplete="off" spellcheck="false" placeholder="例如 https://bots.example.com 或 192.168.1.5:18100" /></label>
+        <p id="error" role="alert"></p>
+        <button>连接</button>
+      </form>
+    </main>
+    <script src="main.js"></script>
+  </body>
+</html>

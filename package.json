@@ -1,0 +1,11 @@
+{
+  "name": "pi-robot-desktop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}
