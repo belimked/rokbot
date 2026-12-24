@@ -222,12 +222,7 @@ fn build(app: &mut tauri::App) -> Result<(), Failure> {
             } else if url.query().is_none() && [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|kind| url.path().to_lowercase().ends_with(kind)) {
                 return NewWindowResponse::Allow; // a picture, in a window of its own
             } else if let Some(window) = main_window(&opening) {
-                // A file: the page stays, the download starts. Not from in here: WebView2 drops a
-                // navigation that begins while it waits for this answer.
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(100));
-                    let _ = window.navigate(url);
-                });
+                let _ = window.navigate(url); // a file: the page stays, the download starts
             }
             NewWindowResponse::Deny
         })
@@ -288,7 +283,8 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(tauri_plugin_autostart::Builder::new().arg("--hidden").build())
-        .plugin(tauri_plugin_opener::init())
+        // Its own script would catch every link to a new window before on_new_window sees it.
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_window_state::Builder::default().with_state_flags(StateFlags::all() - StateFlags::VISIBLE).build())
         .manage(State::default())
         .invoke_handler(tauri::generate_handler![start, connect, notify])
