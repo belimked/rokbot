@@ -278,8 +278,9 @@ await step("choices can be taken back, and the whole of it", async () => {
   const window = await page("computer");
   await until("the Bot", () => window.run('document.getElementById("bots").innerText.includes("图纸助手")'));
   check(await window.run('document.querySelector("#bots select").value') === "run", "the choice is not shown");
-  const record = await window.run('document.getElementById("log").textContent');
-  check(["超过时间", "出错了", "已经停止"].every((word) => record.includes(word)), `the record: ${record}`);
+  // The window looks once a second.
+  let record = "";
+  await until("the record", async () => { record = await window.run('document.getElementById("log").textContent'); return ["超过时间", "出错了", "已经停止"].every((word) => record.includes(word)); }, 10_000).catch(() => { throw new Error(`the record: ${record}`); });
   await window.shot("9-settings");
   await window.run('{ const s = document.querySelector("#bots select"); s.value = "never"; s.dispatchEvent(new Event("change")); }');
   await until("the change", () => JSON.parse(readFileSync(stored, "utf8")).bots.b_1.blocked);
