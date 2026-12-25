@@ -34,6 +34,10 @@ struct State {
     granted: Mutex<HashSet<String>>,
 }
 
+/// The same for every window: WebView2 refuses one with other arguments. The first ones are what Tauri
+/// sets by itself. The others keep the page working while the window is closed, or notices would come late.
+const BROWSER: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows";
+
 type Failure = Box<dyn std::error::Error>;
 
 fn load(app: &AppHandle) -> Settings {
@@ -212,11 +216,7 @@ fn build(app: &mut tauri::App) -> Result<(), Failure> {
         // Files dropped on the window go to the page.
         .disable_drag_drop_handler()
         .zoom_hotkeys_enabled(true)
-        // The first ones are what Tauri sets by itself. The others keep the page working while the
-        // window is closed, or notices would come late.
-        .additional_browser_args(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows",
-        )
+        .additional_browser_args(BROWSER)
         .on_navigation(move |url| {
             let stays = is_own(url) || is_host(&navigating, url);
             if !stays {

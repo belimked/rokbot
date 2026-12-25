@@ -283,6 +283,7 @@ fn show_question(app: &AppHandle) {
         .always_on_top(true)
         // What the user is typing elsewhere must not answer it.
         .focused(false)
+        .additional_browser_args(crate::BROWSER)
         .build();
     if built.is_err() && app.get_webview_window("confirm").is_none() {
         // Nobody can answer what cannot be shown.
@@ -582,12 +583,16 @@ pub fn open_settings(app: &AppHandle) {
             let _ = window.set_focus();
             return;
         }
-        let _ = WebviewWindowBuilder::new(&app, "computer", WebviewUrl::App("computer.html".into()))
+        let built = WebviewWindowBuilder::new(&app, "computer", WebviewUrl::App("computer.html".into()))
             .title("让 Bot 使用这台电脑")
             .inner_size(620.0, 720.0)
             .min_inner_size(420.0, 480.0)
             .center()
+            .additional_browser_args(crate::BROWSER)
             .build();
+        if let Err(error) = built {
+            let _ = toast(&app, "设置没能打开", &error.to_string(), Click::Show);
+        }
     });
 }
 
