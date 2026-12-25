@@ -243,6 +243,21 @@ await step("shows a script before it runs it", async () => {
   check(failed.result.code !== 0 && !failed.result.output.includes("after"), JSON.stringify(failed));
   const late = await order("run", { script: "Start-Sleep 60", timeout: 2 }).answer();
   check(late.result.timeout === true, JSON.stringify(late));
+  // A program that Windows starts for the script outlives it. Stand-ins: cmd under other names.
+  const stand = (name) => `Copy-Item $env:ComSpec "$env:TEMP\\${name}" -Force; $null = Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{ CommandLine = "$env:TEMP\\${name} /c ping -n 200 127.0.0.1 & rem -Embedding" }`;
+  const runs = (name) => execFileSync("tasklist", ["/fi", `imagename eq ${name}`, "/nh"], { encoding: "utf8" }).includes(name);
+  powershell(stand("EXCEL.EXE"));
+  await until("the user's", () => runs("EXCEL.EXE"));
+  const left = await order("run", { script: `${stand("WINWORD.EXE")}\nStart-Sleep 60`, timeout: 12 }).answer();
+  check(left.result.timeout && left.result.closed.join() === "WINWORD.EXE", JSON.stringify(left));
+  check(!runs("WINWORD.EXE") && runs("EXCEL.EXE"), "closed the wrong one");
+  const kept = await order("run", { script: stand("WINWORD.EXE") }).answer();
+  check(kept.result.code === 0 && kept.result.closed.length === 0 && runs("WINWORD.EXE"), `closed after it went well: ${JSON.stringify(kept)}`);
+  for (const name of ["EXCEL.EXE", "WINWORD.EXE"]) execFileSync("taskkill", ["/f", "/t", "/im", name]);
+  // Two at once take turns.
+  const [one, two] = ["a", "b"].map((name) => order("run", { script: `"${name} $([DateTimeOffset]::Now.ToUnixTimeMilliseconds())"; Start-Sleep 2; "$([DateTimeOffset]::Now.ToUnixTimeMilliseconds())"` }));
+  const times = (await Promise.all([one.answer(), two.answer()])).map((ran) => ran.result.output.match(/\d{13}/g).map(Number)).sort((x, y) => x[0] - y[0]);
+  check(times[1][0] >= times[0][1], `at the same time: ${JSON.stringify(times)}`);
   // Allowed for good, another task runs at once; but not what deletes.
   const more = order("run", { script: "'first'" }, { ...bot, scope: "j_20" });
   await asking(window, "first");

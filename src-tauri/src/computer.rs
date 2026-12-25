@@ -75,6 +75,9 @@ pub struct Computer {
     config: Mutex<Config>,
     tasks: Mutex<Tasks>,
     questions: Mutex<VecDeque<(Question, mpsc::Sender<Choice>)>>,
+    /// Held while a script runs. One at a time: they share the programs they drive, and what one leaves
+    /// behind could not be told from what another is using.
+    running: Mutex<()>,
     /// Orders being carried out; true: nobody wants it any more.
     going: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// Goes up whenever following the Host has to start anew or end.
@@ -464,6 +467,18 @@ fn act(app: &AppHandle, order: &Order, ended: &AtomicBool) -> Result<Value, Stri
             };
             permit(app, order, if risky(script).is_some() { Kind::Risky } else { Kind::Run }, "执行这段脚本", script.into())?;
             let seconds = order.args.get("timeout").and_then(Value::as_u64).unwrap_or(120).clamp(1, 1800);
+            let state = state(app);
+            let _alone = loop {
+                match state.running.try_lock() {
+                    Ok(alone) => break alone,
+                    Err(std::sync::TryLockError::Poisoned(broken)) => break broken.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) => {}
+                }
+                if ended.load(Ordering::SeqCst) {
+                    return Err("已经停止".into());
+                }
+                thread::sleep(Duration::from_millis(200));
+            };
             run(&order.id, script, &plain(&folder), Duration::from_secs(seconds), ended)
         }
         _ => Err("客户端不认识这个操作，可能要更新客户端".into()),
@@ -488,11 +503,47 @@ fn quiet(program: &str) -> Command {
     command
 }
 
+/// Closes the programs a script that failed or was stopped left running unseen. They are started by Windows
+/// and not by the script, so ending it does not end them, and the next script would get hold of a program
+/// that is stuck. Only those started since then, for automation, and without a window: never the user's.
+fn close_leftovers(since: SystemTime) -> Vec<String> {
+    let since = since.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+    let script = format!(
+        "$ErrorActionPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [Text.Encoding]::UTF8
+$since = [DateTimeOffset]::FromUnixTimeMilliseconds({since}).LocalDateTime
+$known = 'WINWORD.EXE','EXCEL.EXE','POWERPNT.EXE','VISIO.EXE','acad.exe','SLDWORKS.exe','ZWCAD.exe','gcad.exe','wps.exe','et.exe','wpp.exe'
+Get-CimInstance Win32_Process | Where-Object {{ $known -contains $_.Name -and $_.CreationDate -ge $since -and $_.CommandLine -match '[-/](Embedding|Automation)' }} | ForEach-Object {{
+  $one = Get-Process -Id $_.ProcessId
+  if ($one -and $one.MainWindowHandle -eq 0) {{ Stop-Process -Id $one.Id -Force; if ($?) {{ $_.Name }} }}
+}}"
+    );
+    let started = quiet("powershell.exe")
+        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut child) = started else { return Vec::new() };
+    let begun = Instant::now();
+    while matches!(child.try_wait(), Ok(None)) {
+        if begun.elapsed() > Duration::from_secs(30) {
+            let _ = child.kill();
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let mut names = String::new();
+    if let Some(mut output) = child.stdout.take() {
+        let _ = output.read_to_string(&mut names);
+    }
+    names.lines().map(|name| name.trim().to_string()).filter(|name| !name.is_empty()).collect()
+}
+
 fn run(id: &str, script: &str, folder: &Path, limit: Duration, ended: &AtomicBool) -> Result<Value, String> {
     let file = std::env::temp_dir().join(format!("pi-robot-{id}.ps1"));
     // With the mark at the start PowerShell takes it for UTF-8. An error ends the script, not only a line of it.
     let whole = format!("\u{feff}[Console]::OutputEncoding = [Text.Encoding]::UTF8; $ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'\r\n{script}\r\n");
     fs::File::create_new(&file).and_then(|mut made| made.write_all(whole.as_bytes())).map_err(|error| format!("脚本没能执行：{error}"))?;
+    let since = SystemTime::now();
     let started = quiet("powershell.exe")
         .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&file)
@@ -556,11 +607,13 @@ fn run(id: &str, script: &str, folder: &Path, limit: Duration, ended: &AtomicBoo
         let _ = all_read.recv_timeout(Duration::from_secs(2));
     }
     let _ = fs::remove_file(&file);
-    if !late && ended.load(Ordering::SeqCst) {
+    let stopped = !late && ended.load(Ordering::SeqCst);
+    let closed = if stopped || late || code != Some(0) { close_leftovers(since) } else { Vec::new() };
+    if stopped {
         return Err("已经停止".into());
     }
     let output = output.lock().unwrap();
-    Ok(json!({ "code": code, "output": String::from_utf8_lossy(&output.0), "cut": output.1, "timeout": late }))
+    Ok(json!({ "code": code, "output": String::from_utf8_lossy(&output.0), "cut": output.1, "timeout": late, "closed": closed }))
 }
 
 // --- the record
