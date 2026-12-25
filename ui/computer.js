@@ -24,9 +24,10 @@ function folder({ path, write }) {
 
 function bot([id, { name, blocked, always }]) {
   const looks = always.includes("use"), edits = always.includes("change");
-  const value = blocked ? "never" : edits ? "edit" : looks ? "look" : "ask";
-  return make("li", {}, make("span", {}, name || id), choose(`${name} 的权限`, value, [["ask", "每个任务都问"], ["look", "看文件不用问"], ["edit", "看和改文件都不用问"], ["never", "不能用这台电脑"]],
-    (next) => void attempt("computer_set_bot", { id, blocked: next === "never", look: next === "look" || next === "edit", edit: next === "edit" })));
+  const runs = always.includes("run");
+  const value = blocked ? "never" : runs ? (looks && edits ? "all" : "run") : edits ? "edit" : looks ? "look" : "ask";
+  return make("li", {}, make("span", {}, name || id), choose(`${name} 的权限`, value, [["ask", "每个任务都问"], ["look", "看文件不用问"], ["edit", "看和改文件都不用问"], ["run", "执行脚本不用问"], ["all", "文件和脚本都不用问"], ["never", "不能用这台电脑"]],
+    (next) => void attempt("computer_set_bot", { id, blocked: next === "never", look: ["look", "edit", "all"].includes(next), edit: ["edit", "all"].includes(next), run: ["run", "all"].includes(next) })));
 }
 
 const DID = { list: "列出", read: "查看", write: "写入", mkdir: "新建文件夹", move: "移动", delete: "删除", run: "执行" };

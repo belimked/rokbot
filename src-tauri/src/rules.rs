@@ -15,14 +15,49 @@ pub enum Kind {
     /// Make and change files there.
     Change,
     Delete,
+    /// Scripts, and those with something in them that is hard to undo.
     Run,
+    Risky,
 }
 
 impl Kind {
     /// What is hard to undo is never allowed for good.
     pub fn lasting(self) -> bool {
-        matches!(self, Kind::Use | Kind::Change)
+        matches!(self, Kind::Use | Kind::Change | Kind::Run)
     }
+}
+
+/// What in a script the user is asked about even if scripts are allowed for good. It knows the usual ways
+/// to write these, and is no guard against somebody who hides them.
+pub fn risky(script: &str) -> Option<&'static str> {
+    let text = script.to_lowercase().replace(['`', '^'], "");
+    let words: HashSet<&str> = text.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_')).collect();
+    let any = |list: &[&str]| list.iter().any(|word| words.contains(word));
+    let has = |list: &[&str]| list.iter().any(|part| text.contains(part));
+    if any(&["remove-item", "ri", "rm", "rmdir", "rd", "del", "erase", "clear-content", "clear-recyclebin"]) || has(&["]::delete", "deletefile", "deletefolder"]) {
+        return Some("删除或清空文件");
+    }
+    if any(&["format-volume", "clear-disk", "initialize-disk", "remove-partition", "diskpart", "bcdedit", "vssadmin", "cipher"]) {
+        return Some("改动磁盘");
+    }
+    if any(&["invoke-webrequest", "iwr", "invoke-restmethod", "irm", "curl", "wget", "start-bitstransfer", "bitsadmin", "certutil", "send-mailmessage", "ftp"])
+        || has(&["net.webclient", "net.http", "net.sockets", "msxml2.", "winhttp.", "outlook.application"])
+    {
+        return Some("联网、下载或发送");
+    }
+    if any(&["invoke-expression", "iex", "-encodedcommand", "-enc", "frombase64string", "mshta", "rundll32", "regsvr32"]) {
+        return Some("执行看不出内容的代码");
+    }
+    if any(&["set-itemproperty", "new-itemproperty", "remove-itemproperty", "reg", "regedit", "set-executionpolicy", "set-acl", "icacls", "takeown", "runas", "net", "new-localuser", "add-localgroupmember"])
+        || any(&["new-service", "set-service", "stop-service", "sc", "schtasks", "register-scheduledtask", "set-mppreference", "add-mppreference", "netsh", "msiexec", "winget"])
+        || has(&["registry]::setvalue", "\\startup"])
+    {
+        return Some("改动系统设置、服务或软件");
+    }
+    if any(&["stop-process", "spps", "kill", "taskkill", "stop-computer", "restart-computer", "shutdown", "logoff"]) {
+        return Some("结束程序或关机");
+    }
+    None
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -224,21 +259,38 @@ mod tests {
         let mut tasks = Tasks::default();
         let mut bots = BTreeMap::new();
         assert_eq!(tasks.verdict(&bots, "b", "t", Kind::Run), Verdict::Ask);
-        tasks.decide("b", "t", Kind::Run, Choice::Once);
+        tasks.decide("b", "t", Kind::Risky, Choice::Once);
+        assert_eq!(tasks.verdict(&bots, "b", "t", Kind::Risky), Verdict::Ask);
+        tasks.decide("b", "t", Kind::Risky, Choice::Always); // is not offered
+        assert_eq!(tasks.verdict(&bots, "b", "t", Kind::Risky), Verdict::Allowed);
+        assert_eq!(tasks.verdict(&bots, "b", "t2", Kind::Risky), Verdict::Ask);
+        assert_eq!(tasks.verdict(&bots, "c", "t", Kind::Risky), Verdict::Ask);
         assert_eq!(tasks.verdict(&bots, "b", "t", Kind::Run), Verdict::Ask);
-        tasks.decide("b", "t", Kind::Run, Choice::Always); // is not offered
-        assert_eq!(tasks.verdict(&bots, "b", "t", Kind::Run), Verdict::Allowed);
-        assert_eq!(tasks.verdict(&bots, "b", "t2", Kind::Run), Verdict::Ask);
-        assert_eq!(tasks.verdict(&bots, "c", "t", Kind::Run), Verdict::Ask);
         assert_eq!(tasks.verdict(&bots, "b", "t", Kind::Delete), Verdict::Ask);
         tasks.decide("b", "t", Kind::Delete, Choice::Deny);
         assert!(matches!(tasks.verdict(&bots, "b", "t", Kind::Delete), Verdict::Refused(_)));
         // Even if the file says so.
-        bots.insert("b".into(), Bot { always: vec![Kind::Change, Kind::Run], ..Bot::default() });
+        bots.insert("b".into(), Bot { always: vec![Kind::Change, Kind::Run, Kind::Risky], ..Bot::default() });
         assert_eq!(tasks.verdict(&bots, "b", "t3", Kind::Change), Verdict::Allowed);
-        assert_eq!(tasks.verdict(&bots, "b", "t3", Kind::Run), Verdict::Ask);
+        assert_eq!(tasks.verdict(&bots, "b", "t3", Kind::Run), Verdict::Allowed);
+        assert_eq!(tasks.verdict(&bots, "b", "t3", Kind::Risky), Verdict::Ask);
         bots.get_mut("b").unwrap().blocked = true;
         assert!(matches!(tasks.verdict(&bots, "b", "t", Kind::Run), Verdict::Refused(_)));
+    }
+
+    #[test]
+    fn scripts_to_ask_about() {
+        for script in ["Remove-Item D:\\a", "re`move-item x", "del a.txt", "[IO.File]::Delete('a')", "iwr https://x", "(New-Object Net.WebClient).DownloadString('x')", "IEX $x", "Stop-Process -Name acad", "Set-ItemProperty HKLM:\\x a 1", "reg add HKCU\\x", "Start-Process x -Verb RunAs", "shutdown /r"] {
+            assert!(risky(script).is_some(), "{script}");
+        }
+        for script in [
+            "$cad = New-Object -ComObject AutoCAD.Application; $cad.Visible = $false\n$doc = $cad.Documents.Add()\n$null = $doc.ModelSpace.AddCircle($p, 2.5)\n$line.Delete()\n$doc.SaveAs('D:\\bot\\a.dwg'); $doc.Close($false); $cad.Quit()\n[Runtime.InteropServices.Marshal]::ReleaseComObject($cad)",
+            "Get-ChildItem D:\\bot | Select-Object Name, Length",
+            "Get-ItemProperty HKLM:\\SOFTWARE\\x | Format-List",
+            "$x = New-Object -ComObject Excel.Application; $x.DisplayAlerts = $false; $b = $x.Workbooks.Open('D:\\a.xlsx', 0, $true)",
+        ] {
+            assert_eq!(risky(script), None, "{script}");
+        }
     }
 
     #[test]

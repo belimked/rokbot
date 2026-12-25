@@ -127,7 +127,7 @@ await step("the Host's page may show notices and nothing else", async () => {
   // The machine may keep quiet; Windows' own list tells whether the notice arrived.
   check(notices().includes("报价单做好了"), `Windows has: ${notices()}`);
   for (const [command, args] of [["connect", { address: "http://127.0.0.1:1" }], ["start", {}], ["plugin:opener|open_url", { url: "https://example.com" }], ["plugin:autostart|enable", {}], ["plugin:window|close", { label: "main" }],
-    ["computer_state", {}], ["computer_switch", { on: true }], ["computer_set_folder", { path: "C:\\", write: true }], ["computer_set_bot", { id: "b_1", blocked: false, look: true, edit: true }], ["question", {}], ["decide", { id: "o_1", choice: "always" }]]) {
+    ["computer_state", {}], ["computer_switch", { on: true }], ["computer_set_folder", { path: "C:\\", write: true }], ["computer_set_bot", { id: "b_1", blocked: false, look: true, edit: true, run: true }], ["question", {}], ["decide", { id: "o_1", choice: "always" }]]) {
     const answer = await call(command, args);
     check(answer.startsWith("refused"), `${command} was allowed`);
   }
@@ -243,6 +243,18 @@ await step("shows a script before it runs it", async () => {
   check(failed.result.code !== 0 && !failed.result.output.includes("after"), JSON.stringify(failed));
   const late = await order("run", { script: "Start-Sleep 60", timeout: 2 }).answer();
   check(late.result.timeout === true, JSON.stringify(late));
+  // Allowed for good, another task runs at once; but not what deletes.
+  const more = order("run", { script: "'first'" }, { ...bot, scope: "j_20" });
+  await asking(window, "first");
+  await press(window, "always");
+  check((await more.answer()).ok, "not run");
+  check((await order("run", { script: "'second'" }, { ...bot, scope: "j_21" }).answer()).result.output.includes("second"), "asked again");
+  const risk = order("run", { script: "Remove-Item nothing.txt" }, { ...bot, scope: "j_21" });
+  await asking(window, "删除或清空文件");
+  await window.shot("8-risk");
+  check(await window.run(`document.querySelector('[data-choice="always"]').hidden`), "can be allowed for good");
+  await press(window, "deny");
+  check(!(await risk.answer()).ok, "ran");
   // The Bot is stopped in the middle.
   const long = order("run", { script: "Start-Sleep 60; 'x' > stopped.txt", folder: work, timeout: 90 });
   await sleep(3000);
@@ -253,7 +265,7 @@ await step("shows a script before it runs it", async () => {
 
 await step("a question goes away when nobody waits for it", async () => {
   const window = await page("confirm");
-  const first = order("run", { script: "'never'" }, { ...bot, scope: "j_9" });
+  const first = order("run", { script: "Remove-Item never" }, { ...bot, scope: "j_9" });
   await asking(window, "never");
   give({ id: first.id, cancel: true });
   check(!(await first.answer()).ok, "ran");
@@ -265,8 +277,9 @@ await step("choices can be taken back, and the whole of it", async () => {
   launch("--computer");
   const window = await page("computer");
   await until("the Bot", () => window.run('document.getElementById("bots").innerText.includes("图纸助手")'));
-  check(await window.run('document.querySelector("#bots select").value') === "edit", "the choice is not shown");
-  check(await window.run('["超过时间", "出错了", "已经停止"].every((word) => document.getElementById("log").innerText.includes(word))'), "the record calls it done");
+  check(await window.run('document.querySelector("#bots select").value') === "run", "the choice is not shown");
+  const record = await window.run('document.getElementById("log").textContent');
+  check(["超过时间", "出错了", "已经停止"].every((word) => record.includes(word)), `the record: ${record}`);
   await window.shot("9-settings");
   await window.run('{ const s = document.querySelector("#bots select"); s.value = "never"; s.dispatchEvent(new Event("change")); }');
   await until("the change", () => JSON.parse(readFileSync(stored, "utf8")).bots.b_1.blocked);

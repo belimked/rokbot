@@ -15,6 +15,9 @@ async function look() {
   find("detail").textContent = next.detail;
   find("detail").scrollTop = 0;
   find("warning").hidden = !next.script;
+  find("warning").classList.toggle("bad", next.risk !== null);
+  find("warning").textContent = next.risk !== null ? `注意：这段脚本里有“${next.risk}”。这类脚本不能一直允许。`
+    : "脚本能做你这个 Windows 账号能做的任何事。选“以后都允许”后不再给你看；删除、联网、改系统设置这类仍然会问，但只认得出常见的写法。";
   document.querySelector('[data-choice="always"]').hidden = !next.lasting;
   // It can come up under a click that was meant for something else.
   for (const button of buttons) button.disabled = true;

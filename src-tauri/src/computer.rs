@@ -23,7 +23,7 @@ use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
 use crate::{
     Click,
-    rules::{Bot, Choice, Folder, Kind, Tasks, Verdict, acceptable, locate, plain},
+    rules::{Bot, Choice, Folder, Kind, Tasks, Verdict, acceptable, locate, plain, risky},
     toast,
 };
 
@@ -65,6 +65,8 @@ pub struct Question {
     title: &'static str,
     detail: String,
     script: bool,
+    /// What in the script to look at.
+    risk: Option<&'static str>,
     lasting: bool,
 }
 
@@ -155,10 +157,11 @@ fn follow(app: &AppHandle) {
         let bearer = format!("Bearer {}", config.token);
         let asking = agent(45);
         let mut pause = 1;
+        let mut first = "&first=1"; // answered at once, so that the user sees it is connected
         let current = |app: &AppHandle| crate::computer::state(app).round.load(Ordering::SeqCst) == round;
         while current(&app) {
             let answer = asking
-                .get(format!("{host}computer/next?session={session}"))
+                .get(format!("{host}computer/next?session={session}{first}"))
                 .header("Authorization", &bearer)
                 .call()
                 .and_then(|mut answer| answer.body_mut().with_config().limit(MAX_ORDER).read_json::<Order>());
@@ -169,6 +172,7 @@ fn follow(app: &AppHandle) {
             match answer {
                 Ok(order) => {
                     pause = 1;
+                    first = "";
                     here.connected.store(true, Ordering::SeqCst);
                     here.problem.lock().unwrap().clear();
                     if order.cancel {
@@ -189,6 +193,7 @@ fn follow(app: &AppHandle) {
                     return;
                 }
                 Err(_) => {
+                    first = "&first=1";
                     here.connected.store(false, Ordering::SeqCst);
                     *here.problem.lock().unwrap() = "连不上 Host，正在重试".into();
                     thread::sleep(Duration::from_secs(pause));
@@ -255,8 +260,9 @@ fn permit(app: &AppHandle, order: &Order, kind: Kind, title: &'static str, detai
             bot: order.bot_name.clone(),
             task: order.task.clone(),
             title,
+            risk: if kind == Kind::Risky { risky(&detail) } else { None },
             detail,
-            script: kind == Kind::Run,
+            script: matches!(kind, Kind::Run | Kind::Risky),
             lasting: kind.lasting(),
         };
         state.questions.lock().unwrap().push_back((question, send));
@@ -456,7 +462,7 @@ fn act(app: &AppHandle, order: &Order, ended: &AtomicBool) -> Result<Value, Stri
                 Some(_) => at("folder", false)?,
                 None => folders.iter().find_map(|folder| fs::canonicalize(&folder.path).ok()).unwrap_or_else(std::env::temp_dir),
             };
-            permit(app, order, Kind::Run, "执行这段脚本", script.into())?;
+            permit(app, order, if risky(script).is_some() { Kind::Risky } else { Kind::Run }, "执行这段脚本", script.into())?;
             let seconds = order.args.get("timeout").and_then(Value::as_u64).unwrap_or(120).clamp(1, 1800);
             run(&order.id, script, &plain(&folder), Duration::from_secs(seconds), ended)
         }
@@ -706,11 +712,11 @@ pub async fn computer_remove_folder(app: AppHandle, path: PathBuf) -> Result<(),
 
 /// What was allowed or refused for a task counts no more: this is the newer decision.
 #[tauri::command]
-pub async fn computer_set_bot(app: AppHandle, id: String, blocked: bool, look: bool, edit: bool) -> Result<(), String> {
+pub async fn computer_set_bot(app: AppHandle, id: String, blocked: bool, look: bool, edit: bool, run: bool) -> Result<(), String> {
     change(&app, |config| {
         let bot = config.bots.entry(id.clone()).or_default();
         bot.blocked = blocked;
-        bot.always = [(look, Kind::Use), (edit, Kind::Change)].into_iter().filter(|(on, _)| *on && !blocked).map(|(_, kind)| kind).collect();
+        bot.always = [(look, Kind::Use), (edit, Kind::Change), (run, Kind::Run)].into_iter().filter(|(on, _)| *on && !blocked).map(|(_, kind)| kind).collect();
     })?;
     state(&app).tasks.lock().unwrap().forget_bot(&id);
     Ok(())
