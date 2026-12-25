@@ -214,7 +214,12 @@ fn carry_out(app: &AppHandle, host: &Url, bearer: &str, order: Order) {
     let result = act(app, &order, &ended);
     state.going.lock().unwrap().remove(&order.id);
     if order.op != "info" {
-        let outcome = result.as_ref().err().cloned().unwrap_or_else(|| "做了".into());
+        let outcome = match &result {
+            Err(error) => error.clone(),
+            Ok(done) if done.get("timeout") == Some(&Value::Bool(true)) => "超过时间，停掉了".into(),
+            Ok(done) if done.get("code").is_some_and(|code| code != &json!(0)) => "执行了，但出错了".into(),
+            Ok(_) => "做了".into(),
+        };
         note(app, &order, &outcome);
     }
     let body = match result {

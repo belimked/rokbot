@@ -266,6 +266,7 @@ await step("choices can be taken back, and the whole of it", async () => {
   const window = await page("computer");
   await until("the Bot", () => window.run('document.getElementById("bots").innerText.includes("图纸助手")'));
   check(await window.run('document.querySelector("#bots select").value') === "edit", "the choice is not shown");
+  check(await window.run('["超过时间", "出错了", "已经停止"].every((word) => document.getElementById("log").innerText.includes(word))'), "the record calls it done");
   await window.shot("9-settings");
   await window.run('{ const s = document.querySelector("#bots select"); s.value = "never"; s.dispatchEvent(new Event("change")); }');
   await until("the change", () => JSON.parse(readFileSync(stored, "utf8")).bots.b_1.blocked);
