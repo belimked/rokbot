@@ -3,6 +3,7 @@ name: Windows client
 on:
   push:
     branches: [pi-robot-desktop]
+  workflow_dispatch:
 
 permissions:
   contents: read
