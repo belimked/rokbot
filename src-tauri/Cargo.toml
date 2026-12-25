@@ -1,6 +1,6 @@
 [package]
 name = "pi-robot-desktop"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 
@@ -8,6 +8,7 @@ publish = false
 tauri-build = "2.8"
 
 [dependencies]
+base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2.13", features = ["tray-icon", "image-ico"] }
@@ -18,7 +19,9 @@ tauri-plugin-window-state = "2.5"
 ureq = { version = "3.6", default-features = false, features = ["native-tls", "json"] }
 
 [target.'cfg(windows)'.dependencies]
+rfd = { version = "0.15", default-features = false }
 tauri-winrt-notification = "0.9"
+trash = "5"
 
 [profile.release]
 codegen-units = 1

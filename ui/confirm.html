@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>pi-robot 要你确认</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="computer.css" />
+  </head>
+  <body>
+    <div class="ask" hidden>
+      <div><h1 id="title"></h1><p id="who"></p></div>
+      <pre id="detail" tabindex="0"></pre>
+      <p id="warning" class="hint" hidden>脚本能做你这个 Windows 账号能做的任何事，看不懂就不要同意。</p>
+      <div class="choices">
+        <button data-choice="deny" class="plain">不同意</button>
+        <span></span>
+        <button data-choice="always" class="plain">以后都允许</button>
+        <button data-choice="task" class="plain">这个任务里都允许</button>
+        <button data-choice="once">只这一次</button>
+      </div>
+    </div>
+    <script src="confirm.js"></script>
+  </body>
+</html>

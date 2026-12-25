@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>让 Bot 使用这台电脑</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="computer.css" />
+  </head>
+  <body>
+    <div class="sheet">
+      <label class="row"><span><strong>让 Bot 使用这台电脑</strong><small id="status" role="status"></small></span><input id="switch" type="checkbox" role="switch" /></label>
+      <p id="error" role="alert"></p>
+      <section>
+        <h2>能用的文件夹</h2>
+        <p class="hint">Bot 只能用这里列出的文件夹。它看过的内容会传到你的 Host，也会发给模型。</p>
+        <ul id="folders"></ul>
+        <button id="add" class="plain">添加文件夹</button>
+      </section>
+      <section>
+        <h2>Bot</h2>
+        <p class="hint">删除文件和执行脚本，每次都会问你，最多允许到一个任务结束。脚本一旦同意，就能做你这个 Windows 账号能做的事，不受文件夹限制。</p>
+        <ul id="bots"></ul>
+      </section>
+      <section>
+        <h2>最近做过的</h2>
+        <ul id="log"></ul>
+      </section>
+    </div>
+    <script src="computer.js"></script>
+  </body>
+</html>

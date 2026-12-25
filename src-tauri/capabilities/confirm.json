@@ -1,0 +1,11 @@
+{
+  "identifier": "confirm",
+  "description": "The client's own window that asks the user before a Bot does something here.",
+  "windows": [
+    "confirm"
+  ],
+  "permissions": [
+    "allow-question",
+    "allow-decide"
+  ]
+}

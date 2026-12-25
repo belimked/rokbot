@@ -1,6 +1,10 @@
 // The Windows shell of pi-robot. The Host serves the interface; this adds what a web page cannot do:
-// stay in the tray, show notices with the window closed, start with Windows.
+// stay in the tray, show notices with the window closed, start with Windows, and let Bots use this
+// computer as far as the user allows it (computer.rs).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod computer;
+mod rules;
 
 use std::{collections::HashSet, fs, path::PathBuf, sync::Mutex, time::Duration};
 
@@ -80,10 +84,13 @@ fn candidates(address: &str) -> Vec<Url> {
     urls.iter().filter_map(|url| Url::parse(&url.origin().ascii_serialization()).ok()).collect()
 }
 
-fn ask(host: &Url) -> Result<(), String> {
+fn agent(limit: Duration) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-    let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(8))).tls_config(tls).build().new_agent();
-    let mut answer = agent.get(format!("{host}healthz")).call().map_err(|error| match error {
+    ureq::Agent::config_builder().timeout_global(Some(limit)).tls_config(tls).build().new_agent()
+}
+
+fn ask(host: &Url) -> Result<(), String> {
+    let mut answer = agent(Duration::from_secs(8)).get(format!("{host}healthz")).call().map_err(|error| match error {
         ureq::Error::StatusCode(502..=504) => "Host 没有运行".into(),
         ureq::Error::StatusCode(_) => "这个地址不是 pi-robot".into(),
         ureq::Error::Timeout(_) => "没有回应".into(),
@@ -126,6 +133,7 @@ async fn connect(app: AppHandle, address: String) -> Result<(), String> {
         *app.state::<State>().granted.lock().unwrap() = granted;
     }
     change(&app, |settings| settings.host = Some(host.clone())).map_err(|error| error.to_string())?;
+    computer::host_chosen(&app, &host);
     main_window(&app).ok_or("no window")?.navigate(host).map_err(|error| error.to_string())
 }
 
@@ -246,7 +254,8 @@ fn build(app: &mut tauri::App) -> Result<(), Failure> {
     let host = MenuItem::with_id(app, "host", "更换 Host…", true, None::<&str>)?;
     let autostart = CheckMenuItem::with_id(app, "autostart", "开机启动", true, app.autolaunch().is_enabled().unwrap_or(false), None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &host, &autostart, &PredefinedMenuItem::separator(app)?, &quit])?;
+    let computer = MenuItem::with_id(app, "computer", "让 Bot 使用这台电脑…", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &computer, &host, &autostart, &PredefinedMenuItem::separator(app)?, &quit])?;
     TrayIconBuilder::with_id("tray")
         .icon(app.default_window_icon().ok_or("no icon")?.clone())
         .tooltip("pi-robot")
@@ -259,6 +268,7 @@ fn build(app: &mut tauri::App) -> Result<(), Failure> {
         })
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "open" => show(app),
+            "computer" => computer::open_settings(app),
             "host" => {
                 show(app);
                 let own = if cfg!(windows) { "http://tauri.localhost/index.html#change" } else { "tauri://localhost/index.html#change" };
@@ -276,21 +286,45 @@ fn build(app: &mut tauri::App) -> Result<(), Failure> {
             _ => {}
         })
         .build(app)?;
+    computer::begin(&handle);
+    if std::env::args().any(|arg| arg == "--computer") {
+        computer::open_settings(&handle);
+    }
     Ok(())
 }
 
 fn main() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| if args.iter().any(|arg| arg == "--computer") { computer::open_settings(app) } else { show(app) }))
         .plugin(tauri_plugin_autostart::Builder::new().arg("--hidden").build())
         // Its own script would catch every link to a new window before on_new_window sees it.
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
-        .plugin(tauri_plugin_window_state::Builder::default().with_state_flags(StateFlags::all() - StateFlags::VISIBLE).build())
+        .plugin(tauri_plugin_window_state::Builder::default().with_state_flags(StateFlags::all() - StateFlags::VISIBLE).with_denylist(&["computer", "confirm"]).build())
         .manage(State::default())
-        .invoke_handler(tauri::generate_handler![start, connect, notify])
+        .manage(computer::Computer::default())
+        .invoke_handler(tauri::generate_handler![
+            start,
+            connect,
+            notify,
+            computer::question,
+            computer::decide,
+            computer::computer_state,
+            computer::computer_switch,
+            computer::computer_add_folder,
+            computer::computer_set_folder,
+            computer::computer_remove_folder,
+            computer::computer_set_bot
+        ])
         .setup(build)
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "confirm" {
+                    api.prevent_close();
+                    computer::dismissed(window.app_handle());
+                }
+                if window.label() != "main" {
+                    return;
+                }
                 api.prevent_close();
                 let _ = window.hide();
                 let app = window.app_handle();

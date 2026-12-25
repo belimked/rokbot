@@ -1,0 +1,15 @@
+{
+  "identifier": "computer",
+  "description": "The client's own window with what Bots may do on this computer. The Host's page has none of this.",
+  "windows": [
+    "computer"
+  ],
+  "permissions": [
+    "allow-computer-state",
+    "allow-computer-switch",
+    "allow-computer-add-folder",
+    "allow-computer-set-folder",
+    "allow-computer-remove-folder",
+    "allow-computer-set-bot"
+  ]
+}

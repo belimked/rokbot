@@ -1,0 +1,32 @@
+[hidden] { display: none !important; }
+h2 { margin: 0; font-size: 15px; line-height: 20px; font-weight: 600; }
+ul { margin: 0; padding: 0; list-style: none; }
+small { font-size: 12px; line-height: 16px; color: var(--muted); }
+.sheet { display: grid; gap: 28px; padding: 24px; }
+.sheet > #error:empty { display: none; }
+section { display: grid; gap: 8px; justify-items: start; }
+section ul { width: 100%; }
+.hint { font-size: 13px; color: var(--second); }
+.row { display: flex; align-items: center; gap: 16px; }
+.row > span { flex: 1; }
+.row strong { display: block; font-size: 16px; line-height: 24px; font-weight: 600; }
+.row small { display: block; font-weight: 400; }
+li { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.none { color: var(--muted); }
+.past small { display: block; }
+.what { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; white-space: pre-wrap; font-size: 13px; }
+.bad { color: var(--bad); }
+.plain { padding: 0 16px; background: var(--card); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); }
+select { height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: var(--card); color: inherit; box-shadow: inset 0 0 0 1px var(--line); font: inherit; }
+[role="switch"] { appearance: none; position: relative; flex: none; width: 40px; height: 22px; padding: 0; border-radius: 11px; background: var(--muted); box-shadow: none; cursor: pointer; }
+[role="switch"]::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #ffffff; transition: transform 150ms; }
+[role="switch"]:checked { background: var(--accent); }
+[role="switch"]:checked::after { transform: translateX(18px); }
+.ask { display: flex; flex-direction: column; gap: 12px; height: 100vh; padding: 20px; }
+.ask h1 { font-size: 18px; line-height: 24px; font-weight: 600; overflow-wrap: anywhere; }
+.ask #who { color: var(--second); overflow-wrap: anywhere; }
+.ask pre { flex: 1; min-height: 0; margin: 0; padding: 12px; overflow: auto; border-radius: 8px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); font: 13px/20px Consolas, "Microsoft YaHei UI", monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.choices span { flex: 1; }
+.choices button { padding: 0 14px; }
